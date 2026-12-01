@@ -216,10 +216,61 @@ test('closed PRs remain closed and unknown mergeability waits', async () => {
   unknown.state.pr.mergeable = null
   assert.deepEqual(await unknown.merge(), { state: 'waiting', reason: 'mergeability' })
   assert.equal(unknown.state.putCount, 0)
-  const blocked = fixture()
-  blocked.state.pr.mergeable_state = 'blocked'
-  assert.deepEqual(await blocked.merge(), { state: 'waiting', reason: 'mergeability' })
-  assert.equal(blocked.state.putCount, 0, 'a privileged service token must not merge a PR GitHub reports as blocked')
+})
+
+test('GitHub decides whether the service credential may merge a checked blocked PR', async () => {
+  for (const refusedMerge of [null, Object.assign(new Error('Repository policy'), { status: 405 })]) {
+    const f = fixture({ refusedMerge })
+    f.state.pr.mergeable_state = 'blocked'
+    const result = await f.merge()
+    assert.equal(f.state.putCount, 1)
+    assert.equal(f.authorizations.at(-1).head, f.state.pr.head.sha)
+    if (refusedMerge) assert.deepEqual(result, { state: 'waiting', reason: 'repository-policy' })
+    else assert.equal(result.state, 'merged')
+  }
+})
+
+test('blocked PRs still require successful checks from the authorized App and head', async () => {
+  for (const change of [s => { s.checks = [] }, s => { s.checks[0].conclusion = 'failure' },
+    s => { s.checks[0].app.id = 99 }, s => { s.checks[0].head_sha = '1'.repeat(40) }]) {
+    const f = fixture()
+    f.state.pr.mergeable_state = 'blocked'
+    change(f.state)
+    assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'checks' })
+    assert.equal(f.state.putCount, 0)
+  }
+})
+
+test('blocked PRs retain artifact, approval and changed-head guards', async () => {
+  const artifact = fixture()
+  artifact.state.pr.mergeable_state = 'blocked'
+  artifact.state.document = 'Unreviewed contents'
+  await assert.rejects(artifact.merge(), /differs from its authorization/)
+  assert.equal(artifact.state.putCount, 0)
+  const revoked = fixture()
+  revoked.state.pr.mergeable_state = 'blocked'
+  revoked.state.onAuthorize = evidence => { if (evidence) revoked.state.authorized = false }
+  await assert.rejects(revoked.merge(), /approval or policy changed/)
+  assert.equal(revoked.state.putCount, 0)
+  const changed = fixture()
+  changed.state.pr.mergeable_state = 'blocked'
+  changed.state.onRead = count => { if (count === 2) changed.state.pr.head.sha = '1'.repeat(40) }
+  assert.deepEqual(await changed.merge(), { state: 'waiting', reason: 'changed' })
+  assert.equal(changed.state.putCount, 0)
+})
+
+test('draft, conflicted and unready PRs wait at either mergeability read', async () => {
+  for (const change of [pr => { pr.draft = true }, pr => { pr.mergeable = false },
+    pr => { pr.mergeable = null }, pr => { pr.mergeable_state = 'unknown' },
+    pr => { pr.mergeable_state = 'unstable' }, pr => { pr.mergeable_state = 'dirty' }]) {
+    for (const atRead of [1, 2]) {
+      const f = fixture()
+      f.state.pr.mergeable_state = 'blocked'
+      f.state.onRead = count => { if (count === atRead) change(f.state.pr) }
+      assert.deepEqual(await f.merge(), { state: 'waiting', reason: atRead === 1 ? 'mergeability' : 'changed' })
+      assert.equal(f.state.putCount, 0)
+    }
+  }
 })
 
 test('updates an unchanged destination after the base advances, then waits for new checks', async () => {

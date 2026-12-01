@@ -133,7 +133,17 @@ attempt. SpecDoc does not reopen a closed PR. A changed initial candidate with
 fresh approval replaces the pending PR with a new submission; once published,
 the spec keeps its original identity. Repository protections still apply;
 configure GitHub review requirements according to
-whether the project needs a second review there.
+whether the project needs a second review there. GitHub evaluates merge attempts
+using the service credential's permissions, including its configured ruleset
+bypasses. A conflict-free PR reported as blocked can therefore merge if that
+credential may bypass the remaining restriction. SpecDoc still requires its
+configured checks, current approval and matching publication contents.
+
+Scope bypass grants to the intended exception. For an unsigned publication
+commit exception, put the signature requirement in a separate ruleset and give
+the publication App a pull-request-only bypass there. Keep required checks and
+PR requirements in rulesets that the App cannot bypass. An administrator token
+with broader bypass grants can also bypass additional GitHub requirements.
 
 This setting does not merge configuration changes, checkpoint requests or
 standalone map updates. Those follow the repository's normal review process.

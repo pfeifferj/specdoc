@@ -197,7 +197,7 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
     if (pr.state !== 'open') return { state: 'closed' }
     const comparison = await branchComparison(intent, pr, token)
     const upToDate = comparison.merge_base_commit.sha === pr.base.sha
-    if (pr.draft || (upToDate && (pr.mergeable !== true || pr.mergeable_state !== 'clean'))) return { state: 'waiting', reason: 'mergeability' }
+    if (pr.draft || (upToDate && (pr.mergeable !== true || !['clean', 'blocked'].includes(pr.mergeable_state)))) return { state: 'waiting', reason: 'mergeability' }
     const checks = upToDate ? await checksReady(intent, pr.head.sha, policy, token) : []
     if (!checks) return { state: 'waiting', reason: 'checks' }
     const extras = await artifacts(intent)
@@ -215,7 +215,7 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
       }
       if (refreshed.state !== 'open') return { state: 'closed' }
       if (refreshed.head.sha !== pr.head.sha || refreshed.base.sha !== pr.base.sha || refreshed.draft ||
-          (upToDate && (refreshed.mergeable !== true || refreshed.mergeable_state !== 'clean'))) return { state: 'waiting', reason: 'changed' }
+          (upToDate && (refreshed.mergeable !== true || !['clean', 'blocked'].includes(refreshed.mergeable_state)))) return { state: 'waiting', reason: 'changed' }
       const freshPolicy = assertAuthorization(await authorize(intent, { operation: upToDate ? 'merge' : 'update-branch', head: pr.head.sha, checks }), intent)
       if (!freshPolicy || canonical(freshPolicy) !== canonical(policy)) throw new Error('Publication merge policy changed')
       let merged
