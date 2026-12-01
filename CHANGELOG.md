@@ -4,6 +4,9 @@
 
 ### changes
 
+- Approved publications can merge through a service credential's configured
+  GitHub ruleset exemption after their required checks pass. Credentials with
+  broader bypass grants can also bypass additional GitHub requirements.
 - Milestone links to the board retain the project and include implemented specs.
 - Sidebar and in-document contents links keep the spec when copied or opened
   in a new tab.
