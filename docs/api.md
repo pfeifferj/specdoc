@@ -302,7 +302,7 @@ request.
 | --- | --- | --- |
 | `GET /api/v1/notes/<id>` | `notes:read` | raw note content and its current ETag |
 | `POST /api/v1/notes` | `notes:write` | creates a note owned by the token owner; `201` with its URL and ETag |
-| `PUT /api/v1/notes/<id>` | `notes:write` | replaces content if `If-Match` matches and no editor is using the note |
+| `PUT /api/v1/notes/<id>` | `notes:write` | replaces content if `If-Match` matches and any connected editor has the same saved text |
 | `GET /api/v1/auth` | any valid PAT | current user and safe token metadata |
 | `DELETE /api/v1/auth/token` | any valid PAT | revokes the calling token |
 | `GET /api/v1/operations/<key>` | `notes:write` | recovers an operation belonging to this user |
@@ -358,10 +358,22 @@ curl --fail-with-body -X PUT \
 ```
 
 a `412` means the note changed: read it again and reconcile your edit before
-retrying. a `409` means it is open in an editor, connecting, saving, or another
-API update or revision save is underway. close the note's editor tabs and retry
-after saving finishes. this restriction also applies when the open tab is your own; it keeps
-the editor's in-memory copy from overwriting the API's change.
+retrying. a `409` means there are unsaved edits, a connection or permission
+transition, or another save in progress. Wait for it to finish before retrying.
+Connected viewers can keep the note open when the live text agrees with the
+saved version. The author update reaches their editors through the normal
+collaboration stream after its database transaction commits. Browser edits
+that arrive during the save remain unacknowledged until they can be applied
+against the committed change.
+
+With connected editors, the change must also fit the collaboration stream's
+operation limits. An update that exceeds those limits returns `413` before
+saving; split it into smaller changes and obtain a fresh guard after each one.
+
+If a transaction's outcome cannot be established, the editor keeps that note's
+pending edits queued while recovering its saved state. It does not resume
+saving an older live copy over an uncertain database result. Recover a keyed
+request through its original operation key before submitting another write.
 
 ### errors and limits
 

@@ -4,6 +4,9 @@
 
 ### changes
 
+- Authors can update a saved note from the CLI while viewers keep it open.
+  Connected editors receive the change without losing pending edits; unsaved
+  changes and stale checkout versions still prevent an overwrite.
 - Approved publications can merge through a service credential's configured
   GitHub ruleset exemption after their required checks pass. Credentials with
   broader bypass grants can also bypass additional GitHub requirements.

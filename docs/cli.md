@@ -85,8 +85,12 @@ specdoc note create --body-file new-spec.md --format json
 ```
 
 Update keeps the original guard. A changed note requires a fresh checkout
-and reconciliation; the CLI does not overwrite concurrent edits. An open
-editor can temporarily block writes, including your own browser tab.
+and reconciliation; the CLI does not overwrite concurrent edits. Connected
+viewers can keep the note open when its live text has been saved. Unsaved
+edits, a connection or permission transition, and other saves temporarily
+block writes. Retry after they finish; a stale guard still requires a fresh
+checkout and reconciliation. A successful update is synchronized to connected
+editors without resetting their pending edits.
 Line endings are normalized to LF, matching the editor API. A missing final
 newline is preserved. After a successful update, obtain a fresh checkout
 before making another edit.
