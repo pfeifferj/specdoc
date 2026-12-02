@@ -1,4 +1,4 @@
-const { implementsRefs, specPathRefs, canonicalSpecPath, specRef } = require('./refs')
+const { implementsRefs, specPathRefs, canonicalSpecPath, specPathMatches, specRef } = require('./refs')
 const { readGit } = require('./git')
 const git = (repo, ...args) => readGit(repo, args)
 
@@ -14,7 +14,7 @@ function originRepo (repo) {
 }
 
 function contributionRef (ref, sources) {
-  const candidates = sources.filter(s => s.namespace && canonicalSpecPath(s.path) === canonicalSpecPath(ref.path))
+  const candidates = sources.filter(s => s.namespace && specPathMatches(ref.path, s.path))
   const targets = new Map(candidates.map(s => [`${s.namespace}\0${s.reference || s.id || canonicalSpecPath(s.path)}`, s]))
   if (targets.size !== 1) {
     return {
@@ -41,7 +41,7 @@ function referenceLog (repo, sources) {
   const origin = originRepo(repo)
   let fields
   try {
-    fields = git(repo, 'log', '-i', '--grep=implements ', '--grep=^Spec:', '--name-only', '--format=%x00%h%x00%s%x00%b%x00').split('\0').slice(1)
+    fields = git(repo, 'log', '-i', '--grep=implements ', '--grep=implements: ', '--grep=^Spec:', '--name-only', '--format=%x00%h%x00%s%x00%b%x00').split('\0').slice(1)
   } catch {
     return []
   }

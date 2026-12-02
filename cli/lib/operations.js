@@ -144,6 +144,7 @@ async function execute (name, options, args, context) {
   }
   if (name.startsWith('spec.')) {
     const origin = originFor(config, 'bot')
+    if (name === 'spec.trailers') return envelope(await require('./context/trailers').resolveTrailers(origin, { path: args[0], ...options }))
     if (name === 'spec.list') {
       const query = new URLSearchParams({ limit: String(options.limit), ...(options.cursor ? { cursor: options.cursor } : {}), ...(options.namespace ? { ns: options.namespace } : {}), ...(options.status ? { status: options.status } : {}) })
       const { data } = await request(origin, `/api/specs?${query}`)

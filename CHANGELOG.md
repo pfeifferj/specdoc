@@ -4,6 +4,10 @@
 
 ### changes
 
+- Generate commit trailers from a published spec path with `spec trailers`,
+  and check a supplied completion reference against its original publication.
+  Board, feedback and history readers recognize `Implements:` trailers while
+  retaining legacy completion references.
 - Authors can update a saved note from the CLI while viewers keep it open.
   Connected editors receive the change without losing pending edits; unsaved
   changes and stale checkout versions still prevent an overwrite.

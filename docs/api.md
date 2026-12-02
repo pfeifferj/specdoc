@@ -19,7 +19,7 @@ downloaded. revision routes additionally check permission in the editor.
 
 | route | returns |
 |---|---|
-| `GET /api/specs` | one page of specs as metadata, retired ones included. `?ns=owner/repo` and `?status=draft` filter, `?limit=` and `?cursor=` page |
+| `GET /api/specs` | one page of specs as metadata, retired ones included. `?ns=owner/repo`, `?status=draft` and `?path=core/201-lease` filter, `?limit=` and `?cursor=` page |
 | `GET /api/specs/<id>` | one spec, metadata plus `body`. `Accept: text/markdown` returns the body alone |
 | `GET /api/specs/<id>/revisions` | that note's revision series, newest first |
 | `GET /api/specs/<id>/revisions/<time>` | the raw markdown at `time`, or at `current` |
@@ -27,6 +27,14 @@ downloaded. revision routes additionally check permission in the editor.
 
 `<id>` is the note's alias, its shortid, or the encoded uuid its url carries
 when it has no alias.
+
+`path` requires an explicit `ns` and matches the exact published spec path,
+with or without its final `.md`. Filtering happens before pagination and
+retains the public visibility checks. An invalid path or missing namespace
+returns `400`. No match returns an empty page, not a guessed publication.
+If an input could identify both a canonical path and another spec's full
+filename, both matches are returned. Clients must reject that ambiguity
+rather than choosing a publication number.
 
 ## paging
 
@@ -60,6 +68,13 @@ diagnostics with `code`, `severity`, `field`, optional `index` and `line`, and
 empty list does not mean every target exists or provides what the spec needs.
 the [spec lifecycle](spec-lifecycle.md#review) describes how the issues hold
 publication; approvals are counted as usual.
+
+`pr`, `prState` and `specPath` identify the original publication, even after
+a separate revision PR changes the same file. A consumer generating completion
+trailers should require one exact namespace/path match, `kind: feature`, a
+positive original `pr`, `prState: merged`, `stale: false` and `next: null`.
+Snapshot freshness describes the board's observation, not independent proof
+that the publication PR added the file.
 
 `kind` is `feature` or `top-level`. a
 [top-level spec](spec-lifecycle.md#top-level-specs) is what every feature spec

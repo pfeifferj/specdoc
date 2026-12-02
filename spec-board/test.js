@@ -2400,6 +2400,81 @@ assert.notStrictEqual(reviewHash(specDoc.replace('retries', 'attempts')), review
     assert.deepStrictEqual(JSON.parse(r.body).specs, [])
     assert.strictEqual(JSON.parse(r.body).stale, false)
 
+    const pathSnapshot = {
+      at: Date.now(),
+      specs: [
+        { ...spec, id: 'earlier', title: 'Earlier' },
+        { ...spec, id: 'target', title: 'Target' },
+        { ...spec, id: 'prefix', title: 'Prefix' },
+        { ...spec, id: 'foreign', namespace: 'other/repo', title: 'Foreign' },
+        { ...spec, id: 'hidden', title: 'Hidden', permission: 'private' }
+      ],
+      state: new Map([
+        ['earlier', { pr_number: 1, spec_path: 'core/001-earlier.md' }],
+        ['target', { pr_number: 83, spec_path: 'core/201-lease.md' }],
+        ['prefix', { pr_number: 84, spec_path: 'core/201-lease-extra.md' }],
+        ['foreign', { pr_number: 83, spec_path: 'core/201-lease.md' }],
+        ['hidden', { pr_number: 85, spec_path: 'core/201-lease.md' }]
+      ])
+    }
+    pathSnapshot.specs = publicSpecs(pathSnapshot.specs)
+    for (const path of ['core/201-lease', 'core/201-lease.md']) {
+      r = res()
+      specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=${path}&limit=1`), pathSnapshot)
+      doc = JSON.parse(r.body)
+      assert.strictEqual(r.status, 200)
+      assert.deepStrictEqual(doc.specs.map(x => x.id), ['target'], 'path filtering precedes pagination and uses only the visible snapshot')
+      assert.strictEqual(doc.next, null)
+    }
+    pathSnapshot.specs.push({ ...spec, id: 'duplicate', title: 'Duplicate' })
+    pathSnapshot.state.set('duplicate', { pr_number: 86, spec_path: 'core/201-lease' })
+    r = res()
+    specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=core/201-lease&limit=2`), pathSnapshot)
+    assert.deepStrictEqual(JSON.parse(r.body).specs.map(x => x.id), ['target', 'duplicate'], 'ambiguous path mappings remain visible')
+    for (const query of [
+      'path=core/201-lease', 'ns=owner&path=core/201-lease', 'ns=o/r/extra&path=core/201-lease',
+      'ns=./r&path=core/201-lease', 'ns=o/..&path=core/201-lease', 'ns=o/r%0A&path=core/201-lease',
+      'ns=o/r&path=', 'ns=o/r&path=../outside', 'ns=o/r&path=.', 'ns=o/r&path=core/..',
+      'ns=o/r&path=core/201-lease%0A', `ns=${'o'.repeat(255)}/r&path=core/201-lease`, `ns=o/r&path=${'a'.repeat(4097)}`
+    ]) {
+      r = res()
+      specsGet(r, new URL(`http://x/api/specs?${query}`), pathSnapshot)
+      assert.strictEqual(r.status, 400, query)
+    }
+    r = res()
+    specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=Core/201-lease`), pathSnapshot)
+    assert.deepStrictEqual(JSON.parse(r.body).specs, [], 'path matching remains case-sensitive')
+
+    const suffixSnapshot = {
+      at: Date.now(),
+      specs: ['short', 'long', 'dot', 'root-dot'].map(id => ({ ...spec, id, title: id })),
+      state: new Map([
+        ['short', { pr_number: 1, spec_path: 'core/lease.md' }],
+        ['long', { pr_number: 2, spec_path: 'core/lease.md.md' }],
+        ['dot', { pr_number: 3, spec_path: 'core/.md.md' }],
+        ['root-dot', { pr_number: 4, spec_path: '.md.md' }]
+      ])
+    }
+    for (const [path, ids] of [
+      ['core/lease', ['short']], ['core/lease.md', ['short', 'long']],
+      ['core/lease.md.md', ['long']], ['core/.md', ['dot']], ['.md', ['root-dot']]
+    ]) {
+      r = res()
+      specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=${path}&limit=2`), suffixSnapshot)
+      doc = JSON.parse(r.body)
+      assert.strictEqual(r.status, 200, path)
+      assert.deepStrictEqual(doc.specs.map(x => x.id), ids, path)
+      assert.strictEqual(doc.next, null, path)
+    }
+    r = res()
+    specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=core/lease.md&limit=1`), suffixSnapshot)
+    assert.ok(JSON.parse(r.body).next, 'a matching filename must not hide a second canonical interpretation')
+    r = res()
+    specsGet(r, new URL(`http://x/api/specs?ns=${spec.namespace}&path=core/lease.md`), {
+      ...suffixSnapshot, specs: suffixSnapshot.specs.filter(s => s.id === 'long')
+    })
+    assert.deepStrictEqual(JSON.parse(r.body).specs.map(x => x.id), ['long'], 'a sole canonical path ending in .md resolves')
+
     // paging over the handler: two specs, one at a time, and `next` closes
     const two = { at: Date.now(), specs: [spec, { ...spec, id: 'other', title: 'Zulu' }], state }
     r = res()

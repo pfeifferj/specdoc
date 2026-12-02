@@ -18,6 +18,7 @@ const operations = {
   'spec.get': { description: 'Read a public spec or a raw revision', flags: { revision: text }, args: ['reference'] },
   'spec.revisions': { description: 'List available revisions', flags: {}, args: ['reference'] },
   'spec.changes': { description: 'Compare review snapshots', flags: { from: text, to: text }, args: ['reference'] },
+  'spec.trailers': { description: 'Generate Spec and completion trailers from a published path', flags: { namespace: { ...text, description: 'Required specification repository, owner/repo' }, complete: { ...bool, description: 'Include Implements for a merged feature specification' }, checkRef: { ...text, description: 'Check the original publication reference; implies --complete' } }, args: ['path'] },
   'note.get': { description: 'Read complete raw author source and its ETag', flags: {}, args: ['reference'] },
   'note.checkout': { description: 'Save complete source and edit state', flags: { output: text, state: text }, args: ['reference'], write: true },
   'note.diff': { description: 'Preview local source changes', flags: { ...body, state: text }, args: [] },
@@ -48,6 +49,7 @@ const bodies = {
   'review.suggest': { mediaType: 'application/json', schema: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['quote', 'replacement', 'rationale'], properties: { quote: { type: 'string', minLength: 1 }, replacement: { type: 'string', maxLength: 2000 }, rationale: { type: 'string', minLength: 1, maxLength: 500 } } } } }
 }
 const requiredFlags = {
+  'spec.trailers': ['namespace'],
   'context.preview': ['config'],
   'context.pin': ['config', 'output'],
   'note.checkout': ['output'], 'note.diff': ['state', 'body-file'], 'note.create': ['body-file'], 'note.update': ['body-file'],
@@ -62,6 +64,6 @@ function schema (name) {
 function help (name) {
   if (!name) return ['specdoc — SpecDoc operations for people and agents', '', 'Usage: specdoc GROUP COMMAND [arguments] [options]', '       specdoc schema GROUP.COMMAND [--format json]', '', ...Object.entries(operations).map(([id, op]) => `  ${id.replace('.', ' ').padEnd(20)} ${op.description}`), '', 'Use --help after a command for its flags. Commands never abbreviate.'].join('\n')
   const op = schema(name)
-  return [`Usage: specdoc ${name.replace('.', ' ')} ${op.arguments.join(' ')}`, '', op.description, '', ...Object.entries(op.flags).map(([flag, spec]) => `  --${flag}${spec.type === 'boolean' ? '' : ' VALUE'}${spec.default !== undefined ? ` (default: ${spec.default})` : ''}`)].join('\n')
+  return [`Usage: specdoc ${name.replace('.', ' ')} ${op.arguments.join(' ')}`, '', op.description, '', ...Object.entries(op.flags).map(([flag, spec]) => `  --${flag}${spec.type === 'boolean' ? '' : ' VALUE'}${spec.default !== undefined ? ` (default: ${spec.default})` : ''}${spec.description ? `: ${spec.description}` : ''}`)].join('\n')
 }
 module.exports = { operations, common, schema, help, kebab }

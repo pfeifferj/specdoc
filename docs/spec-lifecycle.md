@@ -254,15 +254,24 @@ of one of the project's implementation repos:
 ```
 feat: presence cursors
 
-implements #12
+Spec: core/201-presence-cursors
+Implements: owner/spec-repo#12
 ```
 
-a bare `#12` resolves against the repo being scanned, so it only works for code
-living in the spec repo itself. from anywhere else write
-`implements owner/spec-repo#12`. the board marks
+Generate the pair with `specdoc spec trailers core/201-presence-cursors
+--namespace owner/spec-repo --complete`. The number comes from the spec's
+original merged publication PR, independently of its filename. Use
+`--check-ref owner/spec-repo#12` to check an existing completion reference.
+The command rejects ambiguous mappings and top-level completion requests.
+
+A bare `#12` resolves against the repo being scanned, so qualify the reference
+with the spec repository. The board marks
 the spec implemented, sends a notification, and drops the card while keeping
 its state. a top-level spec never becomes implemented; a reference to its PR
-is ignored.
+is ignored. New messages should use the colon so Git recognizes the line as a
+trailer. Readers retain the legacy `implements owner/spec-repo#12` syntax for
+existing history. The grammar upgrade preserves scan progress and existing
+implemented state; it does not force a rescan of old commit prose.
 
 ## revising a merged spec
 
@@ -291,7 +300,7 @@ started keeping them), the revision PR opens with the requirement ids that
 changed since it and a link to the board's diff of the two, so a reviewer
 decides from the first line whether to open the file diff.
 
-the original PR number stays the spec's number: `implements` and `supersedes`
+the original PR number stays the spec's number: `Implements:` and `supersedes`
 refs keep pointing at it, and a title edit never re-paths the file. Further
 approved edits create a new submission; they do not overwrite the text that an
 earlier submission authorized. The next edit after a revision merges or closes
@@ -309,7 +318,7 @@ a project can select a feedback bot in its protected review configuration
 ([onboarding](onboarding.md)). when a linked implementation PR merges, the
 board collects its review discussion and relevant final code changes and asks
 the bot which lessons belong in the spec. the PR description must contain
-`implements owner/spec-repo#12`; a bare `implements #12` refers to the
+`Implements: owner/spec-repo#12`; a bare `Implements: #12` refers to the
 implementation repo itself. followup PRs can reference an already implemented
 spec. generated spec PRs are excluded.
 

@@ -178,13 +178,14 @@ async function main () {
     const f = fixture()
     f.deps.createProvider = createFeedbackGitHub
     let merged = false
+    const completion = state === 'open' ? 'Implements: o/specs#12' : 'implements o/specs#12'
     const calls = []
     f.deps.gh = async (method, path) => {
       calls.push(path)
       if (path === '/repos/o/app' || path === '/repos/o/specs') return { private: false, default_branch: 'master' }
       if (path.endsWith('per_page=1')) return []
-      if (path.startsWith('/repos/o/app/issues?')) return [{ id: 9, number: 9, updated_at: new Date().toISOString(), pull_request: {}, body: 'implements o/specs#12' }]
-      if (path === '/repos/o/app/pulls/9') return { state, body: 'implements o/specs#12', head: { sha: 'c'.repeat(40) },
+      if (path.startsWith('/repos/o/app/issues?')) return [{ id: 9, number: 9, updated_at: new Date().toISOString(), pull_request: {}, body: completion }]
+      if (path === '/repos/o/app/pulls/9') return { state, body: completion, head: { sha: 'c'.repeat(40) },
         merged_at: merged ? evidence.mergedAt : null, merge_commit_sha: merged ? 'd'.repeat(40) : null }
       if (path.includes('/files?')) return [{ filename: 'state.js', patch: '@@ -0,0 +1 @@\n+recoverJournal()' }]
       if (/\/(reviews|comments)\?/.test(path)) return []

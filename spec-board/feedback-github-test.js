@@ -72,6 +72,12 @@ async function main () {
   }
 
   {
+    const f = fixture({ [`/repos/${repo}/pulls/7`]: { ...pr, body: 'Implements: owner/specs#12\nImplements: #15\nimplements owner/specs#12' } })
+    const evidence = await createFeedbackGitHub(f.gh).evidence(repo, 7)
+    assert.deepStrictEqual(evidence.links, [{ ns: 'owner/specs', n: 12 }, { ns: repo, n: 15 }])
+  }
+
+  {
     const f = fixture({ [`/repos/${repo}`]: { private: true, visibility: 'private' } })
     await assert.rejects(createFeedbackGitHub(f.gh).evidence(repo, 7), e => e.code === 'inaccessible')
     assert.strictEqual(f.calls.length, 1)

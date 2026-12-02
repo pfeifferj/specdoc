@@ -34,7 +34,7 @@ it reads the board's [read api](api.md) and the checkout's working tree and
 credential ([writing as a bot](#writing-as-a-bot)). knobs:
 [configuration](configuration.md#specdoc-mcp).
 
-the spec repos it reads are the ones the checkout's `implements owner/repo#N`
+the spec repos it reads are the ones the checkout's `Implements: owner/repo#N`
 commits name, or `SPECDOC_NAMESPACE`. with neither it reads every project
 the board serves. an explicit `SPECDOC_NAMESPACE` stays restricted to those
 projects even when they contain no specs. projects inferred from the checkout
@@ -49,7 +49,7 @@ is read against the scope, so the `spec:` prefix does not widen it either.
 ```mermaid
 flowchart LR
   spec[spec<br/>owner/repo#N] -- "depends-on, supersedes<br/>(frontmatter, via /api/specs)" --> spec
-  commit[commit] -- "implements owner/repo#N<br/>(commit message)" --> spec
+  commit[commit] -- "Implements: owner/repo#N<br/>(commit message)" --> spec
   commit -- "contributes to<br/>(Spec: trailer)" --> spec
   commit -- "touched<br/>(git log --name-only)" --> file[file]
   file -- "defines<br/>(tree-sitter tags)" --> sym[symbol]
@@ -59,7 +59,7 @@ flowchart LR
 | node | id | source |
 |---|---|---|
 | spec | `spec:owner/repo#N`; `spec:<shortid>` for an unnumbered note | `GET /api/specs`: title, status, abstract, `depends-on`, `supersedes`, PR number. body on demand from `GET /api/specs/<id>` |
-| commit | `commit:<sha>` | `git log` in the checkout. only commits with an `implements owner/repo#N` reference or a `Spec:` trailer are nodes |
+| commit | `commit:<sha>` | `git log` in the checkout. only commits with an `Implements: owner/repo#N` reference or a `Spec:` trailer are nodes |
 | file | `file:<path>` | `git ls-files`. any tracked regular file, parsed or not, since a config file or a doc can implement a spec |
 | symbol | `sym:<path>#<name>`; `@<line>` when the file defines the name twice | tree-sitter over each parsed file: functions, methods, structs, enums, traits, modules, macros |
 
@@ -67,7 +67,7 @@ flowchart LR
 |---|---|---|---|
 | depends on, needed by | spec | spec | `depends-on:` in the frontmatter as the board resolves it. the inverse is computed locally |
 | supersedes, superseded by | spec | spec | `supersedes:` in the frontmatter |
-| implements | commit | spec | the `implements owner/repo#N` grammar, parsed by `spec-board/refs.js` so board and server agree. a bare `#N` resolves to the origin repo |
+| implements | commit | spec | the `Implements: owner/repo#N` grammar, parsed by `spec-board/refs.js` so board and server agree. a bare `#N` resolves to the origin repo |
 | contributes to | commit | spec | a `Spec: <path>` trailer, matched by path to exactly one in-scope board spec (its `specPath`) or manifest source (its `path`) |
 | touched | commit | file | the commit's file list |
 | defines | file | symbol | the grammar's shipped `tags.scm` |
@@ -85,6 +85,13 @@ body counts, and only when every line in it is a `Name: value` trailer, an
 each spec. a path that matches no source, or more than one, is listed as
 `spec-path:<path>` (unresolved). a number in the file name is never read as a
 PR number.
+
+Completion readers recognize `Implements: owner/repo#N` and the legacy
+colonless form throughout the message. Use the colon in new trailers so Git
+can parse them. This discovery grammar also matches prose and quoted examples;
+it does not validate a completing commit or prove conformance. The
+[`spec trailers` command](cli.md#generate-commit-trailers) derives a pair from
+the current board mapping and checks an existing completion reference.
 
 not in the graph: HedgeDoc revisions, comment threads, approvals, and any
 note the board hides from guests. the spec side is what `/api/specs` serves.
@@ -423,7 +430,7 @@ implementing spec 7 in a checkout of `example/application`:
 5. before committing, `trace file:src/dhcp.rs` shows which specs the file's
    history names. use it to keep the change within spec 7 and to reference the
    spec from the right commit: a `Spec:` trailer with its path on work toward
-   it, `implements example/specs#7` on the commit that completes it.
+   it, `Implements: example/specs#7` on the commit that completes it.
 
 for a bug: `trace` on the file or symbol in the stack, `get` on the spec it
 names, `neighbors` on that spec.

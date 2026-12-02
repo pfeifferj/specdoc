@@ -7,7 +7,7 @@ const yaml = require('js-yaml')
 const metadataYaml = { schema: yaml.CORE_SCHEMA, maxDepth: 16, listener: (event, state) => {
   if (state.anchor != null) throw new Error('YAML anchors are not supported in metadata')
 } }
-const { implementsRefs, specRef } = require('./refs')
+const { implementsRefs, validSpecPath, specPathMatches, specRef } = require('./refs')
 const { parseSpecRelations } = require('./spec-relations')
 const { consistencyCorpus, CONSISTENCY_SYSTEM } = require('./consistency-corpus')
 const { renderConsistency } = require('./consistency-view')
@@ -714,10 +714,11 @@ const bySpecOrder = (a, b) =>
   (a.pr === b.pr ? 0 : a.pr == null ? 1 : b.pr == null ? -1 : a.pr - b.pr) ||
   a.title.localeCompare(b.title) || (b.id == null ? 0 : String(a.id || '').localeCompare(b.id))
 
-function specList (specs, state, { ns, status } = {}) {
+function specList (specs, state, { ns, status, path: specPath } = {}) {
   return specs
     .filter(s => !ns || s.namespace === ns)
     .filter(s => !status || specStatus(s, state.get(s.id) || {}) === status)
+    .filter(s => !specPath || specPathMatches(specPath, state.get(s.id)?.spec_path))
     .map(s => specSummary(s, state))
     .sort(bySpecOrder)
 }
@@ -5929,14 +5930,24 @@ const sendError = (res, status, error) => {
 const apiMiss = res => sendError(res, 404, 'unknown spec')
 
 function specsGet (res, url, snap) {
+  const ns = url.searchParams.get('ns') || ''
+  let specPath
+  if (url.searchParams.has('path')) {
+    if (ns.length > 256 || ns !== ns.trim() || !/^[\w.-]+\/[\w.-]+$/.test(ns) || ns.split('/').some(part => part === '.' || part === '..')) {
+      sendError(res, 400, 'path requires an explicit owner/repo namespace'); return
+    }
+    specPath = url.searchParams.get('path')
+    if (specPath.length > 4096 || !validSpecPath(specPath)) { sendError(res, 400, 'bad spec path'); return }
+  }
   const raw = url.searchParams.get('cursor') || ''
   const cursor = raw ? decodeCursor(raw) : null
   if (raw && !cursor) { sendError(res, 400, 'bad cursor'); return }
   const asked = Number(url.searchParams.get('limit'))
   const limit = Number.isInteger(asked) && asked > 0 ? Math.min(asked, SPECS_PAGE_MAX) : SPECS_PAGE_MAX
   const rows = specList(snap.specs, snap.state, {
-    ns: url.searchParams.get('ns') || '',
-    status: url.searchParams.get('status') || ''
+    ns,
+    status: url.searchParams.get('status') || '',
+    path: specPath
   })
   sendJson(res, {
     at: new Date(snap.at).toISOString(),

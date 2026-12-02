@@ -64,6 +64,7 @@ function parse (argv) {
     if (name === 'note.update' && !options.state && !args[0]) throw usage('Provide a note reference or --state')
     if (name === 'note.update' && !options.state && !/^"[a-f0-9]{64}"$/.test(options.ifMatch || '')) throw usage('An exact quoted strong --if-match ETag or --state is required')
     if (name === 'spec.get' && options.revision && !/^(current|[1-9]\d*)$/.test(options.revision)) throw usage('Invalid revision')
+    if (name === 'spec.trailers') require('./context/trailers').normalizeRequest({ path: args[0], ...options })
     if (name === 'spec.list' && options.fields) {
       const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'namespace', 'tags', 'author', 'changed', 'comments', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
       if (options.fields.split(',').some(f => !known.includes(f))) throw usage('Unknown list field')

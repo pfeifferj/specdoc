@@ -40,6 +40,18 @@ test('Spec-only implementation history survives a later test-only completion', t
   assert.equal(trace.forSpec({ namespace: 'other/requirements', pr: 83, specPath: source.path }).length, 0)
 })
 
+test('canonical completion trailers enter history without a Spec grep match', t => {
+  const { repo, git, commit } = fixture(t)
+  const legacy = commit('src/legacy.rs', 'Complete the older feature\n\nimplements example/requirements#82')
+  const canonical = commit('src/lease.rs', 'Complete renewal\n\nImplements: example/requirements#83')
+  const combined = commit('tests/lease.rs', 'Exercise renewal\n\nSpec: core/201-lease\nImplements: example/requirements#83')
+  const trace = new Trace(repo, [source]).refresh(git('rev-parse', 'HEAD'))
+  assert.deepEqual(trace.forSpec({ namespace: source.namespace, pr: 83 }).map(c => c.sha), [combined, canonical])
+  assert.deepEqual(trace.forSpec({ namespace: source.namespace, pr: 82 }).map(c => c.sha), [legacy])
+  assert.deepEqual(trace.forFile('tests/lease.rs')[0].refs.map(r => r.relation), ['implements', 'contributes_to'])
+  assert.equal(git('log', '-1', '--format=%(trailers:key=Implements,valueonly)'), 'example/requirements#83')
+})
+
 test('unmapped and ambiguous paths stay visible without claiming a namespace or completion', t => {
   const { repo, git, commit } = fixture(t)
   commit('src/lease.rs', 'Contribute lease support\n\nSpec: core/201-lease\nSpec: core/202-clock.md')
@@ -56,6 +68,28 @@ test('unmapped and ambiguous paths stay visible without claiming a namespace or 
   assert.equal(trace.forSpec({ namespace: source.namespace, specPath: source.path }).length, 0)
   assert.match(trace.commits[0].refs[0].reason, /ambiguous/)
   assert.equal(trace.commits[0].refs[0].candidates.length, 2)
+})
+
+test('Spec paths ending in .md resolve uniquely or expose both filename interpretations', t => {
+  const { repo, git, commit } = fixture(t)
+  const shorter = { ...source, path: 'core/lease.md' }
+  const longer = { ...source, id: 'other-lease', path: 'core/lease.md.md', reference: 'example/requirements#84' }
+  const dot = { ...source, id: 'dot-lease', path: 'core/.md.md', reference: 'example/requirements#85' }
+  commit('src/lease.rs', 'Contribute renewal\n\nSpec: core/lease.md')
+  commit('src/dot.rs', 'Contribute dot renewal\n\nSpec: core/.md')
+  const head = git('rev-parse', 'HEAD')
+  const trace = new Trace(repo, [longer, dot]).refresh(head)
+  assert.equal(trace.forFile('src/lease.rs')[0].refs[0].label, longer.reference)
+  assert.equal(trace.forFile('src/dot.rs')[0].refs[0].label, dot.reference)
+  assert.equal(trace.forSpec({ namespace: source.namespace, pr: 83, specPath: shorter.path }).length, 0)
+  assert.equal(trace.forSpec({ namespace: source.namespace, pr: 84, specPath: longer.path }).length, 1)
+  trace.configure([shorter, longer, dot]).refresh(head)
+  const reference = trace.forFile('src/lease.rs')[0].refs[0]
+  assert.equal(reference.resolution, 'unresolved')
+  assert.match(reference.reason, /ambiguous/)
+  assert.deepEqual(reference.candidates.map(candidate => candidate.path), [shorter.path, longer.path])
+  assert.equal(trace.forSpec({ namespace: source.namespace, pr: 83, specPath: shorter.path }).length, 0)
+  assert.equal(trace.forSpec({ namespace: source.namespace, pr: 84, specPath: longer.path }).length, 0)
 })
 
 test('explicit source identifiers support specs without a published issue', t => {

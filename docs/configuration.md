@@ -337,7 +337,7 @@ is configured from the environment of the process that starts it, usually an
 | var | default | what it does |
 | --- | --- | --- |
 | `SPECDOC_URL` | `http://localhost:8080` | the board whose `/api/specs` it reads |
-| `SPECDOC_NAMESPACE` | derived | comma-separated spec repos to serve. unset, it is the set named by the checkout's `implements owner/repo#N` commits, and everything the board serves when there are none |
+| `SPECDOC_NAMESPACE` | derived | comma-separated spec repos to serve. unset, it is the set named by the checkout's `Implements: owner/repo#N` commits (including legacy colonless references), and everything the board serves when there are none |
 | `SPECDOC_REPO` | cwd | the checkout to index |
 | `SPECDOC_MAX_TOKENS` | `1500` | default response budget, 50 to 20000; `context` raises defaults below 500 to 500. each tool call can pass its own `max_tokens` |
 | `SPECDOC_BRIEF_TOKENS` | `1000` | size of the file `brief --out` writes and the `brief` tool's default, same range |

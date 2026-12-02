@@ -61,6 +61,34 @@ revokes that credential and retains any separate saved login. `--local-only`
 skips server revocation. Environment variables remain in the calling shell
 until you unset them.
 
+## generate commit trailers
+
+Use the published path and its spec repository to obtain a `Spec:` trailer.
+Add `--complete` only when the work finishes the feature:
+
+```sh
+specdoc spec trailers core/201-lease --namespace owner/specs
+specdoc spec trailers core/201-lease --namespace owner/specs --complete
+specdoc spec trailers core/201-lease --namespace owner/specs --check-ref owner/specs#83
+```
+
+Completion prints `Spec: core/201-lease` and `Implements: owner/specs#83` when
+83 is that path's original merged publication PR. Filename digits and later
+revision PRs do not supply the number. `--check-ref` implies completion and
+rejects a reference that disagrees with the board. Top-level specs support
+`Spec:` output but cannot be completed.
+
+A path can be canonical or include the published filename's final `.md`.
+If both interpretations identify different specs, the command refuses the
+lookup. A supplied PR reference does not choose between ambiguous paths.
+
+The command requires an explicit namespace and reads one public metadata page.
+It refuses missing, stale, ambiguous or incomplete results without printing a
+partial block. If the server cannot filter by path, update the board before
+retrying. JSON output includes the selected identity and observation time.
+This checks the board's current mapping; it does not independently inspect the
+publication PR or establish that the implementation satisfies the spec.
+
 ## read and edit
 
 ```sh

@@ -18,7 +18,7 @@ a note becomes a spec via frontmatter `tags: [spec, <status>]` with statuses
 and quorum come from `.specs/roles.yml` in the branch-protected target repo. a
 comment thread starts the review; approval needs quorum plus every thread
 resolved, then the board locks the note and opens `<specs-dir>/NNN-slug.md` as
-a PR. a commit containing `implements #N` closes the loop.
+a PR. a commit containing `Implements: owner/spec-repo#N` closes the loop.
 
 ## where to go next
 

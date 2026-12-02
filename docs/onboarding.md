@@ -28,7 +28,7 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
      - {id: "67890", login: maintainer}
    authors: ["24680"]                  # more admitted authors; approvers can author too
    approvals-required: 2               # default 1; 0 publishes without approvals
-   implementation-repos: [owner/app]   # scanned for "implements #N"; default: this repo
+   implementation-repos: [owner/app]   # scanned for "Implements: #N"; default: this repo
    # feedback-bot: reviewer           # optional: bot name configured on /bots
    commit-prefix: spec                 # PR/commit type; "" for a bare title
    areas: [api, design, client]        # optional allowlist; also enables tag routing
@@ -84,7 +84,7 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
   merge. the source repos and target specs must be public; implementation-repo
   credentials need issues and pull requests read access, plus contents read
   access in the canonical spec repo. put
-  `implements owner/spec-repo#N` in implementation PR descriptions. project
+  `Implements: owner/spec-repo#N` in implementation PR descriptions. project
   approvers and board admins can pause automation from settings without editing
   this file. ordinary spec review continues when feedback is paused.
 - `auto-merge`: optional merge method and required check names with GitHub App

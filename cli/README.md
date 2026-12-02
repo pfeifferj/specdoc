@@ -24,6 +24,18 @@ specdoc auth status --format json
 specdoc spec list --limit 20 --format json
 ```
 
+Generate trailers from a published path and its spec repository:
+
+```sh
+specdoc spec trailers core/201-lease --namespace owner/specs
+specdoc spec trailers core/201-lease --namespace owner/specs --complete
+```
+
+The first prints `Spec:`. Completion also prints `Implements:` using the
+original merged publication PR. `--check-ref owner/specs#83` checks a supplied
+completion reference against that mapping. The lookup refuses stale, missing
+or ambiguous data; it never guesses from filename digits.
+
 Login stores an expiring author token in the OS keyring. Linux uses Secret
 Service. Choose `--storage file` explicitly when no keyring is available.
 Installing with `--omit=optional` supports remote operations and file storage.
