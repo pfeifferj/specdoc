@@ -4,6 +4,8 @@
 
 ### changes
 
+- Invalid spec references appear as a short warning on board cards. Expand it
+  to see the affected line, correction guidance and a link to the spec.
 - Approved publication PRs refresh from the current base branch before merging,
   even when GitHub's PR metadata still names an older base commit.
 - Generate commit trailers from a published spec path with `spec trailers`,

@@ -78,6 +78,13 @@
 .ns { overflow-wrap: anywhere; }
 .ns-bad { color: var(--danger); }
 .review-state { font-size: 13px; }
+.relation-issues { flex: 1 0 100%; min-width: 0; }
+.relation-issues > summary { display: flex; align-items: baseline; gap: 7px; padding: 3px 7px; border-radius: 4px; background: var(--danger-soft); color: var(--danger); }
+.relation-issues > summary::before { content: ""; flex: none; width: 6px; height: 6px; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(-45deg); }
+.relation-issues[open] > summary::before { transform: rotate(45deg); }
+.relation-issues ul { margin: 8px 0; padding-left: 20px; }
+.relation-issues li + li { margin-top: 6px; }
+.relation-issues > a { display: inline-block; margin-bottom: 4px; }
 .approvals { color: var(--muted); }
 .approvals.met { color: var(--success); }
 .badge { display: inline-flex; align-items: center; gap: 5px; padding: 2px 7px; border-radius: 4px; background: var(--lane); color: var(--muted); }

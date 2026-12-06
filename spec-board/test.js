@@ -849,7 +849,18 @@ assert.strictEqual(canApprove(invalidRelationSpec), true, 'relation corrections 
 assert.strictEqual(canPublish(invalidRelationSpec), false, 'invalid relationships block publication independently from approval')
 assert.deepStrictEqual(specSummary(invalidRelationSpec, new Map()).relationIssues, invalidRelationSpec.relationIssues)
 assert.deepStrictEqual(noteRecord(invalidRelationSpec.id, [invalidRelationSpec], new Map()).relationIssues, invalidRelationSpec.relationIssues)
-assert.ok(render(buildBoard([invalidRelationSpec], new Map()), '', null).includes('Publication waits for this relation to be corrected'))
+const relationDisclosure = html => html.match(/<details\b[^>]*class="relation-issues"[^>]*>[\s\S]*?<\/details>/)?.[0]
+const invalidRelationHtml = render(buildBoard([invalidRelationSpec], new Map()), '', null)
+const invalidRelationWarning = relationDisclosure(invalidRelationHtml)
+assert.ok(invalidRelationWarning, 'relation problems have a persistent disclosure on their card')
+assert.strictEqual((invalidRelationHtml.match(/class="relation-issues"/g) || []).length, 1,
+  'multiple relation problems share one disclosure')
+assert.match(invalidRelationWarning, /<summary\b[^>]*>Cannot publish: invalid references<\/summary>/)
+assert.strictEqual((invalidRelationWarning.match(/<li\b/g) || []).length, invalidRelationSpec.relationIssues.length,
+  'each problem remains available as a separate list item')
+for (const issue of invalidRelationSpec.relationIssues) assert.ok(invalidRelationWarning.includes(issue.message))
+assert.strictEqual((invalidRelationWarning.match(/>Open spec<\/a>/g) || []).length, 1,
+  'one correction link serves every problem with the same note')
 assert.deepStrictEqual(checkpointBlockers({ ns: 'o/r', specsDir: '', nodes: [{ id: invalidRelationSpec.id, ns: 'o/r', n: 8 }],
   specs: [invalidRelationSpec], state: new Map(), paths: new Set(), committedMap: null, banners: new Map()
 }).map(blocker => blocker.kind), ['invalid-relation', 'invalid-relation'])
@@ -860,6 +871,39 @@ const selfNumber = specsFromRows([note('---\ntags: [spec]\nnamespace: o/r\ndepen
 assert.strictEqual(selfNumber.relationIssues[0].code, 'SELF_REFERENCE')
 const commentedRelation = specsFromRows([note('---\ntags: [spec]\nnamespace: o/r\nsupersedes: #12\n---\nx')])[0]
 assert.strictEqual(commentedRelation.relationIssues[0].line, 4)
+applyRoles(commentedRelation, { approvers: [], 'approvals-required': 0 })
+const commentedRelationHtml = render(buildBoard([commentedRelation], new Map()), '', null)
+const commentedRelationWarning = relationDisclosure(commentedRelationHtml)
+assert.ok(commentedRelationWarning)
+assert.match(commentedRelationWarning, /<summary\b[^>]*>Cannot publish: invalid reference<\/summary>/,
+  'the collapsed warning states why publication cannot proceed')
+assert.doesNotMatch(commentedRelationWarning.match(/^<details\b[^>]*>/)[0], /\s(?:open|hidden)(?:\s|=|>)/,
+  'the warning starts collapsed without hiding its summary')
+assert.match(commentedRelationWarning, /line 4/i, 'the correction retains the source line')
+assert.ok(commentedRelationWarning.includes('supersedes: remove the # or put the reference in quotes. An unquoted # starts a YAML comment.'))
+assert.strictEqual((commentedRelationWarning.match(/supersedes/g) || []).length, 1,
+  'the field name is not repeated in the same diagnostic')
+assert.strictEqual(canPublish(commentedRelation), false, 'shorter warning text does not change the publication gate')
+
+{
+  const escapedSpec = { ...commentedRelation, url: 'https://notes.example/specific-note?view=read&from=board',
+    relationIssues: [{ code: 'FUTURE_REFERENCE_ERROR', severity: 'error', field: 'supersedes', line: 4,
+      message: '<img src=x onerror="alert(1)"> & inspect "this" reference' }] }
+  const warning = relationDisclosure(render(buildBoard([escapedSpec], new Map()), '', null))
+  assert.ok(warning.includes('&lt;img src=x onerror=&quot;alert(1)&quot;&gt; &amp; inspect &quot;this&quot; reference'),
+    'unrecognized diagnostic messages remain readable escaped text')
+  assert.doesNotMatch(warning, /<img\b/)
+  assert.match(warning, /<a\b[^>]*href="https:\/\/notes\.example\/specific-note\?view=read&amp;from=board"[^>]*>Open spec<\/a>/,
+    'correction opens the exact affected note URL')
+}
+
+const validRelations = specsFromRows([note('---\ntags: [spec, approved]\nnamespace: o/r\nsupersedes: 12\ndepends-on: [3, "#4"]\n---\nx')])[0]
+applyRoles(validRelations, { approvers: [], 'approvals-required': 0 })
+assert.strictEqual(canPublish(validRelations), true)
+for (const spec of [validRelations, blankRelations]) {
+  assert.strictEqual(relationDisclosure(render(buildBoard([spec], new Map()), '', null)), undefined,
+    'valid or blank reference fields do not render an empty warning')
+}
 
 const mapNote = (id, fm, body = 'Abstract line.') =>
   note(`---\ntags: [spec, ${fm.status || 'approved'}${fm.tags ? ', ' + fm.tags : ''}]\nnamespace: ${fm.ns || 'o/r'}\n` +

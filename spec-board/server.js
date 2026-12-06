@@ -1053,8 +1053,15 @@ function render (buckets, q, ns, planning = {}) {
       const openTitle = [c.comments && `${c.comments} comment thread${c.comments === 1 ? '' : 's'}`,
         c.openDiscussions && `${c.openDiscussions} general discussion${c.openDiscussions === 1 ? '' : 's'}`,
         c.suggestions && `${c.suggestions} suggestion${c.suggestions === 1 ? '' : 's'}`].filter(Boolean).join(', ')
+      const relationIssues = c.relationIssues || []
+      const relationWarning = relationIssues.length && `<details class="relation-issues"><summary>Cannot publish: invalid reference${relationIssues.length === 1 ? '' : 's'}</summary><ul>${relationIssues.map(issue => {
+        const message = issue.code === 'REFERENCE_COMMENTED_OUT'
+          ? `${issue.field}: remove the # or put the reference in quotes. An unquoted # starts a YAML comment.`
+          : issue.message
+        return `<li>${esc(`${issue.line ? `Line ${issue.line}: ` : ''}${message}`)}</li>`
+      }).join('')}</ul><a href="${esc(c.url)}" target="_blank" rel="noopener">Open spec</a></details>`
       const review = [
-        ...(c.relationIssues || []).map(issue => `<span class="badge blocking" title="Publication waits for this relation to be corrected">${esc(`${issue.field}${issue.line ? ` at line ${issue.line}` : ''}: ${issue.message}`)}</span>`),
+        relationWarning,
         open > 0 && `<span class="badge${col.tag === 'approved' ? ' blocking' : ''}" title="${esc(openTitle)}. Resolve before publication.">${open} unresolved</span>`,
         c.stale && `<span class="badge warning" title="No change for ${esc(staleAge)}">Stale</span>`,
         moved && `<a class="changed" href="/changes/${esc(c.id)}" title="The text changed after ${esc(c.staleApprovals.join(', '))} approved it">changed since ${moved} approval${moved === 1 ? '' : 's'}</a>`,
