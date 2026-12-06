@@ -7,6 +7,7 @@ function createEditorClient ({ url, secret, timeout = 15000, signal, fetch: requ
     if (!secret) throw Object.assign(new Error('Editor mutation secret is not configured'), { status: 503 })
     // JSONB may reorder a recovered intent; receipt identity uses wire bytes.
     const fields = ['operationId', 'noteId', 'expectedHash', 'expectedPermission', 'operation', 'content', 'permission', 'expectedLockId']
+    if (mutation.operation === 'admin-edit') fields.push('expectedETag', 'namespace', 'reason', 'actor')
     const body = JSON.stringify({ version: 1, ...Object.fromEntries(fields.filter(key => mutation[key] !== undefined).map(key => [key, mutation[key]])) })
     const claims = Buffer.from(JSON.stringify({ version: 1, purpose: 'spec-board-mutation', bodyHash: contentHash(body), exp: Date.now() + 60000 })).toString('base64url')
     const signature = crypto.createHmac('sha256', secret).update(claims).digest('base64url')
@@ -15,11 +16,31 @@ function createEditorClient ({ url, secret, timeout = 15000, signal, fetch: requ
       headers: { 'content-type': 'application/json', authorization: `Bearer ${claims}.${signature}` },
       body, signal: signal ? signal(timeout) : AbortSignal.timeout(timeout)
     })
-    if (!response.ok) throw Object.assign(new Error(`Editor mutation refused (${response.status})`), { status: response.status })
+    if (!response.ok) {
+      let message = `Editor mutation refused (${response.status})`
+      if (mutation.operation === 'admin-edit') {
+        const failure = await response.json().catch(() => null)
+        if (typeof failure?.error === 'string' && failure.error.length <= 1000) message = failure.error
+      }
+      throw Object.assign(new Error(message), { status: response.status })
+    }
     const result = await response.json()
     if (result.version !== 1 || result.noteId !== mutation.noteId || !/^[a-f0-9]{64}$/.test(result.contentHash) ||
         typeof result.applied !== 'boolean' || ![null, 'freely', 'editable', 'locked', 'limited', 'protected', 'private'].includes(result.permission)) {
       throw new Error('Editor mutation returned an incompatible response')
+    }
+    if (mutation.operation === 'admin-edit') {
+      const audit = result.audit
+      if (result.permission !== 'locked' || result.contentHash !== contentHash(mutation.content.replace(/\r\n?/g, '\n')) ||
+          !audit || audit.operationId !== mutation.operationId ||
+          audit.actor?.provider !== 'github' || audit.actor.subject !== mutation.actor?.subject ||
+          typeof audit.actor.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(audit.actor.id) ||
+          typeof audit.actor.username !== 'string' || !/^[A-Za-z0-9-]{1,39}$/.test(audit.actor.username) ||
+          audit.reason !== mutation.reason || audit.beforeHash !== mutation.expectedHash ||
+          audit.afterHash !== result.contentHash || !Number.isFinite(Date.parse(audit.createdAt)) ||
+          typeof audit.etag !== 'string' || !/^"[a-f0-9]{64}"$/.test(audit.etag)) {
+        throw new Error('Editor returned an incompatible admin edit receipt')
+      }
     }
     return result
   }

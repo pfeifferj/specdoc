@@ -11,6 +11,7 @@ COPY ui.css board.css board.js shell.js implementer-picker.js ./
 COPY consistency-corpus.js consistency-view.js consistency.js ./
 COPY notifications.js notification-store.js notification-delivery.js notification-address.js ./
 COPY deployment.js config.js health-state.js lifecycle.js schema-guard.js editor-client.js public-operations.js ./
+COPY admin-edit.js editor-note-etag.js ./
 COPY publication-recovery.js publication-state.js implementation-scan.js ./
 COPY publication-auto-merge.js publication-replacement.js ./
 COPY pr-intake.js pr-intake-auth.js ./

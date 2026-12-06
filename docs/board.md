@@ -24,6 +24,11 @@ count toward their unresolved discussions. Actions live in the card menu,
 including the spec's [planning panel](roadmap.md) and, for a project approver
 or board admin, setting its milestone without leaving the board.
 
+on a locked spec, a recently signed-in board admin also sees **Edit as
+administrator**. this opens a source editor with a required reason and change
+preview. the save keeps the note's owner and permission and records the
+administrator's correction. see [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
+
 ## finding specs
 
 the filter box narrows the cards already on the page as you type; enter asks

@@ -16,6 +16,13 @@ Draft replies stay in the panel when a request fails or the thread changes.
 History shows saved revisions and the selected revision's diff beside the
 editor. It uses the note's existing read permissions.
 
+Board administrators can make reasoned corrections to public locked specs
+through the board's **Edit as administrator** action. A dedicated signed
+operation retains the note's owner and permissions, uses the normal author
+save conflict checks, and records an audit with the content update. The
+administrator must resolve to an existing GitHub-linked editor account.
+Ordinary personal access tokens retain the note owner's permission rules.
+
 ## why it rebases
 
 the review features started in the

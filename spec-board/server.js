@@ -23,6 +23,8 @@ const { repairFrontmatterReview } = require('./frontmatter-review-repair')
 const { event: digestEvent, discussionState, discussionEvents, recipientDetails, renderDigest } = require('./notifications')
 const { migrateNotifications, visibleNotifications, insertNotifications } = require('./notification-store')
 const { createEditorClient, contentHash } = require('./editor-client')
+const { editorNoteEtag } = require('./editor-note-etag')
+const { createAdminEditService } = require('./admin-edit')
 const publicOperations = require('./public-operations')
 const { createLifecycle } = require('./lifecycle')
 const { publicationGuard } = require('./schema-guard')
@@ -189,7 +191,8 @@ if ((OAUTH_CLIENT_ID || OAUTH_CLIENT_SECRET) && !SETTINGS_ENABLED) console.warn(
 const BOARD_ADMINS = principals(process.env.BOARD_ADMIN_IDS) || []
 const BOTS_ENABLED = SETTINGS_ENABLED && BOARD_ADMINS.length > 0
 const isAdmin = s => !!(s && s.provider === 'github' && githubSubject(s.subject) &&
-  BOARD_ADMINS.some(admin => admin.subject === s.subject) && Number.isFinite(s.authenticatedAt) && Date.now() - s.authenticatedAt < 60 * 60 * 1000)
+  BOARD_ADMINS.some(admin => admin.subject === s.subject) && Number.isFinite(s.authenticatedAt) &&
+  s.authenticatedAt > 0 && s.authenticatedAt <= Date.now() && Date.now() - s.authenticatedAt < 60 * 60 * 1000)
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000
 // Unsubscribe links must keep working on old mail, so the capability token is
 // long-lived; its only power is opting an address out of digests.
@@ -1106,6 +1109,7 @@ function render (buckets, q, ns, planning = {}) {
         // milestone here, which is the one thing the card can save itself.
         !c.topLevel && canAssign && !noMilestones && assign,
         !c.topLevel && !rolesCold && `<a href="${panel}">Implementation plan</a>`,
+        isAdmin(planning.who) && c.permission === 'locked' && `<a data-admin-edit href="/admin/specs/${encodeURIComponent(c.id)}/edit?nextQuery=${encodeURIComponent(nextQuery)}">Edit as administrator</a>`,
         SETTINGS_ENABLED && `<a href="/moderation/report?note=${encodeURIComponent(c.id)}">Report content</a>`,
         (c.pr || i === IMPLEMENTED_IDX) && `<a href="${esc(BASE_URL)}/new/spec?namespace=${encodeURIComponent(c.namespace)}&amp;supersedes=${encodeURIComponent(c.pr || c.id)}">Replace this spec</a>`
       ].filter(Boolean)
@@ -4939,7 +4943,7 @@ function startLogin (req, res, next) {
 }
 
 // Allowlisted so the round trip cannot be steered to an arbitrary path.
-const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|discussion\/[1-9]\d{0,18}\/recover$)/
+const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$)/
 function safeNext (raw) {
   if (typeof raw !== 'string' || raw[0] !== '/' || raw[1] === '/' || raw.includes('\\')) return '/settings'
   // Anything outside printable ASCII (CR, LF, spaces) makes writeHead throw on the Location header.
@@ -5820,6 +5824,7 @@ function privacyPage (who = null) {
     <li><b>Your verified GitHub email addresses</b>, fetched with email permission at editor or board sign-in and saved in your linked SpecDoc account profile, with the primary address first. The board also holds them in your signed session cookie for the settings pickers. Account defaults use the primary verified address unless you choose an override.</li>
     <li><b>A one-way hash</b> of any address that unsubscribed, so the opt-out is honored without keeping a readable list of who you are.</li>
     <li><b>Review and publication receipts</b>: copies of reviewed text, semantic metadata, candidate and policy hashes, immutable GitHub account IDs and display logins. Approvals count only for the current candidate. Publication intents retain the exact authorized document and reviewer identities for recovery and audit.</li>
+    <li><b>administrator corrections</b>: the administrator's github ID, login and editor account ID, note and owner IDs, reason, time, before/after content hashes, saved-version identifiers and result. board administrators can read the edit history. the corrected text remains in the note and its normal revision history.</li>
     <li><b>Moderation reports and decisions</b>: reporter and moderator GitHub account IDs, note IDs, attachment filenames, reasons, categories, timestamps, and previous restriction state. Reports are visible only to moderators. Report, account, upload and model quotas retain bounded counters to prevent abuse.</li>
     <li><b>Personal access token hashes and metadata</b> in the editor: the owning account, token name, permissions, creation and expiry times, last use, and revocation time. The token secret is displayed once when created and is not stored.</li>
     <li><b>Encrypted service credentials</b>: model-provider keys are bound to the configured bot identity. Provider sign-in tokens are discarded after profile lookup, except an encrypted GitLab access token when the operator enables the optional snippet integration with a separate encryption key. Refresh tokens are discarded. Token-storage keys remain outside the database.</li>
@@ -5857,6 +5862,7 @@ function privacyPage (who = null) {
     <li>Published-note governance receipts survive note deletion. Retractions invalidate active approval credit and retain audit evidence. Operators can redact retained bodies under an audited erasure procedure while preserving hashes and decision provenance; repository history and provider copies require separate removal.</li>
     <li>Open reports are bounded; closed report details expire after 90 days. Moderation decisions remain for accountability and appeals. Daily abuse counters expire after seven days.</li>
     <li>Editor mutation receipts store operation identifiers, request and content hashes, and permission results so retries do not repeat a write. They are deleted with the note; they do not retain another copy of its text.</li>
+    <li>administrator edit audits have no automatic expiry and remain after the note or account is deleted. they retain the reason and identities, without a separate note body, to explain the correction and prevent duplicate writes.</li>
     <li>Opt-out entries are kept so the unsubscribe keeps being honored.</li>
     <li>Subscription levels, your commit-author email, and your notification email persist until you change them.</li>
     <li>The verified-email list lives only in your session cookie and is gone when you sign out or it expires.</li>
@@ -6532,9 +6538,9 @@ async function runDocumentationFollowups () {
 const reviewStore = createReviewStore(pool)
 const reviewDeliveryStore = createReviewDeliveryStore(pool)
 
-async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true } = {}) {
+async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true, withEtag = false } = {}) {
   const { rows } = await db.query(`SELECT n.id, n.shortid, n.alias, n.title, n.content, n.authorship, n.permission,
-    n."lastchangeAt", n."ownerId" AS owner_id, ou.profile AS owner_profile,
+    n."lastchangeAt"${withEtag ? ', n."updatedAt"' : ''}, n."ownerId" AS owner_id, ou.profile AS owner_profile,
     ou.email AS owner_email, ou.profileid AS owner_profileid, eu.profile AS editor_profile
     FROM ${lock ? 'specdoc_lock_note($1,true)' : '"Notes"'} n LEFT JOIN "Users" ou ON ou.id=n."ownerId"
     LEFT JOIN "Users" eu ON eu.id=n."lastchangeuserId"
@@ -6552,6 +6558,7 @@ async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = 
     [subject, `github:${subject}`].includes(rows[0].owner_profileid) ? subject : null
   return { id: spec.id, namespace: spec.namespace, title: spec.title, permission: spec.permission,
     content: spec.content, body: publishedBody(spec), contentHash: contentHash(spec.content),
+    ...(withEtag ? { etag: editorNoteEtag(rows[0]) } : {}),
     public: publicSpecs([spec]).length > 0, ownerId: rows[0].owner_id, ownerSubject,
     ownerLogin: ownerSubject ? String(owner.username || '') : '',
     author: owner.displayName || owner.username || '', editor: spec.editor,
@@ -6983,6 +6990,22 @@ const roadmapService = createRoadmapService({
 const moderationService = createModerationService({ pool, session, csrfToken, isAdmin, readBody, startLogin, basicPage,
   visibleSpecs: async () => (await visibleSnapshot()).specs })
 
+const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, readBody, startLogin, basicPage,
+  noteUrl: id => `${BASE_URL}/${encodeURIComponent(id)}`,
+  currentSource: id => reviewCurrentSource(id, pool, { withEtag: true }),
+  authorizeActor: who => assertModerationAllowed(pool, { id: '', ownerSubject: who.subject }),
+  withPublicationLock: (id, task) => reviewStore.withPublicationLock(id, task),
+  mutateEditor: mutation => { assertPublicationLock(); return mutateEditor(mutation) },
+  hasReceipt: async (id, operationId) => {
+    const { rows } = await pool.query('SELECT 1 FROM "SpecBoardAdminEdits" WHERE shortid=$1 AND "operationId"=$2', [id, operationId])
+    return rows.length > 0
+  },
+  history: async id => {
+    const { rows } = await pool.query('SELECT result FROM "SpecBoardAdminEdits" WHERE shortid=$1 ORDER BY "createdAt" DESC LIMIT 20', [id])
+    return rows.map(row => row.result.audit)
+  }
+})
+
 async function handleRequest (req, res) {
   const headers = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
@@ -7065,6 +7088,12 @@ async function handleRequest (req, res) {
     const discussionRecovery = /^\/discussion\/([1-9]\d{0,18})\/recover$/.exec(url.pathname)
     if (discussionRecovery && ['GET', 'POST'].includes(req.method)) {
       await discussionRecover(req, res, url, discussionRecovery[1])
+      return
+    }
+    const adminEdit = /^\/admin\/specs\/([\w-]{7,14})\/edit$/.exec(url.pathname)
+    if (adminEdit) {
+      if (!SETTINGS_ENABLED) { res.writeHead(503).end('Board sign-in is not configured'); return }
+      await adminEditService.handle(req, res, url, adminEdit[1])
       return
     }
     if (req.method === 'POST') {

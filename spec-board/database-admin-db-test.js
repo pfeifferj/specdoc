@@ -120,6 +120,7 @@ async function main () {
       alias text, title text, authorship text, "lastchangeAt" timestamptz DEFAULT now(), "ownerId" text, "lastchangeuserId" text)`)
     await admin.query(`CREATE TABLE ${editor}."Users" (id text PRIMARY KEY, profile text, profileid text, email text, "accessToken" text)`)
     await admin.query(`CREATE TABLE ${editor}."Authors" ("noteId" uuid, "userId" text)`)
+    await admin.query(`CREATE TABLE ${editor}."SpecBoardAdminEdits" ("operationId" text PRIMARY KEY, shortid text, result jsonb, "createdAt" timestamptz DEFAULT now())`)
     await admin.query(`GRANT SELECT,UPDATE,REFERENCES ON ALL TABLES IN SCHEMA ${editor} TO ${migrator} WITH GRANT OPTION`)
     await admin.query(`GRANT SELECT,INSERT,UPDATE,DELETE ON ALL TABLES IN SCHEMA ${editor} TO ${editorRole}`)
     await admin.query(`INSERT INTO ${editor}."Users" VALUES ('user',$1,'github:42','owner@example.test','private-oauth-token')`,
@@ -280,6 +281,9 @@ async function main () {
     await verifyRuntime(service)
     await service.query('SELECT id,profile,profileid,email FROM "Users"')
     await service.query('SELECT * FROM "Notes"')
+    await service.query('SELECT * FROM "SpecBoardAdminEdits"')
+    await assert.rejects(service.query('DELETE FROM "SpecBoardAdminEdits"'), { code: '42501' })
+    await assert.rejects(service.query('INSERT INTO "SpecBoardAdminEdits" ("operationId") VALUES ($1)', ['forged']), { code: '42501' })
     await assert.rejects(service.query('SELECT "accessToken" FROM "Users"'), { code: '42501' })
     await assert.rejects(service.query('UPDATE "Notes" SET content=$1', ['tampered']), { code: '42501' })
     await assert.rejects(service.query('UPDATE "Users" SET profile=$1', ['{}']), { code: '42501' })

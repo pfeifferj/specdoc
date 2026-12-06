@@ -4,6 +4,9 @@
 
 ### changes
 
+- Board administrators can edit locked specs with a recorded reason. The edit
+  preserves ownership and permissions, refuses conflicting changes, and keeps
+  an audit record of the administrator and the saved versions.
 - Invalid spec references appear as a short warning on board cards. Expand it
   to see the affected line, correction guidance and a link to the spec.
 - Approved publication PRs refresh from the current base branch before merging,

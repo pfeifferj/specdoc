@@ -1,6 +1,6 @@
 'use strict'
 
-const SCHEMA_VERSION = 7
+const SCHEMA_VERSION = 8
 const identifier = value => {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('Database role and schema names must be simple PostgreSQL identifiers')
   return '"' + value + '"'
@@ -83,6 +83,7 @@ async function grantRuntime (db, role, { editorRole = process.env.EDITOR_DB_ROLE
   }
   await db.query(`GRANT USAGE,SELECT ON ALL SEQUENCES IN SCHEMA ${b} TO ${r}`)
   await db.query(`GRANT SELECT ON TABLE ${e}."Notes",${e}."Authors" TO ${r}`)
+  await db.query(`GRANT SELECT ON TABLE ${e}."SpecBoardAdminEdits" TO ${r}`)
   await db.query(`GRANT SELECT(id,profile,profileid,email) ON TABLE ${e}."Users" TO ${r}`)
   for (const signature of ['specdoc_lock_note(text,boolean)', 'specdoc_lock_user(text)', 'specdoc_set_verified_emails(text,text,jsonb)', 'specdoc_purge_feedback_reasons()']) {
     await db.query(`GRANT EXECUTE ON FUNCTION ${b}.${signature} TO ${r}`)
@@ -127,11 +128,12 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
   for (const name of ['spec_board_publication_intents', 'spec_board_governance_events', 'spec_board_moderation_notes', 'spec_board_moderation_accounts', 'spec_board_moderation_uploads',
     'spec_board_review_threads', 'spec_board_review_messages', 'spec_board_review_events', 'spec_board_review_requests', 'spec_board_review_reminders',
     'spec_board_review_thread_notes', 'spec_board_review_occurrences', 'spec_board_reviews',
-    'spec_board_docs_sources', 'spec_board_docs_jobs', 'spec_board_docs_intents']) {
+    'spec_board_docs_sources', 'spec_board_docs_jobs', 'spec_board_docs_intents', '"SpecBoardAdminEdits"']) {
     const { rows: [row] } = await db.query('SELECT to_regclass($1) IS NOT NULL AS present', [name])
     if (!row?.present) throw new Error(`Database schema is missing ${name}; rerun the migration job`)
   }
   for (const [table, columns] of [
+    ['"SpecBoardAdminEdits"', ['operationId', 'shortid', 'result', 'createdAt']],
     ['spec_board_review_threads', ['starter_kind', 'finding_key', 'evidence']],
     ['spec_board_review_messages', ['actor_kind']],
     ['spec_board_review_events', ['actor_kind']],
@@ -162,12 +164,15 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
     WHERE attrelid='spec_board_notifications'::regclass AND attname='address_verified' AND NOT attisdropped) AS present`)
   if (!notificationSchema?.present) throw new Error('Database schema is missing verified notification eligibility; rerun the migration job')
   if (!allowMigrationRole) {
+    const { rows: [auditRead] } = await db.query('SELECT has_table_privilege(current_user,\'"SpecBoardAdminEdits"\',\'SELECT\') AS allowed')
+    if (!auditRead?.allowed) throw new Error('Board runtime cannot read admin edit history; rerun the migration job')
     const { rows: [role] } = await db.query(`SELECT rolsuper,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname=current_user`)
     const { rows: unsafeSchemas } = await db.query(`SELECT n FROM unnest(current_schemas(false)) n WHERE has_schema_privilege(current_user,n,'CREATE')`)
     const { rows: [grants] } = await db.query(`SELECT
       has_any_column_privilege(current_user,'"Notes"','UPDATE') AS note_update,
       has_any_column_privilege(current_user,'"Users"','UPDATE') AS user_update,
       has_table_privilege(current_user,'"Users"','TRIGGER') AS user_trigger,
+      has_table_privilege(current_user,'"SpecBoardAdminEdits"','INSERT,UPDATE,DELETE,TRUNCATE,TRIGGER') AS admin_edit_mutation,
       has_column_privilege(current_user,'"Users"','accessToken','SELECT') AS oauth_read,
       has_table_privilege(current_user,'spec_board_governance_events','UPDATE,DELETE,TRUNCATE') AS audit_mutation,
       has_any_column_privilege(current_user,'spec_board_feedback_decisions','UPDATE') AS feedback_update,

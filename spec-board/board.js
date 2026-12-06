@@ -98,6 +98,11 @@
     // reaches. They are dropped once the browser has used them to scroll.
     if (painted) { next.delete('saved'); next.delete('spec') }
     const search = next.toString()
+    for (const link of document.querySelectorAll('[data-admin-edit]')) {
+      const destination = new URL(link.href, location.href)
+      destination.searchParams.set('nextQuery', search)
+      link.href = destination.pathname + destination.search
+    }
     // The hash is the card the reader came back to; dropping it would send the
     // next load to the top of the board.
     // replaceState throws on a file:// document, which is how the render harness loads the page.

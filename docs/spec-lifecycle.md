@@ -277,7 +277,19 @@ implemented state; it does not force a rescan of old commit prose.
 
 a change that keeps the spec's identity, like a correction the implementation
 forced, is edited in place rather than replaced. approval locks the note, so
-the owner unlocks it or makes the edit themselves:
+the owner can unlock it or make the edit themselves. A board administrator
+can also use **Edit as administrator** in the locked spec's board menu:
+
+- Sign in within the last hour and give a reason for the correction.
+- Edit the source, preview the change and choose **Save admin edit**.
+- The editor checks the original saved version and refuses stale or unsaved
+  changes. Connected idle editors receive the committed edit normally.
+
+The administrator must have a linked GitHub account in the editor. The action
+preserves the note's owner and permission and records the administrator,
+reason and before/after hashes. The audit does not contain a copy of the spec.
+Admin editing does not renew approvals or publish the change. Review the new
+candidate through the normal revision process:
 
 1. drop the `approved` tag back to `in-review` (the automatic bump only fires
    from `ready-for-review`, so an approved note stays put until the tag moves).

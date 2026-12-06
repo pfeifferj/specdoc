@@ -340,6 +340,13 @@ notes can only be edited by their owner. editing a note preserves attribution
 for unchanged text and attributes new text to the token owner. API edits enter
 the editor's normal revision history, including its idle saving delay.
 
+Board administrators have a separate, explicit edit action for public locked
+specs at `/admin/specs/<shortid>/edit`. It requires a recent board sign-in,
+CSRF token, reason and exact saved version. This does not grant personal access
+tokens an owner-lock override. The board sends a signed `admin-edit` operation
+to the editor; ownership, note permissions and approval requirements remain
+unchanged. See [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
+
 ### create and update a note
 
 with `SPECDOC_TOKEN` set to your token, create a note from a markdown file:

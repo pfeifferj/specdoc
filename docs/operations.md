@@ -223,6 +223,21 @@ receipts are committed with mutations, so a lost response can be retried safely.
 receipts and permission ownership records are deleted with their note. preserve
 the editor's generated canonical short IDs; do not reuse one for a different note.
 
+Admin editing requires the editor migration that creates `SpecBoardAdminEdits`
+and board schema version 8. Deploy and migrate the editor first, then run the
+board migration and deploy the board. The board runtime receives read access
+to the audit table, with no write or delete permission.
+
+The editor commits an admin edit and its audit together. The audit records the
+operation ID, administrator's GitHub and editor identities, reason, note
+identity and before/after hashes. It retains no document bodies and survives
+note deletion. Recent admins can inspect the latest records on the note's admin
+edit page while the note remains visible. Keep audit records when recovering
+the editor: they distinguish a completed edit from a response lost in transit.
+An uncertain save must be retried with the same operation ID and unchanged
+proposal; it must not be submitted as a new edit merely because the response
+was lost.
+
 publication recovery reads the file at the original or revision PR's immutable
 merge commit. an unavailable or
 ambiguous file leaves publishing pending. never set `published_hash` from the

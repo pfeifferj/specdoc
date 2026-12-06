@@ -114,7 +114,7 @@ neutralizes `@` mentions.
 | `BOARD_OAUTH_CLIENT_ID`, `BOARD_OAUTH_CLIENT_SECRET` | unset | github oauth app for `/settings` and `/bots` |
 | `SESSION_SECRET` | unset | signs board session cookies and unsubscribe tokens. required for both the settings page and email |
 | `EDITOR_SECRET` | unset | shared with the editor's `CMD_SPEC_BOARD_SECRET`; verifies saved-version approval assertions and signs editor mutations. required for approvals, automatic locks and bot writes |
-| `BOARD_ADMIN_IDS` | empty | comma-separated numeric GitHub IDs allowed to manage review bots at `/bots`, cut [checkpoints](spec-checkpoints.md) at `/checkpoints` and moderate |
+| `BOARD_ADMIN_IDS` | empty | comma-separated numeric GitHub IDs allowed to manage review bots at `/bots`, cut [checkpoints](spec-checkpoints.md) at `/checkpoints`, moderate and make logged admin edits to public locked specs |
 | `BOARD_MODERATOR_IDS` | empty | comma-separated numeric GitHub IDs allowed to handle reports and restrictions at `/moderation`. admin and moderator actions need a sign-in within the last hour |
 | `MODEL_ALLOWED_ORIGINS` | empty | comma-separated HTTPS origins, matched exactly, that model requests may go to. empty blocks every model request |
 | `MODEL_ALLOW_LOOPBACK` | `false` | `true` admits a numeric loopback origin listed in `MODEL_ALLOWED_ORIGINS`, over HTTP or HTTPS, for development. other private and special-use addresses stay blocked |
