@@ -54,8 +54,16 @@ function assertAuthorization (current, intent) {
 }
 
 function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artifacts, recover }) {
-  async function branchComparison (intent, pr, token) {
-    const comparison = await gh('GET', `/repos/${intent.namespace}/compare/${pr.base.sha}...${pr.head.sha}?per_page=100`, null, token)
+  async function currentBaseSha (intent, token) {
+    const ref = await gh('GET', `/repos/${intent.namespace}/git/ref/heads/${encodeURIComponent(intent.base_branch)}`, null, token)
+    if (ref?.ref !== `refs/heads/${intent.base_branch}` || ref.object?.type !== 'commit' || !sha(ref.object?.sha)) {
+      throw new Error('Publication base branch reference is invalid')
+    }
+    return ref.object.sha
+  }
+
+  async function branchComparison (intent, pr, baseSha, token) {
+    const comparison = await gh('GET', `/repos/${intent.namespace}/compare/${baseSha}...${pr.head.sha}?per_page=100`, null, token)
     if (!sha(comparison.merge_base_commit?.sha) || !['ahead', 'diverged'].includes(comparison.status) ||
         !Array.isArray(comparison.files) || !comparison.files.length || comparison.files.length >= 300 ||
         !comparison.files.some(file => file.filename === intent.path) ||
@@ -64,7 +72,7 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
     return comparison
   }
 
-  async function filesMatch (intent, pr, token, comparison, extras) {
+  async function filesMatch (intent, pr, baseSha, token, comparison, extras) {
     const repo = `/repos/${intent.namespace}`
     if (!Array.isArray(extras) || extras.length > 20) throw new Error('Publication artifact receipts are incomplete')
     const expected = new Map([[intent.path, intent.document_hash]])
@@ -77,8 +85,8 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
       expected.set(item.path, item.documentHash)
       authorizedHashes.set(item.path, new Set([item.documentHash, ...(item.previousHashes || [])]))
     }
-    if (intent.base_sha !== pr.base.sha) {
-      const ancestry = await gh('GET', `${repo}/compare/${intent.base_sha}...${pr.base.sha}?per_page=1`, null, token)
+    if (intent.base_sha !== baseSha) {
+      const ancestry = await gh('GET', `${repo}/compare/${intent.base_sha}...${baseSha}?per_page=1`, null, token)
       if (ancestry.merge_base_commit?.sha !== intent.base_sha || !['ahead', 'identical'].includes(ancestry.status)) throw new Error('The publication base history changed')
     }
     const trees = new Map()
@@ -131,7 +139,7 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
         if (final ? hash !== expected.get(file.filename) : !authorizedHashes.get(file.filename).has(hash)) throw new Error('Publication artifact differs from its authorization')
         if (final) {
           const original = await entryAt(intent.base_sha, file.filename)
-          const current = await entryAt(pr.base.sha, file.filename)
+          const current = await entryAt(baseSha, file.filename)
           if ((original?.sha || null) !== (current?.sha || null) || (original?.mode || null) !== (current?.mode || null)) {
             throw new Error('The publication destination changed on the base branch')
           }
@@ -146,8 +154,8 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
       const commit = await commitAt(item.sha)
       if (!Array.isArray(commit.parents) || commit.parents.length < 1 || commit.parents.length > 2 || commit.parents.some(parent => !sha(parent.sha))) throw new Error('Publication commit ancestry is invalid')
       const parent = commit.parents.at(-1).sha
-      if (commit.parents.length === 2 && parent !== pr.base.sha) {
-        const ancestry = await gh('GET', `${repo}/compare/${parent}...${pr.base.sha}?per_page=1`, null, token)
+      if (commit.parents.length === 2 && parent !== baseSha) {
+        const ancestry = await gh('GET', `${repo}/compare/${parent}...${baseSha}?per_page=1`, null, token)
         if (ancestry.merge_base_commit?.sha !== parent || !['ahead', 'identical'].includes(ancestry.status)) throw new Error('Publication merge commit has an unrelated parent')
       }
       const changes = await gh('GET', `${repo}/compare/${parent}...${item.sha}?per_page=1`, null, token)
@@ -195,14 +203,15 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
       return recoverMerge(intent, token)
     })
     if (pr.state !== 'open') return { state: 'closed' }
-    const comparison = await branchComparison(intent, pr, token)
-    const upToDate = comparison.merge_base_commit.sha === pr.base.sha
+    const baseSha = await currentBaseSha(intent, token)
+    const comparison = await branchComparison(intent, pr, baseSha, token)
+    const upToDate = comparison.merge_base_commit.sha === baseSha
     if (pr.draft || (upToDate && (pr.mergeable !== true || !['clean', 'blocked'].includes(pr.mergeable_state)))) return { state: 'waiting', reason: 'mergeability' }
     const checks = upToDate ? await checksReady(intent, pr.head.sha, policy, token) : []
     if (!checks) return { state: 'waiting', reason: 'checks' }
     const extras = await artifacts(intent)
     const artifactVersion = canonical(extras)
-    await filesMatch(intent, pr, token, comparison, extras)
+    await filesMatch(intent, pr, baseSha, token, comparison, extras)
     return withPublicationLock(intent.note_id, async () => {
       if (canonical(await artifacts(intent)) !== artifactVersion) return { state: 'waiting', reason: 'changed' }
       const refreshedChecks = upToDate ? await checksReady(intent, pr.head.sha, policy, token) : []
@@ -218,6 +227,7 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
           (upToDate && (refreshed.mergeable !== true || !['clean', 'blocked'].includes(refreshed.mergeable_state)))) return { state: 'waiting', reason: 'changed' }
       const freshPolicy = assertAuthorization(await authorize(intent, { operation: upToDate ? 'merge' : 'update-branch', head: pr.head.sha, checks }), intent)
       if (!freshPolicy || canonical(freshPolicy) !== canonical(policy)) throw new Error('Publication merge policy changed')
+      if (await currentBaseSha(intent, token) !== baseSha) return { state: 'waiting', reason: 'changed' }
       let merged
       try {
         if (!upToDate) {

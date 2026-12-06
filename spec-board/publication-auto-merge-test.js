@@ -36,14 +36,18 @@ function fixture (change = {}) {
       if (state.onRead) state.onRead(state.readCount)
       return structuredClone(state.pr)
     }
+    if (method === 'GET' && path === `/repos/team/specs/git/ref/heads/${encodeURIComponent(state.intent.base_branch)}`) {
+      if (state.refError) throw state.refError
+      return structuredClone(Object.hasOwn(state, 'baseRef') ? state.baseRef : { ref: `refs/heads/${state.intent.base_branch}`, object: { type: 'commit', sha: state.currentBase } })
+    }
+    if (method === 'GET' && state.comparisons?.[path]) return state.comparisons[path]
     if (method === 'GET' && path === `/repos/team/specs/compare/${base}...${'1'.repeat(40)}?per_page=1`) return { merge_base_commit: { sha: base }, status: 'ahead' }
     if (method === 'GET' && path === `/repos/team/specs/compare/${base}...${'8'.repeat(40)}?per_page=1`) return {
       merge_base_commit: { sha: base }, files: state.hiddenFiles || [{ filename: 'secret.txt', status: 'added' }] }
     if (method === 'GET' && path.startsWith('/repos/team/specs/compare/')) {
-      if (state.comparisons?.[path]) return state.comparisons[path]
       if (path.endsWith('?per_page=100')) return state.comparison
       const parent = state.headParents?.at(-1)?.sha || base
-      if (path === `/repos/team/specs/compare/${parent}...${head}?per_page=1`) return {
+      if (path === `/repos/team/specs/compare/${parent}...${state.pr.head.sha}?per_page=1`) return {
         merge_base_commit: { sha: parent }, files: state.headFiles || state.comparison.files
       }
       throw new Error(`Unexpected comparison ${path}`)
@@ -51,7 +55,7 @@ function fixture (change = {}) {
     if (method === 'GET' && path.startsWith('/repos/team/specs/commits/') && path.includes('/check-runs?')) {
       return { total_count: state.checks.length, check_runs: state.checks }
     }
-    if (method === 'GET' && path === `/repos/team/specs/git/commits/${head}`) return { sha: head, tree: { sha: tree }, parents: state.headParents || [{ sha: base }] }
+    if (method === 'GET' && path === `/repos/team/specs/git/commits/${state.pr.head.sha}`) return { sha: state.pr.head.sha, tree: { sha: tree }, parents: state.headParents || [{ sha: base }] }
     if (method === 'GET' && path === `/repos/team/specs/git/commits/${'8'.repeat(40)}`) return { sha: '8'.repeat(40), tree: { sha: '9'.repeat(40) }, parents: [{ sha: base }] }
     if (method === 'GET' && path === `/repos/team/specs/git/commits/${base}`) return { sha: base, tree: { sha: base } }
     if (method === 'GET' && path === `/repos/team/specs/git/commits/${'1'.repeat(40)}`) return { sha: '1'.repeat(40), tree: { sha: state.destinationChanged ? tree : base } }
@@ -69,12 +73,12 @@ function fixture (change = {}) {
     if (method === 'GET' && path === `/repos/team/specs/git/blobs/${'7'.repeat(40)}`) return { sha: '7'.repeat(40), encoding: 'base64', size: 3, content: Buffer.from('Map').toString('base64') }
     if (method === 'GET' && path === `/repos/team/specs/git/blobs/${'5'.repeat(40)}`) return { sha: '5'.repeat(40), encoding: 'base64', size: 7, content: Buffer.from('Old map').toString('base64') }
     if (method === 'PUT' && path === '/repos/team/specs/pulls/3/update-branch') {
-      assert.equal(body.expected_head_sha, head)
+      assert.equal(body.expected_head_sha, state.pr.head.sha)
       return { message: 'Updating pull request branch.' }
     }
     if (method === 'PUT' && path === '/repos/team/specs/pulls/3/merge') {
       state.putCount++
-      assert.equal(body.sha, head)
+      assert.equal(body.sha, state.pr.head.sha)
       if (state.refusedMerge) throw state.refusedMerge
       state.pr.merged_at = '2026-11-07T12:00:00Z'
       state.pr.state = 'closed'
@@ -135,7 +139,7 @@ test('unregistered, pending, unsuccessful, wrong App and wrong-head checks canno
     f.state.checks = patch ? [{ ...f.state.checks[0], ...patch }] : []
     assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'checks' })
     assert.equal(f.state.putCount, 0)
-    assert.ok(f.calls.every(call => !call.path.includes('/git/')), 'pending CI does not repeatedly fetch commit trees and blobs')
+    assert.ok(f.calls.every(call => !/\/git\/(commits|trees|blobs)\//.test(call.path)), 'pending CI does not repeatedly fetch commit trees and blobs')
   }
   const f = fixture()
   f.state.checks.push({ ...f.state.checks[0], id: 10, status: 'queued', conclusion: null })
@@ -273,19 +277,116 @@ test('draft, conflicted and unready PRs wait at either mergeability read', async
   }
 })
 
-test('updates an unchanged destination after the base advances, then waits for new checks', async () => {
+test('updates an unchanged destination after the base advances', async () => {
   const f = fixture()
-  f.state.pr.base.sha = '1'.repeat(40)
+  f.state.currentBase = f.state.pr.base.sha = '1'.repeat(40)
   f.state.comparison.status = 'diverged'
   assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'branch-updated' })
   assert.equal(f.state.putCount, 0)
   assert.ok(f.calls.some(call => call.path.endsWith('/update-branch')))
   assert.equal(f.authorizations[1].operation, 'update-branch')
   const changed = fixture({ destinationChanged: true })
-  changed.state.pr.base.sha = '1'.repeat(40)
+  changed.state.currentBase = changed.state.pr.base.sha = '1'.repeat(40)
   changed.state.comparison.status = 'diverged'
   await assert.rejects(changed.merge(), /destination changed/)
   assert.ok(changed.calls.every(call => call.method === 'GET'))
+})
+
+test('updates a behind branch when the PR payload retains its original base SHA', async () => {
+  const f = fixture({ currentBase: '1'.repeat(40) })
+  f.state.pr.mergeable_state = 'behind'
+  f.state.comparisons = {
+    [`/repos/team/specs/compare/${f.state.currentBase}...${f.state.pr.head.sha}?per_page=100`]: {
+      ...f.state.comparison, status: 'diverged'
+    }
+  }
+  assert.notEqual(f.state.currentBase, f.state.pr.base.sha)
+  assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'branch-updated' })
+  assert.ok(f.calls.some(call => call.method === 'PUT' && call.path.endsWith('/update-branch')))
+  assert.equal(f.state.putCount, 0)
+})
+
+test('a refreshed branch waits for checks on its new head before merging', async () => {
+  const f = fixture({ currentBase: '1'.repeat(40) })
+  f.state.pr.mergeable_state = 'behind'
+  f.state.comparison.status = 'diverged'
+  assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'branch-updated' })
+  const refreshedHead = '2'.repeat(40)
+  f.state.pr.head.sha = refreshedHead
+  f.state.pr.mergeable_state = 'clean'
+  f.state.comparison = { ...f.state.comparison, status: 'ahead', merge_base_commit: { sha: f.state.currentBase },
+    commits: [{ sha: refreshedHead }] }
+  f.state.headParents = [{ sha: 'b'.repeat(40) }, { sha: f.state.currentBase }]
+  assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'checks' })
+  assert.equal(f.state.putCount, 0)
+  f.state.checks = [{ ...f.state.checks[0], id: 10, head_sha: refreshedHead }]
+  assert.equal((await f.merge()).state, 'merged')
+  assert.equal(f.state.putCount, 1)
+  assert.equal(f.calls.filter(call => call.path.endsWith('/update-branch')).length, 1)
+  assert.equal(f.calls.find(call => call.path.endsWith('/merge')).body.sha, refreshedHead)
+})
+
+test('a live base move during final authorization prevents merge or branch update', async () => {
+  for (const behind of [false, true]) {
+    const f = fixture({ currentBase: behind ? '1'.repeat(40) : 'a'.repeat(40) })
+    if (behind) {
+      f.state.pr.mergeable_state = 'behind'
+      f.state.comparison.status = 'diverged'
+    }
+    f.state.onAuthorize = evidence => { if (evidence) f.state.currentBase = '2'.repeat(40) }
+    assert.deepEqual(await f.merge(), { state: 'waiting', reason: 'changed' })
+    assert.equal(f.authorizations.at(-1).operation, behind ? 'update-branch' : 'merge')
+    assert.ok(f.calls.every(call => call.method === 'GET'))
+  }
+})
+
+test('unavailable and invalid live base references fail closed at either read', async () => {
+  const valid = { ref: 'refs/heads/main', object: { type: 'commit', sha: 'a'.repeat(40) } }
+  const cases = [
+    { refError: Object.assign(new Error('Base reference unavailable'), { status: 404 }) },
+    { baseRef: null },
+    { baseRef: {} },
+    { baseRef: { ...valid, ref: 'refs/heads/other' } },
+    { baseRef: { ...valid, ref: 'refs/tags/main' } },
+    { baseRef: { ...valid, object: { type: 'tag', sha: valid.object.sha } } },
+    { baseRef: { ...valid, object: { type: 'commit', sha: 'invalid' } } },
+    { baseRef: { ...valid, object: { type: 'commit', sha: `${valid.object.sha}\n` } } }
+  ]
+  for (const patch of cases) {
+    for (const finalRead of [false, true]) {
+      const f = fixture()
+      if (finalRead) f.state.onAuthorize = evidence => { if (evidence) Object.assign(f.state, patch) }
+      else Object.assign(f.state, patch)
+      await assert.rejects(f.merge(), /base.*reference|reference.*base/i)
+      assert.ok(f.calls.every(call => call.method === 'GET'))
+      if (finalRead) assert.equal(f.authorizations.at(-1).operation, 'merge')
+    }
+  }
+})
+
+test('a stale PR base does not hide a changed destination or rewritten live base history', async () => {
+  for (const changedDestination of [true, false]) {
+    const f = fixture({ currentBase: '1'.repeat(40), destinationChanged: changedDestination })
+    f.state.pr.mergeable_state = 'behind'
+    f.state.comparison.status = 'diverged'
+    if (!changedDestination) f.state.comparisons = {
+      [`/repos/team/specs/compare/${f.state.intent.base_sha}...${f.state.currentBase}?per_page=1`]: {
+        merge_base_commit: { sha: '4'.repeat(40) }, status: 'diverged'
+      }
+    }
+    await assert.rejects(f.merge(), changedDestination ? /destination changed/ : /base history changed/)
+    assert.ok(f.calls.every(call => call.method === 'GET'))
+  }
+})
+
+test('base branches with slashes use the exact encoded Git reference', async () => {
+  const f = fixture()
+  const branch = 'release/spec+review'
+  f.state.intent.base_branch = f.state.pr.base.ref = f.state.receipt.base = branch
+  assert.equal((await f.merge()).state, 'merged')
+  const reads = f.calls.filter(call => call.path.includes('/git/ref/'))
+  assert.equal(reads.length, 2)
+  assert.ok(reads.every(call => call.path === '/repos/team/specs/git/ref/heads/release%2Fspec%2Breview'))
 })
 
 test('a hidden intermediate file change is refused even when the final diff is authorized', async () => {
@@ -325,7 +426,7 @@ test('old generated map commits require their own retained authorization hash', 
 
 test('a checked branch-update merge keeps its inherited base changes out of the publication diff', async () => {
   const f = fixture()
-  f.state.pr.base.sha = '1'.repeat(40)
+  f.state.currentBase = f.state.pr.base.sha = '1'.repeat(40)
   f.state.comparison.merge_base_commit.sha = f.state.pr.base.sha
   f.state.headParents = [{ sha: 'a'.repeat(40) }, { sha: f.state.pr.base.sha }]
   assert.equal((await f.merge()).state, 'merged')
@@ -334,7 +435,7 @@ test('a checked branch-update merge keeps its inherited base changes out of the 
 test('preflight permits discussion mutations and final locked authorization catches a new blocker', async () => {
   const f = fixture()
   f.state.onRequest = (method, path) => {
-    if (path.includes('/git/')) {
+    if (/\/git\/(commits|trees|blobs)\//.test(path)) {
       assert.equal(!!f.state.locked, false, 'remote history validation must not hold the note lock')
       f.state.authorized = false
     }

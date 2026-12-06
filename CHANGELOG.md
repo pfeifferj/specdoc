@@ -4,6 +4,8 @@
 
 ### changes
 
+- Approved publication PRs refresh from the current base branch before merging,
+  even when GitHub's PR metadata still names an older base commit.
 - Generate commit trailers from a published spec path with `spec trailers`,
   and check a supplied completion reference against its original publication.
   Board, feedback and history readers recognize `Implements:` trailers while
