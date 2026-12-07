@@ -1,5 +1,5 @@
-site_name: SpecDoc
-site_description: Collaborative spec review on HedgeDoc, with GitHub as the record
+site_name: specdoc
+site_description: collaborative spec review on hedgedoc, with github as the record
 site_url: https://specdoc.josie.cloud/
 
 repo_name: pfeifferj/specdoc
@@ -8,36 +8,36 @@ edit_uri: edit/master/docs/
 
 copyright: |
   <a href="https://github.com/pfeifferj/specdoc/blob/master/LICENSE">AGPL-3.0</a>.
-  SpecDoc is a fork of <a href="https://hedgedoc.org">HedgeDoc</a>.
+  specdoc is a fork of <a href="https://hedgedoc.org">HedgeDoc</a>.
 
 docs_dir: docs/
 site_dir: site/
 
 nav:
-  - Home: index.md
-  - Reviewing specs:
-      - Reading the board: board.md
-      - Spec lifecycle: spec-lifecycle.md
-      - Onboarding a repo: onboarding.md
-      - Planning: roadmap.md
-      - Checkpoints: spec-checkpoints.md
-      - Reading specs elsewhere: api.md
-      - CLI: cli.md
-      - Context graph for agents: context-graph.md
-      - Specification change preview: change-preview.md
-      - Specification change process: spec-change-process.md
-      - Build and test context: build-context.md
-  - Running it:
-      - Architecture: architecture.md
-      - Bootstrap: bootstrap.md
-      - Configuration: configuration.md
-      - Operations: operations.md
-      - Security and moderation: security.md
-      - Dependency advisories: dependency-security.md
-  - Contributing:
-      - Contributing: contributing.md
-      - Local development: local-dev.md
-      - Releases and rebases: release.md
+  - home: index.md
+  - reviewing specs:
+      - reading the board: board.md
+      - spec lifecycle: spec-lifecycle.md
+      - onboarding a repo: onboarding.md
+      - planning: roadmap.md
+      - checkpoints: spec-checkpoints.md
+      - reading specs elsewhere: api.md
+      - cli: cli.md
+      - context graph for agents: context-graph.md
+      - specification change preview: change-preview.md
+      - specification change process: spec-change-process.md
+      - build and test context: build-context.md
+  - running it:
+      - architecture: architecture.md
+      - bootstrap: bootstrap.md
+      - configuration: configuration.md
+      - operations: operations.md
+      - security and moderation: security.md
+      - dependency advisories: dependency-security.md
+  - contributing:
+      - contributing: contributing.md
+      - local development: local-dev.md
+      - releases and rebases: release.md
 
 theme:
   name: material
@@ -54,14 +54,14 @@ theme:
       accent: custom
       toggle:
         icon: material/weather-night
-        name: Switch to dark mode
+        name: switch to dark mode
     - media: "(prefers-color-scheme: dark)"
       scheme: slate
       primary: custom
       accent: custom
       toggle:
         icon: material/weather-sunny
-        name: Switch to light mode
+        name: switch to light mode
   features:
     - content.action.edit
     - content.code.copy
@@ -82,7 +82,7 @@ markdown_extensions:
   - tables
   - toc:
       permalink: true
-      title: On this page
+      title: on this page
   - pymdownx.details
   - pymdownx.highlight:
       anchor_linenums: true

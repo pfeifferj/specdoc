@@ -3,13 +3,13 @@
 the board serves its corpus as json so tools other than a browser can read it.
 the board routes are public, unauthenticated, and subject to the same per-ip
 rate limit as the rest of the board (120 requests per 10 seconds). the editor's
-[personal access token API](#personal-access-tokens) also reads private notes
+[personal access token api](#personal-access-tokens) also reads private notes
 and creates or updates notes, within the token owner's permissions.
 
 notes the board hides from guests are absent from every response: hedgedoc's
 `limited`, `protected` and `private` permissions are filtered out when the
 poller builds its snapshot and checked again on each public request. the board,
-search, library, planning and APIs withhold cached content when the note is
+search, library, planning and apis withhold cached content when the note is
 private or deleted, and fail closed if that check fails. derived graphs and
 milestone progress use the same visible set. content responses use `no-store`;
 the guarantee applies when the request is authorized, not to copies already
@@ -29,11 +29,11 @@ downloaded. revision routes additionally check permission in the editor.
 when it has no alias.
 
 `path` requires an explicit `ns` and matches the exact published spec path,
-with or without its final `.md`. Filtering happens before pagination and
-retains the public visibility checks. An invalid path or missing namespace
-returns `400`. No match returns an empty page, not a guessed publication.
-If an input could identify both a canonical path and another spec's full
-filename, both matches are returned. Clients must reject that ambiguity
+with or without its final `.md`. filtering happens before pagination and
+retains the public visibility checks. an invalid path or missing namespace
+returns `400`. no match returns an empty page, not a guessed publication.
+if an input could identify both a canonical path and another spec's full
+filename, both matches are returned. clients must reject that ambiguity
 rather than choosing a publication number.
 
 ## paging
@@ -45,9 +45,8 @@ size but cannot raise it past 500.
 the cursor is the position of the last spec you were given, not an offset, so a
 spec published or retired mid-pull cannot shift the ones you have not reached:
 you will not repeat a spec or skip one that was already ahead of you. a spec
-that appears *behind* the cursor is simply not in that pull, which an offset
-would instead pay for by dropping a different spec. `at` may change between
-pages for the same reason; the cursor stays valid. a cursor you did not get from
+that appears *behind* the cursor is not included in that pull. `at` may change
+between pages for the same reason; the cursor stays valid. a cursor you did not get from
 `next` is a `400`, so a typo reads as an error rather than as the end of the
 corpus.
 
@@ -70,11 +69,11 @@ the [spec lifecycle](spec-lifecycle.md#review) describes how the issues hold
 publication; approvals are counted as usual.
 
 `pr`, `prState` and `specPath` identify the original publication, even after
-a separate revision PR changes the same file. A consumer generating completion
+a separate revision pr changes the same file. a consumer generating completion
 trailers should require one exact namespace/path match, `kind: feature`, a
 positive original `pr`, `prState: merged`, `stale: false` and `next: null`.
-Snapshot freshness describes the board's observation, not independent proof
-that the publication PR added the file.
+snapshot freshness describes the board's observation, not independent proof
+that the publication pr added the file.
 
 `kind` is `feature` or `top-level`. a
 [top-level spec](spec-lifecycle.md#top-level-specs) is what every feature spec
@@ -91,8 +90,8 @@ resolved links: a draft's references are the interesting ones and the
 ## published body against raw note
 
 `body` on `/api/specs/<id>` is the published form: frontmatter stripped and
-criticmarkup resolved, the same text the spec pr would carry. that is what to
-feed a model; raw `{>>...<<}` review threads are noise to it.
+criticmarkup resolved, the same text the spec pr would carry. use this form
+when a reader or model needs the spec without raw `{>>...<<}` review threads.
 
 the revision endpoints serve the raw note instead, frontmatter and criticmarkup
 included, so a diff across the series is not swamped by the difference between
@@ -117,8 +116,7 @@ approval and publish, and its diff is word-level over that form, so
 frontmatter and comment threads never show up as changes. `/changes/<id>` on
 the board is the same comparison as a page.
 
-the revision endpoints exist for specs that have not landed yet. two things to
-know about them:
+the revision endpoints also cover specs that have not landed yet:
 
 - an edit takes five to ten minutes to appear, because hedgedoc's saver runs on
   a five-minute timer that also wants the note idle. that is why the board
@@ -146,9 +144,9 @@ while :; do
 done
 ```
 
-two things that bite without them: `-sf`, or a `429` body lands in a file as
-though it were the spec, and the `next` loop, or you silently take the first
-page and call it the corpus. the sleep keeps a large pull under the rate limit.
+`-sf` prevents an error response, such as a `429`, from being saved as spec
+text. the `next` loop retrieves every page. the sleep spaces requests to stay
+within the rate limit.
 
 for most questions the list alone is enough. it carries every title, area,
 status and declared reference, which is the shape of the corpus without its
@@ -164,7 +162,7 @@ text.
 `{ token, action }` is where the approve button records or retracts an
 approval; the token is the version-1 assertion the editor signs after
 confirming persistence. it binds
-`purpose: spec-approval`, GitHub provider and subject, username, canonical note
+`purpose: spec-approval`, github provider and subject, username, canonical note
 shortid, action, content hash and expiry. approval fails with `409` if the text
 changed before the board records it. unversioned assertions are refused.
 both routes name the editor origin alone
@@ -174,46 +172,46 @@ contract for other tools; everything above is.
 ### review discussions
 
 `GET /api/note/<id>/review` returns the editor's general threads, messages,
-approval activity and cached proposed-change summary. It starts no model work.
-The response includes `sourceHash`, `openDiscussions`, the current review
+approval activity and cached proposed-change summary. it starts no model work.
+the response includes `sourceHash`, `openDiscussions`, the current review
 `version`, an `approvals` record and pagination cursors.
 
-Pass `after` for the next thread page or `threadId` to read one thread.
+pass `after` for the next thread page or `threadId` to read one thread.
 `messageAfter` continues that thread's messages and requires `threadId`;
-`activityAfter` continues the activity history. Pages contain up to 20 threads,
-20 messages per thread and 50 activity events. Use `nextCursor`, each thread's
-`nextMessageCursor`, and `nextActivityCursor` to continue. Discussion messages
-and approval/retraction events have stored actors and times; the API does not
+`activityAfter` continues the activity history. pages contain up to 20 threads,
+20 messages per thread and 50 activity events. use `nextCursor`, each thread's
+`nextMessageCursor`, and `nextActivityCursor` to continue. discussion messages
+and approval/retraction events have stored actors and times; the api does not
 invent events for approvals made before this history was deployed.
-Messages from suspended accounts return `hidden: true` and a notice in place
+messages from suspended accounts return `hidden: true` and a notice in place
 of their text.
 
-Shared findings have the same thread ID, messages and resolution on both specs.
-Their `associations` identify each note, title, namespace and current content
+shared findings have the same thread id, messages and resolution on both specs.
+their `associations` identify each note, title, namespace and current content
 hash. `evidence` contains the saved hash, quote and anchor for each source;
 `evidenceStale` reports whether a source has since changed. `occurrenceKinds`
 names the producers that recorded the finding (`spec-review` or `checkpoint`).
-Frozen source bodies are served separately.
+frozen source bodies are served separately.
 
-If either linked source is unavailable or moves to another project, the thread
-returns `restricted: true`, its ID, version and resolution state, with empty
-messages, associations and evidence. Its activity is omitted. Send
-`visibleThreads` as up to 100 comma-separated cached thread IDs on subsequent
+if either linked source is unavailable or moves to another project, the thread
+returns `restricted: true`, its id, version and resolution state, with empty
+messages, associations and evidence. its activity is omitted. send
+`visibleThreads` as up to 100 comma-separated cached thread ids on subsequent
 reads. `restrictedThreadIds` identifies cached threads that must be hidden,
 including those outside the current page.
 `visibleThreadStates` returns `{ id, version, resolved, restricted }` for each
-requested thread associated with the current note. It lets clients update an
-off-page thread's status or reload its messages when access returns. Unknown
-or unrelated IDs have no state record and remain in `restrictedThreadIds`.
+requested thread associated with the current note. it lets clients update an
+off-page thread's status or reload its messages when access returns. unknown
+or unrelated ids have no state record and remain in `restrictedThreadIds`.
 
 `GET /discussion/<threadId>/source/<sourceNoteId>?note=<id>` displays frozen
-evidence while both sources remain available. `<id>` accepts a note short ID,
-alias or encoded UUID. An unavailable linked source returns `409`.
+evidence while both sources remain available. `<id>` accepts a note short id,
+alias or encoded uuid. an unavailable linked source returns `409`.
 `GET /discussion/<threadId>/recover?note=<id>` shows an administrator recovery
-form for an unresolved restricted thread. Its POST requires recent admin
-authentication, CSRF, the displayed `version` and a new `requestId`. It resolves
+form for an unresolved restricted thread. its POST requires recent admin
+authentication, csrf, the displayed `version` and a new `requestId`. it resolves
 the shared block without revealing the hidden text. `recover` is not accepted
-through the editor review API.
+through the editor review api.
 
 `POST /api/note/<id>/review` accepts `{ token, action, payload }`:
 
@@ -224,50 +222,50 @@ through the editor review API.
 | `resolve`, `reopen` | `threadId`, `version`, `requestId` |
 | `summarize` | `sourceHash`, `requestId` |
 
-The editor signs a version-1 `spec-review` assertion expiring within five
-minutes. It binds the GitHub provider and subject, username, canonical note shortid, action,
-`requestId`, expiry and `payloadHash`. The hash is SHA-256 of
-`JSON.stringify(payload)` exactly as sent. A summary assertion also binds
-`sourceHash` to the saved raw note. Approval assertions cannot authorize these
-actions. The board allows up to 30 seconds of clock skew when checking the
+the editor signs a version-1 `spec-review` assertion expiring within five
+minutes. it binds the github provider and subject, username, canonical note shortid, action,
+`requestId`, expiry and `payloadHash`. the hash is SHA-256 of
+`JSON.stringify(payload)` exactly as sent. a summary assertion also binds
+`sourceHash` to the saved raw note. approval assertions cannot authorize these
+actions. the board allows up to 30 seconds of clock skew when checking the
 maximum lifetime; expired assertions are still refused.
 
-Request IDs contain 16 to 128 letters, digits, underscores or hyphens. Discussion
-messages contain 1 to 8000 characters. Reply and state changes require the
-current thread version; a stale version returns `409`. Repeating a discussion
-request with its original ID returns the recorded result; using that ID for a
-different payload returns `409`. Discussion writes share a limit of 30 per
-minute per GitHub account across board replicas. Discussion and summary
+request ids contain 16 to 128 letters, digits, underscores or hyphens. discussion
+messages contain 1 to 8000 characters. reply and state changes require the
+current thread version; a stale version returns `409`. repeating a discussion
+request with its original id returns the recorded result; using that id for a
+different payload returns `409`. discussion writes share a limit of 30 per
+minute per github account across board replicas. discussion and summary
 requests also share a limit of 60 attempts per minute, including rejected
 requests and retries, before remote permission checks run.
 
-Error replies include a `code` when clients need to distinguish a conflict.
-Keep the original request ID and payload after `review-busy` or HTTP `429`.
-For `review-version`, reload the thread and submit the updated version with a
-new request ID.
+error replies include a `code` when clients need to distinguish a conflict.
+keep the original request id and payload after `review-busy` or http `429`.
+for `review-version`, reload the thread and submit the updated version with a
+new request id.
 `review-sealed` explains that only the owner, project approvers and board admins
-can add or reopen threads on a locked or approved spec. Review reads include
+can add or reopen threads on a locked or approved spec. review reads include
 `discussionRestricted` for this state; it does not identify the current caller's
 role.
 
-Only the spec owner, project approvers and board admins can generate summaries.
-Generation checks the current source and permissions again before accepting a
-result. A ready summary includes `change`, nullable `reason`, exact
+only the spec owner, project approvers and board admins can generate summaries.
+generation checks the current source and permissions again before accepting a
+result. a ready summary includes `change`, nullable `reason`, exact
 `changeQuotes` and `reasonQuotes`, the merged `before` identity (or `null` for
 an addition), `afterHash`, `sourceHash`, model identity and `generatedAt`.
-Other summary states are `pending`, `failed`, `unavailable` and `unchanged`;
+other summary states are `pending`, `failed`, `unavailable` and `unchanged`;
 `unchanged` means the candidate matches the merged text and needs no model call.
-An uncached comparison returns `null`. See
+an uncached comparison returns `null`. see
 [generation limits](configuration.md#settings-page-and-review-bots).
 
-These routes allow the editor origin through CORS. They keep general discussion
-and generated summaries outside the note's Markdown. Open general threads block
+these routes allow the editor origin through cors. they keep general discussion
+and generated summaries outside the note's markdown. open general threads block
 publication while reviewers can still record approvals.
 
 ## context for agents
 
-the [CLI](cli.md) reads this API directly and joins specs with code in a
-checkout. `mcp/` exposes the shared operations to MCP hosts:
+the [cli](cli.md) reads this api directly and joins specs with code in a
+checkout. `mcp/` exposes the shared operations to mcp hosts:
 [context graph for agents](context-graph.md).
 
 ## bot writes
@@ -316,19 +314,19 @@ request.
 | route | scope | result |
 | --- | --- | --- |
 | `GET /api/v1/notes/<id>` | `notes:read` | raw note content and its current ETag |
-| `POST /api/v1/notes` | `notes:write` | creates a note owned by the token owner; `201` with its URL and ETag |
+| `POST /api/v1/notes` | `notes:write` | creates a note owned by the token owner; `201` with its url and ETag |
 | `PUT /api/v1/notes/<id>` | `notes:write` | replaces content if `If-Match` matches and any connected editor has the same saved text |
-| `GET /api/v1/auth` | any valid PAT | current user and safe token metadata |
-| `DELETE /api/v1/auth/token` | any valid PAT | revokes the calling token |
+| `GET /api/v1/auth` | any valid pat | current user and safe token metadata |
+| `DELETE /api/v1/auth/token` | any valid pat | revokes the calling token |
 | `GET /api/v1/operations/<key>` | `notes:write` | recovers an operation belonging to this user |
 
 write tokens also have read access. `<id>` accepts the note's alias, shortid,
-encoded UUID from its URL, or UUID. reads never create a missing note.
+encoded uuid from its url, or uuid. reads never create a missing note.
 responses contain `id`, `url`, `title`, `content`, `permission`, and `updatedAt`.
 `content` includes frontmatter and review comments, unlike the board's published
 body. reads return the saved database text; an open editor may have newer edits.
 
-POST and PUT take JSON with exactly one field, `content`, containing the complete
+POST and PUT take json with exactly one field, `content`, containing the complete
 markdown. creation needs nonempty content and follows the editor's configured
 default permission. updates may empty a note. both enforce the configured
 document length limit, normalize line endings, and reject NUL characters.
@@ -337,15 +335,15 @@ ownership and permissions cannot be changed through these endpoints.
 the existing note permissions apply: a token may read its owner's private
 notes and notes available to signed-in users. locked, protected and private
 notes can only be edited by their owner. editing a note preserves attribution
-for unchanged text and attributes new text to the token owner. API edits enter
+for unchanged text and attributes new text to the token owner. api edits enter
 the editor's normal revision history, including its idle saving delay.
 
-Board administrators have a separate, explicit edit action for public locked
-specs at `/admin/specs/<shortid>/edit`. It requires a recent board sign-in,
-CSRF token, reason and exact saved version. This does not grant personal access
-tokens an owner-lock override. The board sends a signed `admin-edit` operation
+board administrators have a separate, explicit edit action for public locked
+specs at `/admin/specs/<shortid>/edit`. it requires a recent board sign-in,
+csrf token, reason and exact saved version. this does not grant personal access
+tokens an owner-lock override. the board sends a signed `admin-edit` operation
 to the editor; ownership, note permissions and approval requirements remain
-unchanged. See [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
+unchanged. see [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
 
 ### cli admin edits
 
@@ -414,25 +412,25 @@ curl --fail-with-body -X PUT \
 
 a `412` means the note changed: read it again and reconcile your edit before
 retrying. a `409` means there are unsaved edits, a connection or permission
-transition, or another save in progress. Wait for it to finish before retrying.
-Connected viewers can keep the note open when the live text agrees with the
-saved version. The author update reaches their editors through the normal
-collaboration stream after its database transaction commits. Browser edits
+transition, or another save in progress. wait for it to finish before retrying.
+connected viewers can keep the note open when the live text agrees with the
+saved version. the author update reaches their editors through the normal
+collaboration stream after its database transaction commits. browser edits
 that arrive during the save remain unacknowledged until they can be applied
 against the committed change.
 
-With connected editors, the change must also fit the collaboration stream's
-operation limits. An update that exceeds those limits returns `413` before
+with connected editors, the change must also fit the collaboration stream's
+operation limits. an update that exceeds those limits returns `413` before
 saving; split it into smaller changes and obtain a fresh guard after each one.
 
-If a transaction's outcome cannot be established, the editor keeps that note's
-pending edits queued while recovering its saved state. It does not resume
-saving an older live copy over an uncertain database result. Recover a keyed
+if a transaction's outcome cannot be established, the editor keeps that note's
+pending edits queued while recovering its saved state. it does not resume
+saving an older live copy over an uncertain database result. recover a keyed
 request through its original operation key before submitting another write.
 
 ### errors and limits
 
-errors are JSON with an `error` message. `401` means a missing, invalid, expired
+errors are json with an `error` message. `401` means a missing, invalid, expired
 or revoked token; `403` means insufficient scope or note permission, or disabled
 note creation; `404` means an unknown or unreadable note; `428` means missing
 `If-Match`; `412` means a stale precondition; `409` means a busy note. invalid
@@ -441,35 +439,35 @@ bodies return `400`, excessive content `413`, and unsupported content types
 `409`. `503` means the editor is starting or shutting down. creation may also
 return `409` during a revision save. `If-Match: *` cannot replace the exact ETag.
 
-the API limits each IP to 120 requests per minute and applies the configured
-new-note limit per token owner. a `429` includes `Retry-After`. API and token
+the api limits each ip to 120 requests per minute and applies the configured
+new-note limit per token owner. a `429` includes `Retry-After`. api and token
 management responses use `Cache-Control: no-store`.
 
-## browser login for the CLI
+## browser login for the cli
 
 `specdoc auth login` uses device authorization on local and remote terminals.
 the terminal prints a link and short code; the browser signs in through the
 editor's existing provider, shows the account, code, scope and lifetime, and
-requires an explicit approval. the waiting terminal receives an expiring PAT.
+requires an explicit approval. the waiting terminal receives an expiring pat.
 there is no refresh token or loopback listener.
 
-all protocol POSTs below take JSON. the public client id is `specdoc-cli`.
+all protocol posts below take json. the public client id is `specdoc-cli`.
 
 | route | input and behavior |
 | --- | --- |
-| `POST /oauth/device/code` | `client_id`, optional `scope` (`notes:read` or `notes:read notes:write`), `name`, `expires_in_days` (1 to 365, default 30). returns `device_code`, `user_code`, verification URLs, `expires_in: 600` and `interval: 5` |
+| `POST /oauth/device/code` | `client_id`, optional `scope` (`notes:read` or `notes:read notes:write`), `name`, `expires_in_days` (1 to 365, default 30). returns `device_code`, `user_code`, verification urls, `expires_in: 600` and `interval: 5` |
 | `GET /cli/authorize?user_code=...` | browser session login and consent page |
 | `POST /cli/authorize` | browser form with session-bound `_csrf`, `user_code`, and `decision: approve` or `deny` |
 | `POST /oauth/token` | `client_id`, `device_code`, and `grant_type: urn:ietf:params:oauth:grant-type:device_code`. returns a bearer `access_token`, lifetime, scope and safe user/token metadata once |
-| `POST /oauth/device/cancel` | `client_id`, `device_code`. cancels the grant and revokes any PAT it issued; cancellation remains available for 24 hours after grant expiry |
+| `POST /oauth/device/cancel` | `client_id`, `device_code`. cancels the grant and revokes any pat it issued; cancellation remains available for 24 hours after grant expiry |
 
 poll no faster than the returned interval. `authorization_pending` means keep
 waiting; `slow_down` increases the interval by five seconds. denial, expiry and
-consumed grants return OAuth error codes. the server hashes both codes at rest
+consumed grants return oauth error codes. the server hashes both codes at rest
 and serializes redemption, so concurrent polls cannot issue multiple tokens.
 consent is bound to the browser account and individual grant.
 
-after a lost token-exchange response, the CLI cancels the grant instead of
+after a lost token-exchange response, the cli cancels the grant instead of
 repeating issuance. cancellation failure is reported as unconfirmed cleanup;
 the user can revoke the token from `/me/tokens`. login and consent routes are
 rate limited and use `no-store`.
@@ -481,7 +479,7 @@ both services advertise capabilities at `GET /.well-known/specdoc`, including
 also advertises `deviceAuthorization`. clients must check receipt support
 before automatically retrying a mutation against an older deployment.
 
-send a UUID in `Idempotency-Key` for note creation, note replacement, or a bot
+send a uuid in `Idempotency-Key` for note creation, note replacement, or a bot
 comment, suggestion or reply. keyed bot writes also require
 `Prefer: return=minimal`. retain the same method, target, complete payload
 and original `If-Match`/`expectedHash` on retries. reusing a key with different

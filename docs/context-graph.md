@@ -1,12 +1,12 @@
 # context graph for agents
 
-the [SpecDoc CLI](cli.md) handles remote reads, author edits, bot reviews and
+the [specdoc cli](cli.md) handles remote reads, author edits, bot reviews and
 browser login, and exposes this context engine as `specdoc context query`,
 `pin`, `brief`, `search`, `neighbors`, `get` and `trace`.
-[`context build`](build-context.md) returns bounded build, test and CI
+[`context build`](build-context.md) returns bounded build, test and ci
 declarations and [`context preview`](change-preview.md) checks an offline
-change bundle; a `context` query includes neither. the MCP tools below share
-the CLI package's implementation and response contracts. `pin` is CLI-only.
+change bundle; a `context` query includes neither. the mcp tools below share
+the cli package's implementation and response contracts. `pin` is cli-only.
 
 `mcp/` is a [model context protocol](https://modelcontextprotocol.io) server
 that joins the board's specs with the code in a checkout. a coding agent asks
@@ -58,7 +58,7 @@ flowchart LR
 
 | node | id | source |
 |---|---|---|
-| spec | `spec:owner/repo#N`; `spec:<shortid>` for an unnumbered note | `GET /api/specs`: title, status, abstract, `depends-on`, `supersedes`, PR number. body on demand from `GET /api/specs/<id>` |
+| spec | `spec:owner/repo#N`; `spec:<shortid>` for an unnumbered note | `GET /api/specs`: title, status, abstract, `depends-on`, `supersedes`, pr number. body on demand from `GET /api/specs/<id>` |
 | commit | `commit:<sha>` | `git log` in the checkout. only commits with an `Implements: owner/repo#N` reference or a `Spec:` trailer are nodes |
 | file | `file:<path>` | `git ls-files`. any tracked regular file, parsed or not, since a config file or a doc can implement a spec |
 | symbol | `sym:<path>#<name>`; `@<line>` when the file defines the name twice | tree-sitter over each parsed file: functions, methods, structs, enums, traits, modules, macros |
@@ -71,7 +71,7 @@ flowchart LR
 | contributes to | commit | spec | a `Spec: <path>` trailer, matched by path to exactly one in-scope board spec (its `specPath`) or manifest source (its `path`) |
 | touched | commit | file | the commit's file list |
 | defines | file | symbol | the grammar's shipped `tags.scm` |
-| references | symbol | symbol | the tags plus `mcp/queries/rust.scm`: calls, scoped paths, type positions, trait impls, imports. a reference inside a definition's body is an edge from that definition |
+| references | symbol | symbol | the tags plus `cli/lib/context/queries/rust.scm`: calls, scoped paths, type positions, trait impls, imports. a reference inside a definition's body is an edge from that definition |
 
 the chain is `spec -> commits -> files -> symbols`, walkable in both
 directions. it is file-level: which symbols a commit changed is not recorded,
@@ -84,16 +84,16 @@ body counts, and only when every line in it is a `Name: value` trailer, an
 `implements` reference or an indented continuation. repeat the trailer for
 each spec. a path that matches no source, or more than one, is listed as
 `spec-path:<path>` (unresolved). a number in the file name is never read as a
-PR number.
+pr number.
 
-Completion readers recognize `Implements: owner/repo#N` and the legacy
-colonless form throughout the message. Use the colon in new trailers so Git
-can parse them. This discovery grammar also matches prose and quoted examples;
-it does not validate a completing commit or prove conformance. The
+completion readers recognize `Implements: owner/repo#N` and the legacy
+colonless form throughout the message. use the colon in new trailers so git
+can parse them. this discovery grammar also matches prose and quoted examples;
+it does not validate a completing commit or prove conformance. the
 [`spec trailers` command](cli.md#generate-commit-trailers) derives a pair from
 the current board mapping and checks an existing completion reference.
 
-not in the graph: HedgeDoc revisions, comment threads, approvals, and any
+not in the graph: hedgedoc revisions, comment threads, approvals, and any
 note the board hides from guests. the spec side is what `/api/specs` serves.
 
 the server keeps the graph in memory and refreshes it from these sources.
@@ -106,10 +106,11 @@ decide which requirements are authoritative.
 the index follows the working tree, so uncommitted edits are in it. each
 tool call stats the tracked files and re-parses the ones whose modification
 time moved. commits with `implements` or `Spec:` references are re-read when
-`HEAD` moves. the spec corpus is refetched when the board's `Cache-Control`
-lapses, which tracks its poll interval; a board outage keeps the last corpus
-and says `stale:`. every response starts with what it reflects and how old the
-spec side is: the board's own observation time when it sends one, the time
+`HEAD` moves. the spec corpus is refetched after the response's `max-age`, or
+after 60 seconds when no `max-age` is present. current board responses use
+`no-store`, so this client-side refresh does not track a custom poll interval.
+a board outage keeps the last corpus and says `stale:`. every response starts
+with what it reflects and how old the spec side is: the board's own observation time when it sends one, the time
 this process last read the board when it does not (`fetched 3m ago`).
 
 ```
@@ -129,7 +130,7 @@ bare forms are guessed, so `src/dhcp.rs#refresh` and `example/specs#7` work.
 | `neighbors(id, direction?)` | one hop. symbol: callers, callees, the specs its file implements. spec: `depends-on`, dependents, `supersedes`, implementing commits and files. file: its symbols and the files that use them. commit: its specs and files |
 | `get(id)` | a symbol's source, a file's outline, a spec's published body with its implementing commits, or one section identified by `context` |
 | `trace(id)` | spec to commits to files to symbols, or a symbol or file back to the specs its commits name |
-| `build(id?, repo?, max_tokens?)` | bounded [build, test and CI declarations](build-context.md) from tracked files, with source evidence, counts, gaps and omissions. reads no board and runs nothing |
+| `build(id?, repo?, max_tokens?)` | bounded [build, test and ci declarations](build-context.md) from tracked files, with source evidence, counts, gaps and omissions. reads no board and runs nothing |
 | `preview(config, require_valid?, max_tokens?)` | a [change preview](change-preview.md) of a local change bundle: source identities, diffs, obligation dispositions and structural diagnostics. reads no board, runs no checks and changes nothing |
 
 every tool takes `max_tokens` (default `SPECDOC_MAX_TOKENS`, 1500; `brief`
@@ -250,7 +251,7 @@ of the board's current text. start from a selection file:
 repository paths resolve relative to the selection file. `scope` lists the
 implementation paths the task owns; it records the boundary and does not
 restrict edits. each source needs a namespace and a stable id. the optional
-`reference` names the spec's PR as `<namespace>#<N>` and is never derived from
+`reference` names the spec's pr as `<namespace>#<N>` and is never derived from
 a file name or spec number. `dependencies` lists source ids. list top-level
 guidance and every dependency as a source: this mode infers nothing from
 frontmatter and finds no undeclared dependencies.
@@ -271,8 +272,8 @@ specdoc context get 'section:addresses:0123456789abcdef:2' \
   --manifest task.manifest.json --max-tokens 4000
 ```
 
-The section ID comes from a `query` response. With `--manifest`, context
-commands read local Git objects and need no board URL.
+the section id comes from a `query` response. with `--manifest`, context
+commands read local git objects and need no board url.
 
 `pin` reads only local git and refuses to overwrite its output file. the
 manifest records the implementation base and scope, each source's selected
@@ -290,7 +291,7 @@ manifest has a gap. record known uncertainty in `declaredGaps`.
 
 manifest reads use the pinned git objects even after branches, working files or
 board proposals move on. a missing repository, commit, path or blob, or a
-changed content hash, invalidates the manifest. SpecDoc never fetches objects,
+changed content hash, invalidates the manifest. specdoc never fetches objects,
 and the manifest stores absolute repository paths, so keep the repositories in
 place for every process that reads it. query without `--manifest` to see newer
 board proposals; they never replace the baseline.
@@ -307,14 +308,14 @@ does not fit is a required gap, so `require_complete` fails on a manifest whose
 required sources exceed those limits. split larger tasks into several
 manifests and keep required sources under 256 KiB.
 
-the MCP `context` tool takes the same `manifest` path and `require_complete`;
-`brief`, `search`, `neighbors`, `get` and `trace` accept `manifest` too. MCP
+the mcp `context` tool takes the same `manifest` path and `require_complete`;
+`brief`, `search`, `neighbors`, `get` and `trace` accept `manifest` too. mcp
 reads local files only inside the checkout and `SPECDOC_ALLOWED_ROOTS`
 ([configuration](configuration.md#specdoc-mcp)). that covers the manifest file
 and every repository it names, so with sources in `../requirements` as above,
-add that directory to `SPECDOC_ALLOWED_ROOTS` or the read is denied. MCP
+add that directory to `SPECDOC_ALLOWED_ROOTS` or the read is denied. mcp
 returns the text in `content` and the packet minus its `text` field in
-`structuredContent`; the CLI returns the whole packet under `data` with
+`structuredContent`; the cli returns the whole packet under `data` with
 `--format json`. the main packet fields:
 
 | field | meaning |
@@ -328,13 +329,13 @@ returns the text in `content` and the packet minus its `text` field in
 
 `freshness.implementationDirty` is `true` when changes are observed, `false`
 when the inspected checkout is clean, and `null` when its state is unknown.
-Submodule working trees are not inspected. Their paths appear as
+submodule working trees are not inspected. their paths appear as
 `SUBMODULE_NOT_INSPECTED` coverage gaps; a checkout with submodules cannot be
-reported clean even when its outer files are unchanged. Staged gitlink changes
+reported clean even when its outer files are unchanged. staged gitlink changes
 still count as changes.
 
 `require_complete` fails with `INCOMPLETE_CONTEXT` on board-only context or any
-required gap. the CLI error keeps the packet in `error.details.packet`; the MCP
+required gap. the cli error keeps the packet in `error.details.packet`; the mcp
 error sets `isError` and keeps `structuredContent`. without the flag the same
 partial packet is a normal result. code-index coverage gaps, such as untracked
 files, are discovery limits, not required gaps.
@@ -437,7 +438,7 @@ names, `neighbors` on that spec.
 
 ## without mcp
 
-every read tool also runs from the shell, for an agent with no MCP client
+every read tool also runs from the shell, for an agent with no mcp client
 configured. the first positional is the task, query or id; the other arguments
 are flags with `-` for `_`. repeat `--anchors` or `--seen` for each value:
 
@@ -449,19 +450,20 @@ node /path/to/specdoc/mcp/server.js trace file:src/dhcp.rs
 node /path/to/specdoc/mcp/server.js brief --out .specdoc/brief.md
 ```
 
-the output is what the tool returns over MCP. an unknown id exits non-zero.
+the output is what the tool returns over mcp. an unknown id exits non-zero.
 `--out` writes it to a new file instead, so a `CLAUDE.md` can include the
 brief with `@.specdoc/brief.md`. the file must lie inside the checkout or
 `SPECDOC_ALLOWED_ROOTS`, gets mode 0600 and goes stale like any generated file.
 `--out` never overwrites (`EEXIST`), so a git hook that regenerates the brief
-must delete the old file first. the write tools stay MCP-only. the spec side
+must delete the old file first. the write tools stay mcp-only. the spec side
 alone is the [read api](api.md).
 
 ## languages
 
 rust today. another language is its tree-sitter grammar package added to
-`LANGS` in `mcp/index.js`, plus a `mcp/queries/<language>.scm` for what its
-shipped `tags.scm` leaves out. for rust that file adds scoped calls, type
+`LANGS` in `cli/lib/context/index.js`, plus a
+`cli/lib/context/queries/<language>.scm` for what its shipped `tags.scm` leaves
+out. for rust that file adds scoped calls, type
 positions, trait method signatures and imports, which carry most cross-file
 edges. symbol kinds are the grammar's node types minus their suffix; a new
 grammar may need a case in `kindOf`.
@@ -472,7 +474,7 @@ grammar may need a case in `kindOf`.
   lists every candidate; the exact id carries `@<line>`.
 - trace is file-level.
 - `brief` ranks by reference count, not pagerank. the `ponytail:` note in
-  `mcp/index.js` names the upgrade.
+  `cli/lib/context/index.js` names the upgrade.
 - `search` is by name, path, and words in a spec's title or abstract.
   `context` ranks bounded spec sections, optionally with laya; it does not
   index a persistent embedding corpus.
@@ -490,6 +492,6 @@ context and token cost.
 |---|---|
 | local process, not hosted | repograph, locagent and codexgraph all build from the checkout the agent edits, and none describes incremental updates. hosting would add a checkout, a volume and a lag to the board for no measured gain |
 | one hop, budgeted | [repograph](https://proceedings.iclr.cc/paper_files/paper/2025/file/4a4a3c197deac042461c677219efd36c-Paper-Conference.pdf) table 4 (iclr 2025): a 1-hop neighbourhood of 2.3k tokens raised swe-bench lite resolve rate, a flattened 2-hop one of 10.5k tokens dropped it below no graph. codexgraph table 2 (naacl 2025): uncontrolled query output cost 22k to 102k tokens per task against 1.5k to 15k for plain retrieval |
-| typed tools, no MCP resources or query language | codexgraph's agent writes cypher through a translation model; without that layer its accuracy fell below the no-graph baseline. locagent's three typed tools with fold, preview and full detail are the model followed here |
+| typed tools, no mcp resources or query language | codexgraph's agent writes cypher through a translation model; without that layer its accuracy fell below the no-graph baseline. locagent's three typed tools with fold, preview and full detail are the model followed here |
 | tree-sitter tags, no model-built graph | specs and commits are already structured. graphiti and cognee extract with a model per episode, so build cost scales with model throughput; their issue trackers are rate-limit reports. a regex extractor was tried and rejected: rust impl and method scoping breaks it |
 | name search and an in-memory graph | direct lookup and graph navigation stay deterministic. task context adds section packing and optional laya ranking without maintaining a second record of the specs |

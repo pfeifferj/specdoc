@@ -1,10 +1,10 @@
 # bootstrap
 
-standing the stack up from nothing. [onboarding](onboarding.md) is the other
-thing called onboarding: adding a repo to a board that already runs.
+set up a new deployment in the order below. to add a repo to an existing
+board, follow [onboarding](onboarding.md).
 
-[architecture](architecture.md#what-a-deployment-has-to-provide) lists what a
-deployment has to provide. this page is the order to set it up in.
+[architecture](architecture.md#what-a-deployment-has-to-provide) lists the
+deployment requirements.
 
 ## 1. github registrations
 
@@ -15,10 +15,10 @@ production.
 | --- | --- | --- | --- |
 | editor login | oauth app | `https://<editor-host>/auth/github/callback` | `CMD_GITHUB_CLIENTID`, `CMD_GITHUB_CLIENTSECRET` |
 | board login | oauth app | `https://<board-host>/auth/github/callback` | `BOARD_OAUTH_CLIENT_ID`, `BOARD_OAUTH_CLIENT_SECRET` |
-| writing to target repos | github app, or a PAT | installed per project repo | `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY`, or `GITHUB_TOKEN` |
+| writing to target repos | github app, or a pat | installed per project repo | `GITHUB_APP_ID` + `GITHUB_APP_PRIVATE_KEY`, or `GITHUB_TOKEN` |
 
 the app is preferred: its tokens are scoped to the repos it is installed on and
-refresh themselves. a PAT with contents and pull-request write on every
+refresh themselves. a pat with contents and pull-request write on every
 project repo works, and doubles as the fallback when a project has no
 installation.
 
@@ -35,11 +35,11 @@ database credentials; the editor and board share only the signing secret.
 | `EDITOR_SECRET`, equal to the editor's `CMD_SPEC_BOARD_SECRET` | editor and board: signed mutations and approvals | for approvals, locks and bot writes |
 | `CMD_SESSION_SECRET` | editor sessions | yes |
 | `CMD_GITHUB_CLIENTSECRET` | editor login | yes |
-| `GITHUB_TOKEN` | board: roles, scans, PR fallback | one of these two |
+| `GITHUB_TOKEN` | board: roles, scans, pr fallback | one of these two |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | board: per-project tokens | one of these two |
 | `SESSION_SECRET` | board sessions, and signing unsubscribe links | for the settings page and for email |
 | `BOARD_OAUTH_CLIENT_SECRET` | board `/settings` and `/bots` | for the settings page |
-| `SPECDOC_SECRET_KEY` | board: bot API key encryption | for bots with an API key |
+| `SPECDOC_SECRET_KEY` | board: bot api key encryption | for bots with an api key |
 | `MONITORING_TOKEN` | board: detailed `/statusz` | optional |
 | `SMTP_HOST`, `SMTP_USER`, `SMTP_PASS` | board email digests | optional |
 | `WEBHOOK_URL` | board notifications | optional |
@@ -47,8 +47,8 @@ database credentials; the editor and board share only the signing secret.
 email stays off unless `SMTP_HOST`, `SPEC_BOARD_BASE_URL` and `SESSION_SECRET`
 are all set: without them the board cannot sign a compliant unsubscribe link,
 and it declines to send rather than ship one that is not. those links carry a
-two-year TTL, so rotating `SESSION_SECRET` logs everyone out and dead-links
-every unsubscribe URL already sent.
+two-year ttl, so rotating `SESSION_SECRET` logs everyone out and dead-links
+every unsubscribe url already sent.
 
 every knob both services read, secrets included, is in
 [configuration](configuration.md).
@@ -85,8 +85,8 @@ the smallest complete example. start them in this order:
    exits at startup if the job has not run or if its role holds more
    privileges than it needs.
 
-Keep deployment manifests, hostnames and storage settings in your deployment
-repository. The [operations guide](operations.md) covers upgrades and backups.
+keep deployment manifests, hostnames and storage settings in your deployment
+repository. the [operations guide](operations.md) covers upgrades and backups.
 
 ## 5. check it
 

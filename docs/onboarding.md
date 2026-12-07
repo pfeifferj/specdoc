@@ -1,10 +1,10 @@
 # onboarding a project
 
-a project is a github repo that receives approved specs as PRs. every spec
+a project is a github repo that receives approved specs as prs. every spec
 belongs to exactly one, via `namespace: owner/repo` frontmatter or the board's
-default. only repos on the operator-controlled allowlist take part in the PR
+default. only repos on the operator-controlled allowlist take part in the pr
 flow; specs pointing anywhere else get a red chip with the repo name, titled
-"Unknown project, PR flow disabled", and never open PRs.
+"Unknown project, PR flow disabled", and never open prs.
 
 ![board cards carrying their project chip](board.png)
 
@@ -12,11 +12,12 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
 
 - a github repo to hold the specs. features can live in other repos (see
   `implementation-repos` below).
-- the board's service token (`GITHUB_TOKEN`) needs contents read/write and
-  pull requests read/write on the repo.
-- spec authors have write access on the repo and log in to the editor via
-  github. login asks for no repo permissions, so spec PRs open under the
-  board's service token rather than the author.
+- the board needs a github app installation or service token (`GITHUB_TOKEN`)
+  with contents read/write and pull requests read/write on the repo.
+- spec authors sign in to the editor through github, and their numeric account
+  ids appear in the project's `authors` or `approvers` list. repository write
+  access alone does not admit an author. login asks for no repo permissions;
+  the board publishes with its configured credential.
 
 ## steps
 
@@ -41,9 +42,9 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
    matching note tag route as fallback.
 
 2. protect the default branch against deletion and force pushes. require the
-   repository checks that validate published specs. projects using GitHub
-   review can also require CODEOWNERS approval for `specs/**` (`*` in repo
-   mode). projects that finish their review in SpecDoc can enable
+   repository checks that validate published specs. projects using github
+   review can also require codeowners approval for `specs/**` (`*` in repo
+   mode). projects that finish their review in specdoc can enable
    [automatic publication](#automatic-publication).
 
 3. add the repo to the board's `NAMESPACES` env (comma-separated) and roll
@@ -58,9 +59,9 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
 
 ## roles.yml semantics
 
-- approvers and authors are numeric GitHub account IDs; a login is only a
+- approvers and authors are numeric github account ids; a login is only a
   display label. a note publishes, gets bot review and sends notifications only
-  when the GitHub account that owns it in the editor is in one of the lists;
+  when the github account that owns it in the editor is in one of the lists;
   the note's `owner` and `approved-by` fields grant nothing. a missing or
   invalid `roles.yml` stops all of that for the project.
 - `approvals-required` is an integer from 0 to the number of approvers; any
@@ -74,21 +75,21 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
   frontmatter routes as its slug and tags never route. with it, an unlisted
   area is ignored and the first note tag matching the list is the fallback.
   spec numbering (`NNN`) is per directory, and the area is pinned when the
-  PR opens, so later frontmatter or tag edits never re-path an existing PR.
-  two notes that share a title get separate numbers, and a retry finds its PR
-  by submission ID and verifies its path and document.
+  pr opens, so later frontmatter or tag edits never re-path an existing pr.
+  two notes that share a title get separate numbers, and a retry finds its pr
+  by submission id and verifies its path and document.
 - `implementation-repos`: repos scanned for `implements` commits. omit when
   features land in the spec repo itself.
 - `feedback-bot`: optional existing bot name, enabled and assigned to this
-  project on `/bots`. enables amendment proposals after implementation PRs
+  project on `/bots`. enables amendment proposals after implementation prs
   merge. the source repos and target specs must be public; implementation-repo
   credentials need issues and pull requests read access, plus contents read
   access in the canonical spec repo. put
-  `Implements: owner/spec-repo#N` in implementation PR descriptions. project
+  `Implements: owner/spec-repo#N` in implementation pr descriptions. project
   approvers and board admins can pause automation from settings without editing
   this file. ordinary spec review continues when feedback is paused.
-- `auto-merge`: optional merge method and required check names with GitHub App
-  IDs. omitted or `false` leaves merging to the repository's normal process.
+- `auto-merge`: optional merge method and required check names with github app
+  ids. omitted or `false` leaves merging to the repository's normal process.
   see [automatic publication](#automatic-publication).
 - `specs-dir`: where specs land. `.` (or `""`) publishes at the repo apex:
   `<area>/NNN-<slug>.md`, no `specs/` dir. any other value is a subdir,
@@ -99,7 +100,7 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
 
 ## automatic publication
 
-To let SpecDoc merge publication PRs after editor review, add this to the
+to let specdoc merge publication prs after editor review, add this to the
 project's protected `roles.yml`:
 
 ```yaml
@@ -110,47 +111,47 @@ auto-merge:
       app-id: 15368
 ```
 
-Use the actual check name and App ID reported by your repository. The example
-expects a GitHub Actions check named `validate`. `method` accepts `merge`,
-`squash` or `rebase`; the repository must allow the chosen method. At least
-one check is required. Configure the same checks in branch protection, with
-the expected App and an up-to-date branch requirement. Give the publication
-App checks read access as well as contents and pull requests write access.
+use the actual check name and app id reported by your repository. the example
+expects a github actions check named `validate`. `method` accepts `merge`,
+`squash` or `rebase`; the repository must allow the chosen method. at least
+one check is required. configure the same checks in branch protection, with
+the expected app and an up-to-date branch requirement. give the publication
+app checks read access as well as contents and pull requests write access.
 
-SpecDoc requires those checks to finish successfully on the PR's exact head.
-A missing, pending, skipped or failed check leaves the PR open. Before merging,
+specdoc requires those checks to finish successfully on the pr's exact head.
+a missing, pending, skipped or failed check leaves the pr open. before merging,
 the board reads the current note, approval receipts and project policy again.
-The candidate must still be approved, admitted, public and free of unresolved
-discussion. Changing `roles.yml`, including this setting, requires fresh
+the candidate must still be approved, admitted, public and free of unresolved
+discussion. changing `roles.yml`, including this setting, requires fresh
 approvals.
 
-Only PRs linked to a recorded SpecDoc submission qualify. The branch must
+only prs linked to a recorded specdoc submission qualify. the branch must
 contain the authorized specification and any recorded map or supersession
-update, with matching contents and no other file changes. When the base branch
-advances without changing those files, SpecDoc updates the publication branch
-and waits for its new checks. A changed PR head or destination stops that merge
-attempt. SpecDoc does not reopen a closed PR. A changed initial candidate with
-fresh approval replaces the pending PR with a new submission; once published,
-the spec keeps its original identity. Repository protections still apply;
-configure GitHub review requirements according to
-whether the project needs a second review there. GitHub evaluates merge attempts
+update, with matching contents and no other file changes. when the base branch
+advances without changing those files, specdoc updates the publication branch
+and waits for its new checks. a changed pr head or destination stops that merge
+attempt. specdoc does not reopen a closed pr. a changed initial candidate with
+fresh approval replaces the pending pr with a new submission; once published,
+the spec keeps its original identity. repository protections still apply;
+configure github review requirements according to
+whether the project needs a second review there. github evaluates merge attempts
 using the service credential's permissions, including its configured ruleset
-bypasses. A conflict-free PR reported as blocked can therefore merge if that
-credential may bypass the remaining restriction. SpecDoc still requires its
+bypasses. a conflict-free pr reported as blocked can therefore merge if that
+credential may bypass the remaining restriction. specdoc still requires its
 configured checks, current approval and matching publication contents.
 
-Scope bypass grants to the intended exception. For an unsigned publication
+scope bypass grants to the intended exception. for an unsigned publication
 commit exception, put the signature requirement in a separate ruleset and give
-the publication App a pull-request-only bypass there. Keep required checks and
-PR requirements in rulesets that the App cannot bypass. An administrator token
-with broader bypass grants can also bypass additional GitHub requirements.
+the publication app a pull-request-only bypass there. keep required checks and
+pr requirements in rulesets that the app cannot bypass. an administrator token
+with broader bypass grants can also bypass additional github requirements.
 
-This setting does not merge configuration changes, checkpoint requests or
-standalone map updates. Those follow the repository's normal review process.
+this setting does not merge configuration changes, checkpoint requests or
+standalone map updates. those follow the repository's normal review process.
 
 ## repo mode
 
 a repo that holds nothing but specs can commit `roles.yml` at the repo root
 instead of `.specs/roles.yml`. that flips the `specs-dir` default to the
 apex; set `specs-dir` explicitly to override in either direction. with the
-apex layout, point CODEOWNERS at `*` instead of `specs/**`.
+apex layout, point codeowners at `*` instead of `specs/**`.

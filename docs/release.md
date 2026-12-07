@@ -8,7 +8,7 @@ source of truth:
 
 an image build clones upstream at `UPSTREAM`, fetches the bundle, checks out
 `critic`, and asserts the tag really is the bundle's base. those two files are
-also what AGPL's corresponding-source obligation points at.
+also what agpl's corresponding-source obligation points at.
 
 the rebase is a maintenance step; builds never run it.
 
@@ -22,18 +22,18 @@ the rebase is a maintenance step; builds never run it.
 it keeps a checkout in `editor/.work` (gitignored, several hundred MB), rebases
 `critic` onto the target, reconciles `package.json`, regenerates `yarn.lock`,
 and commits the manifest and lock as a `Specdoc-Lock:` commit before refreshing
-`critic.bundle` and `UPSTREAM`. Previous lock commits are excluded from replay.
+`critic.bundle` and `UPSTREAM`. previous lock commits are excluded from replay.
 
-The target release supplies package metadata, toolchain versions and unchanged
-dependencies. Independent fork additions and scripts remain. A dependency patch
-is retained only when its underlying version still matches upstream. Conflicting
+the target release supplies package metadata, toolchain versions and unchanged
+dependencies. independent fork additions and scripts remain. a dependency patch
+is retained only when its underlying version still matches upstream. conflicting
 changes require an explicit resolution rather than silently selecting a version.
-Save a reviewed manifest outside the checkout and pass it with
+save a reviewed manifest outside the checkout and pass it with
 `--manifest /absolute/path/package.json` when rerunning the update.
 
-- The target must be a 1.x release containing the current base.
-- A replay conflict stops the script without discarding local work. Resolve and
-  complete the Git rebase in `editor/.work`, then rerun the update command. Each
+- the target must be a 1.x release containing the current base.
+- a replay conflict stops the script without discarding local work. resolve and
+  complete the git rebase in `editor/.work`, then rerun the update command. each
   update saves a backup ref before replaying; a pending update retains that ref.
 - a fresh checkout is seeded from `critic.bundle`, never from the upstream fork
   it started as. `--bootstrap-from-fork` seeds the original fork only in a fresh
@@ -52,8 +52,8 @@ with `git -C editor/.work show critic:FORK.md`.
 
 ## shipping
 
-Release the editor and board images together. Keep hostnames, storage,
-credentials and rollout commands in your deployment repository. See
+release the editor and board images together. keep hostnames, storage,
+credentials and rollout commands in your deployment repository. see
 [operations](operations.md) for the database migration and backup requirements.
 
 cache the source snapshot separately whatever builds them
@@ -61,4 +61,4 @@ cache the source snapshot separately whatever builds them
 a stale one fails the check in `editor/Containerfile` rather than shipping the
 wrong source.
 
-See [backup and restore](operations.md#backup-and-restore) before deployment.
+see [backup and restore](operations.md#backup-and-restore) before deployment.

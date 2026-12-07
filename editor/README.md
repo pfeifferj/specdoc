@@ -9,19 +9,19 @@ config, port 3000, postgres-ready. the defaults that differ are under
 
 ## review panels
 
-Discussion holds questions that have no inline location, approval activity and
-the proposed change summary. Unresolved general threads block publication.
-Draft replies stay in the panel when a request fails or the thread changes.
+**Discussion** holds questions that have no inline location, approval activity and
+the proposed change summary. unresolved general threads block publication.
+draft replies stay in the panel when a request fails or the thread changes.
 
-History shows saved revisions and the selected revision's diff beside the
-editor. It uses the note's existing read permissions.
+**History** shows saved revisions and the selected revision's diff beside the
+editor. it uses the note's existing read permissions.
 
-Board administrators can make reasoned corrections to public locked specs
-through the board's **Edit as administrator** action. A dedicated signed
+board administrators can make reasoned corrections to public locked specs
+through the board's **Edit as administrator** action. a dedicated signed
 operation retains the note's owner and permissions, uses the normal author
-save conflict checks, and records an audit with the content update. The
-administrator must resolve to an existing GitHub-linked editor account.
-Ordinary personal access tokens retain the note owner's permission rules.
+save conflict checks, and records an audit with the content update. the
+administrator must resolve to an existing github-linked editor account.
+ordinary personal access tokens retain the note owner's permission rules.
 
 ## why it rebases
 
@@ -67,8 +67,8 @@ install.
 ## security limits
 
 uploads need a signed-in account unless `CMD_ENABLE_UPLOADS=all`; an
-unrecognized value disables them. a request carries one JPEG, PNG or GIF, never
-SVG. `CMD_UPLOAD_MAX_BYTES` caps one upload at 5 MiB by default, 10 MiB at
+unrecognized value disables them. a request carries one jpeg, png or gif, never
+svg. `CMD_UPLOAD_MAX_BYTES` caps one upload at 5 MiB by default, 10 MiB at
 most; `CMD_UPLOAD_QUOTA_BYTES` caps the filesystem store at 512 MiB, existing
 files included, and the store also stops at 10,000 files. four uploads run at
 once, each within 30 seconds. each one reserves `CMD_UPLOAD_MAX_BYTES` from
@@ -89,23 +89,23 @@ each socket may send 150 events per second and 2 MiB per minute (counted at
 two bytes per character), and all sockets together 3,000 events per second; a
 socket over budget is disconnected. the editor holds at most 256 sockets: 32
 per network address, 16 per account, 32 per note, across at most 64 notes.
-socket limits key on the TCP peer, so all clients behind one reverse proxy
-share its 32 sockets and 60 handshakes per minute. OT keeps at most 2,048
+socket limits key on the tcp peer, so all clients behind one reverse proxy
+share its 32 sockets and 60 handshakes per minute. ot keeps at most 2,048
 operations or 4 MiB of history; a client further behind is resynchronized and
 offered its unsent text as a download.
 
-note creation is capped per UTC day at 50 per account, 100 per address and
+note creation is capped per utc day at 50 per account, 100 per address and
 1,000 per instance, counted in postgres. the same whitespace-normalized
 content from one account or address is refused for 60 seconds. writes to
 guest-readable notes (`freely`, `editable`, `locked`) reject private keys,
-GitHub tokens and AWS access key IDs before the text reaches edit history;
+github tokens and aws access key ids before the text reaches edit history;
 `limited`, `protected` and `private` notes are not checked. a frontmatter
-header over 8 KiB or 16 levels deep, or one using YAML anchors, is ignored
+header over 8 KiB or 16 levels deep, or one using yaml anchors, is ignored
 whole, so the note loses its tags and `approved-by` and a spec drops off the
 board.
 
 with `CMD_SPEC_BOARD_URL` set, the editor applies the board's moderation: a
-hidden note cannot be read, and a suspended GitHub account cannot write,
+hidden note cannot be read, and a suspended github account cannot write,
 create notes or upload. its database role needs `SELECT` on
 `spec_board_moderation_notes`, `spec_board_moderation_accounts` and
 `spec_board_moderation_uploads`, which the board's migration job grants
@@ -121,22 +121,22 @@ filename is checked against its moderation state first. moderators block and
 restore an attachment by filename. copies already downloaded or held by an
 external image provider need their own takedown.
 
-notes cannot add global CSS or arbitrary frames. the default CSP loads images
+notes cannot add global css or arbitrary frames. the default csp loads images
 and media only from the editor's origin (plus `data:` images), so remote
-images and YouTube, Vimeo and Gist embeds do not load. it also blocks PDF
+images and youtube, vimeo and gist embeds do not load. it also blocks pdf
 objects and lets only this origin frame the editor (`CMD_CSP_ALLOW_PDF_EMBED`
 and `CMD_CSP_ALLOW_FRAMING` default to `false`). mermaid renders in an opaque
 sandboxed frame, at most 8 diagrams of up to 8,192 characters and 64 edges
 each. katex renders at most 64 formulas of up to 4,096 characters each, with
 `trust` off. reveal's speaker view is left out of the built assets: in
-reveal.js 3.9.2 it accepts `postMessage` content from any origin, an XSS
-([GHSA-hhqj-cfjx-vj25](https://github.com/advisories/GHSA-hhqj-cfjx-vj25)).
+reveal.js 3.9.2 it accepts `postMessage` content from any origin, an xss
+([ghsa-hhqj-cfjx-vj25](https://github.com/advisories/GHSA-hhqj-cfjx-vj25)).
 
-approval roles list numeric GitHub IDs; their login labels are display only.
+approval roles list numeric github ids; their login labels are display only.
 
 sign-in reads the provider profile and discards the oauth tokens. the one
 exception is the gitlab access token (never its refresh token), because
-snippet import and export call the gitlab API later: with
+snippet import and export call the gitlab api later: with
 `CMD_OAUTH_TOKEN_KEY` (64 hex characters) set, it is kept, AES-256-GCM
 encrypted and bound to the provider, subject and account. without the key,
 gitlab sign-in works and snippets are off. a migration clears any plaintext

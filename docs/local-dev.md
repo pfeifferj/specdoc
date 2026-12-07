@@ -130,10 +130,10 @@ wait for `pg_isready` to report that connections are accepted before running
 the suite. it checks replay, concurrent decisions, migration reruns, settings
 changes during analysis and decision retention.
 
-## working on the CLI
+## working on the cli
 
-The package is self-contained; its remote commands need no checkout index or
-native dependency. Build and test the installable artifact:
+the package is self-contained; its remote commands need no checkout index or
+native dependency. build and test the installable artifact:
 
 ```sh
 cd cli
@@ -142,22 +142,22 @@ npm test
 npm run test:package
 ```
 
-The package test installs the tarball with optional dependencies omitted,
+the package test installs the tarball with optional dependencies omitted,
 then exercises the installed executable from an empty directory.
-After installing editor dependencies, run the CLI against real editor routes
-and an isolated in-memory SQLite database:
+after installing editor dependencies, run the cli against real editor routes
+and an isolated in-memory sqlite database:
 
 ```sh
 node hack/test-cli-editor.cjs
 ```
 
-This test approves the rendered consent form through a fixture browser session,
+this test approves the rendered consent form through a fixture browser session,
 then runs login, raw checkout, guarded updates, receipt recovery after a lost
-response, and logout. Provider/session continuation is covered by editor tests.
-Set `SPECDOC_TEST_EDITOR_DIR` to test a different reconstructed editor tree.
+response, and logout. provider/session continuation is covered by editor tests.
+set `SPECDOC_TEST_EDITOR_DIR` to test a different reconstructed editor tree.
 
-Receipt and token races also need a disposable PostgreSQL database. With that
-database running, use its URL explicitly; each suite creates and drops its own
+receipt and token races also need a disposable postgresql database. with that
+database running, use its url explicitly; each suite creates and drops its own
 random schema:
 
 ```sh
@@ -169,15 +169,15 @@ AUDIT_TEST_DATABASE_URL=postgresql://postgres:cli-test@127.0.0.1:55432/cli_test 
   node spec-board/bot-api-db-test.js
 ```
 
-The PostgreSQL upgrade test needs a role with `CREATE DATABASE`:
+the postgresql upgrade test needs a role with `CREATE DATABASE`:
 
 ```sh
 SPECDOC_TEST_POSTGRES_URL=postgresql://postgres:cli-test@127.0.0.1:55432/cli_test \
   npm --prefix editor/.work run test:upgrade-postgres
 ```
 
-CI runs CLI package tests on Node 22 and 24, PostgreSQL race tests, and the
-CLI/editor integration test against the exported editor bundle.
+ci runs cli package tests on node 22 and 24, postgresql race tests, and the
+cli/editor integration test against the exported editor bundle.
 
 ## working on the mcp server
 
@@ -196,6 +196,6 @@ throwaway repo and fake board, so it runs anywhere.
 ## what does not work locally
 
 - github login (the editor falls back to anonymous editing)
-- opening spec PRs, unless you put a token in `.env` and name a repo you can
+- opening spec prs, unless you put a token in `.env` and name a repo you can
   write to in `NAMESPACES`
 - email digests and review bots, unless you point them at real endpoints

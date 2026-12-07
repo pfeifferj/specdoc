@@ -14,7 +14,7 @@ redaction.
 | path | meaning |
 | --- | --- |
 | `/healthz` | process alive, always 200. point liveness probes here |
-| `/statusz` | external monitoring: 503 for a stale poller or failing mail delivery, implementation scan, PR intake or feedback task. anonymous replies carry only `ok`; a board admin session or a `MONITORING_TOKEN` bearer also gets per-subsystem failure times and counts, mail queue size and age, scan backlog, github quota and backoff, failing bots and projects failing preflight. no recipient addresses |
+| `/statusz` | external monitoring: 503 for a stale poller or failing mail delivery, implementation scan, pr intake or feedback task. anonymous replies carry only `ok`; a board admin session or a `MONITORING_TOKEN` bearer also gets per-subsystem failure times and counts, mail queue size and age, scan backlog, github quota and backoff, failing bots and projects failing preflight. no recipient addresses |
 | `/api/specs` | the corpus as json for external tools ([reading specs elsewhere](api.md)). public, current-permission checked |
 | `/api/namespaces` | per-project preflight (`repo`, `push`, `roles` should be `pass`; `protection` may stay `unknown`) plus `poller.stale` |
 | `/bots` | admin login. a failing review bot shows its failure count and last error, in memory, reset by a restart |
@@ -34,26 +34,26 @@ redaction.
 4. restart only if the process itself is wedged. it drains the running tick
    first.
 
-For PR intake failures, inspect `subsystems.prIntake.failures` and its HTTP
-status when present. Check App credentials and installation permissions for
-401/403 responses; wait for GitHub recovery or rate-limit reset for 5xx/429.
+for pr intake failures, inspect `subsystems.prIntake.failures` and its http
+status when present. check app credentials and installation permissions for
+401/403 responses; wait for github recovery or rate-limit reset for 5xx/429.
 `intake.*` codes identify a credential, identity or token-scope mismatch.
-`pr_intake_budget` means the scan ran out of time and will retry. If comment or
-page limits persist, inspect the affected repository and handle those PRs
-manually. Other board work continues while intake is degraded.
+`pr_intake_budget` means the scan ran out of time and will retry. if comment or
+page limits persist, inspect the affected repository and handle those prs
+manually. other board work continues while intake is degraded.
 
-## correct a spec PR
+## correct a spec pr
 
-Correct the note or project policy and obtain approval for the new candidate.
-If the initial PR has not merged, the board closes its recorded submission and
-opens a replacement. An unexpected edit to an open publication branch stops
-replacement; close that PR without merging it before retrying the corrected
+correct the note or project policy and obtain approval for the new candidate.
+if the initial pr has not merged, the board closes its recorded submission and
+opens a replacement. an unexpected edit to an open publication branch stops
+replacement; close that pr without merging it before retrying the corrected
 candidate.
 
-After publication, changes use revision PRs and keep the original spec number
-and path. Preserve the state row and submission records; clearing their
-identities prevents reliable recovery. If an unchanged PR was closed by
-mistake, restore its branch and reopen that same PR in GitHub.
+after publication, changes use revision prs and keep the original spec number
+and path. preserve the state row and submission records; clearing their
+identities prevents reliable recovery. if an unchanged pr was closed by
+mistake, restore its branch and reopen that same pr in github.
 
 ## review bot failing
 
@@ -64,8 +64,8 @@ does not mean recovered. check `/bots`.
 | --- | --- | --- |
 | `401` | endpoint rejected the api key | verify the key against the endpoint by hand, paste the working one into `/bots` |
 | `5xx` | model origin down or overloaded | the backoff covers bursts; act only if it persists |
-| `did not complete` | output was interrupted or exhausted its token limit | reduce reasoning effort; select None if the endpoint supports disabling thinking |
-| `does not match the requested schema` | the endpoint returned an invalid result | check its JSON-format support and the selected response format |
+| `did not complete` | output was interrupted or exhausted its token limit | reduce reasoning effort; select **None** if the endpoint supports disabling thinking |
+| `does not match the requested schema` | the endpoint returned an invalid result | check its json-format support and the selected response format |
 | healthy but never reviews | nothing is eligible | see below |
 
 a review fires only for a spec in `ready-for-review` or `in-review`, idle for
@@ -81,17 +81,17 @@ DELETE FROM spec_board_reviews WHERE note_id = '<shortid>' AND bot_name = '<bot>
 if the symptoms contradict the stored config, suspect the code path rather than
 the data.
 
-Once a model responds, the board saves its findings and editor operation before
-delivering them. Temporary save failures retry that response with per-spec
-backoff, without calling the model again. Shared findings finish before inline
+once a model responds, the board saves its findings and editor operation before
+delivering them. temporary save failures retry that response with per-spec
+backoff, without calling the model again. shared findings finish before inline
 comments are written so the comments do not invalidate their source hashes.
-Failed saves stop after eight attempts. An open editor delays comment delivery
-until it closes; pending text expires after 24 hours. Comment-only and frontmatter
+failed saves stop after eight attempts. an open editor delays comment delivery
+until it closes; pending text expires after 24 hours. comment-only and frontmatter
 edits preserve the saved review, which is reapplied only while the reviewed text
-(ignoring whitespace) and permission remain unchanged. For a truncated review,
+(ignoring whitespace) and permission remain unchanged. for a truncated review,
 this comparison covers the excerpt sent to the model.
-Denied, unavailable or changed evidence is not retried. `/statusz` reports pending
-and failed deliveries separately from model health. After correcting a delivery
+denied, unavailable or changed evidence is not retried. `/statusz` reports pending
+and failed deliveries separately from model health. after correcting a delivery
 failure, delete that spec's review row using the command above to request a fresh
 review.
 
@@ -123,8 +123,8 @@ cut:
 - `the board snapshot is stale, wait for the next poll`. every check compares
   the repo tree against the poller's view, and a replica that has not polled
   has none. one poll clears it; `/statusz` says whether the poller is healthy.
-- Open discussions on the checkpoint's specs. Follow the Discussion links and
-  resolve the threads. If a linked source is unavailable, a board admin can use
+- open discussions on the checkpoint's specs. follow the **Discussion** links and
+  resolve the threads. if a linked source is unavailable, a board admin can use
   **Administrator recovery** in the editor to resolve that block.
 - a github error from the tag write. tags are not branch-protected, but a tag
   ruleset can still refuse `refs/tags/specs/*`, and the app installation needs
@@ -132,8 +132,8 @@ cut:
 
 the map refresh button reports `the map is already current` when nothing has
 drifted, and `no spec map at the repo apex` for a project with `specs-dir: .`.
-Projects with auto-merge enabled use this action to update their repository
-map; spec publication PRs leave the shared README alone.
+projects with auto-merge enabled use this action to update their repository
+map; spec publication prs leave the shared `README.md` alone.
 
 ## approval not counted
 
@@ -143,12 +143,15 @@ recorded ([review](spec-lifecycle.md#review)); the editor writes the name
 after that. usual causes: the name was typed by hand, the approval predates
 the board recording them, or the click failed. the approve button says why
 it failed: the two services do not share a secret (`EDITOR_SECRET` on the
-board, `CMD_SPEC_BOARD_SECRET` on the editor), the approver's numeric GitHub ID
-is not in `roles.yml`, the board has not polled the note yet, or the spec is
-not under review. a `409` also means the text changed after the editor saved
+board, `CMD_SPEC_BOARD_SECRET` on the editor), the approver's numeric github id
+is not in `roles.yml`, the note owner's stored github identity is not admitted,
+the board has not polled the note yet, or the spec is not under review. a `409`
+also means the text changed after the editor saved
 it; review the latest text and retry. the board logs each recorded click as
-`approval: approve github:<id> on <note> (<count>/<required>)`. the fix is
-always the approver clicking approve again.
+`approval: approve github:<id> on <note> (<count>/<required>)`. correct the
+reported cause before asking the approver to review and approve again. a typed
+`owner` label cannot repair a missing github identity on the note's actual
+editor account.
 
 ## stale-approval mail missing
 
@@ -163,7 +166,7 @@ retracted and re-approved) lands on the default comparison with a notice.
 
 - digests become due after `EMAIL_DEBOUNCE_MINUTES` of quiet or eight times
   that age. each poll attempts at most eight recipients and 200 rows per
-  recipient, with a five-second admission budget; an active SMTP attempt may
+  recipient, with a five-second admission budget; an active smtp attempt may
   finish after it. older recipients rotate fairly across polls. the board
   snapshot is published before delivery starts. rows reaching 20 failed sends
   are dropped and `/statusz` records `DeliveryExhausted` and a dropped count.
@@ -195,14 +198,14 @@ ALTER TABLE spec_board_snapshots VALIDATE CONSTRAINT spec_board_snapshot_body_fk
 
 ## implements scan lag
 
-the scan compares immutable default-branch SHAs, so an old side-branch commit
+the scan compares immutable default-branch shas, so an old side-branch commit
 newly reached by a merge is included. each repository processes at most two
 pages per poll and persists its pending target and next page with the detected
 implementation events. it never advances past an unprocessed page.
 
 `/statusz` reports pending repositories, oldest pending time and failures under
 `subsystems.implementationScan`. a first scan, missing old commit or rewritten
-branch performs resumable full reconciliation. cursor JSON lives in
+branch performs resumable full reconciliation. cursor json lives in
 `spec_board_meta` at `implementation_scan:v1:<repo>`; deleting that key requests
 a full reconciliation.
 
@@ -221,11 +224,11 @@ permission; leave it intact while recovering the editor. `409` means an open or
 busy note; `412` discards an unapplied stale intent and replans next poll. editor
 receipts are committed with mutations, so a lost response can be retried safely.
 receipts and permission ownership records are deleted with their note. preserve
-the editor's generated canonical short IDs; do not reuse one for a different note.
+the editor's generated canonical short ids; do not reuse one for a different note.
 
-Admin editing requires the editor migration that creates `SpecBoardAdminEdits`
-and board schema version 9. Deploy and migrate the editor first, then run the
-board migration and deploy the board. The board runtime receives read access
+admin editing requires the editor migration that creates `SpecBoardAdminEdits`
+and board schema version 9. deploy and migrate the editor first, then run the
+board migration and deploy the board. the board runtime receives read access
 to the audit table, with no write or delete permission.
 
 cli admin edits also use `spec_board_admin_cli_grants` in the board schema.
@@ -236,17 +239,17 @@ minutes after consent or one hour after sign-in. later authorization
 requests clean up expired grants. the durable editor audit is separate
 and must be retained for retry recovery.
 
-The editor commits an admin edit and its audit together. The audit records the
-operation ID, administrator's GitHub and editor identities, reason, note
-identity and before/after hashes. It retains no document bodies and survives
-note deletion. Recent admins can inspect the latest records on the note's admin
-edit page while the note remains visible. Keep audit records when recovering
+the editor commits an admin edit and its audit together. the audit records the
+operation id, administrator's github and editor identities, reason, note
+identity and before/after hashes. it retains no document bodies and survives
+note deletion. recent admins can inspect the latest records on the note's admin
+edit page while the note remains visible. keep audit records when recovering
 the editor: they distinguish a completed edit from a response lost in transit.
-An uncertain save must be retried with the same operation ID and unchanged
+an uncertain save must be retried with the same operation id and unchanged
 proposal; it must not be submitted as a new edit merely because the response
 was lost.
 
-publication recovery reads the file at the original or revision PR's immutable
+publication recovery reads the file at the original or revision pr's immutable
 merge commit. an unavailable or
 ambiguous file leaves publishing pending. never set `published_hash` from the
 current note to clear that condition.
@@ -261,20 +264,20 @@ the board refuses to start while the unique partial index
 `startup:` log line asks to repair that index. the migration job creates the
 index, and when that fails it logs `publication identity guard:` but still
 exits successfully, so check its log. duplicate `(namespace, pr_number)` rows
-block the index: resolve those claims from the actual PR history, rerun the
+block the index: resolve those claims from the actual pr history, rerun the
 migration job, then start the board. a timeout during the check counts as a
 failure.
 
 on shutdown, new work stops and read/model requests are cancelled. acknowledged
 remote writes can finish their local state transactions before the pool closes.
 a separate 25-second deadline exits even if a connection never drains; the next
-process reconciles uncertain editor mutations and GitHub publications.
+process reconciles uncertain editor mutations and github publications.
 
 ## rotating credentials
 
 | credential | how | cost |
 | --- | --- | --- |
-| `SESSION_SECRET` | replace, restart the board | logs everyone out, dead-links every unsubscribe URL already sent. no dual-key path, so rotate only on suspected compromise |
+| `SESSION_SECRET` | replace, restart the board | logs everyone out, dead-links every unsubscribe url already sent. no dual-key path, so rotate only on suspected compromise |
 | `GITHUB_TOKEN`, app private key | replace, restart the board | none |
 | bot `api_key` | `/bots`, paste the new key | none, leave blank to keep the current one |
 
@@ -291,14 +294,14 @@ pg_restore -U <user> -d <db> --clean --if-exists <dump>
 the editor's uploads live on a filesystem volume. whatever covers the database
 does not cover them.
 
-Keep a database and uploads backup with the previous image before deploying.
-Restoring an image does not restore the database.
+keep a database and uploads backup with the previous image before deploying.
+restoring an image does not restore the database.
 
 ## implementation feedback
 
 `/statusz` includes aggregate feedback counts for proposals waiting to be
-placed, due jobs, discovery failures and paused projects. Task failures appear
-under `subsystems.feedback` and return 503 until a tick succeeds. A proposal waits
+placed, due jobs, discovery failures and paused projects. task failures appear
+under `subsystems.feedback` and return 503 until a tick succeeds. a proposal waits
 while its note is open or was edited within `REVIEW_IDLE_MINUTES`, and stays
 parked while its source is unavailable or private.
 
@@ -307,12 +310,12 @@ the bot's enabled state and project assignment, and the automatic-proposals
 toggle in settings. the service credential needs issues and pull requests
 read access in each implementation repo, and contents read access in the
 canonical spec repo. implementation-repo access is checked before initial
-discovery and each daily reconciliation. the PR must have merged
+discovery and each daily reconciliation. the pr must have merged
 and its description must name a tracked spec with `implements`.
 
 discovery saves partial sweeps and retries failed requests without treating a
 page cap as success. incomplete or oversized evidence does not call the model.
-PRs that merged outside the 30-day discovery window are not picked up.
+prs that merged outside the 30-day discovery window are not picked up.
 
 a placed proposal is a suggestion in the note; accepting or rejecting it there
 is the decision, and the board keeps no separate record of it. proposal
@@ -321,12 +324,12 @@ ordinary database backup.
 
 ## deploying a change
 
-Build the editor and board from the same release. Before upgrading, back up the
-database and uploads, and retain the encryption key separately. Stop the services
+build the editor and board from the same release. before upgrading, back up the
+database and uploads, and retain the encryption key separately. stop the services
 while applying database migrations with the migration role, then start the new
-images with their runtime credentials. See [release](release.md) for the image
+images with their runtime credentials. see [release](release.md) for the image
 build and migration commands.
 
-Keep deployment-specific image references, backup schedules and rollback commands
-in the repository that manages your installation. Restoring an older image alone
+keep deployment-specific image references, backup schedules and rollback commands
+in the repository that manages your installation. restoring an older image alone
 does not undo a database migration.

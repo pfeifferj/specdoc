@@ -36,7 +36,7 @@ default. the second kind is a [top-level spec](#top-level-specs).
 cards in the review columns get a stale marker after `STALE_DAYS` (default
 14) without changes.
 
-![board lanes with project chips, approval counts, PR links, and a stale marker](board.png)
+![board lanes with project chips, approval counts, pr links, and a stale marker](board.png)
 
 ## review
 
@@ -57,7 +57,7 @@ it, nobody needs to learn the syntax:
   the board also recognizes these specs before the stored note is repaired;
   their open comments still block publication.
 - suggestions: insert, delete, and replace spans with accept/reject buttons.
-  a pending one blocks publication because the PR uses its accepted wording.
+  a pending one blocks publication because the pr uses its accepted wording.
   accept or reject the edit before publishing; removing the markup clears the
   gate. highlights are not edits and never block.
 - resolving a thread means accepting or deleting its markup, or the bubble's
@@ -71,16 +71,16 @@ it, nobody needs to learn the syntax:
   link survives edits elsewhere in the note but breaks if that message's text
   changes. bot review notifications link straight to the thread the bot added.
 
-The editor's Discussion panel holds conversations about the whole spec outside
-its Markdown. Signed-in GitHub users can start threads on editable specs and
-reply to open threads. Once a spec is locked or approved, only its owner,
-project approvers and board admins can add or reopen threads. Those accounts
-can also resolve threads on that spec. A thread starter can resolve their own thread and,
+the editor's **Discussion** panel holds conversations about the whole spec outside
+its markdown. signed-in github users can start threads on editable specs and
+reply to open threads. once a spec is locked or approved, only its owner,
+project approvers and board admins can add or reopen threads. those accounts
+can also resolve threads on that spec. a thread starter can resolve their own thread and,
 while the spec remains editable, reopen it if they were the one who resolved it.
-An open general discussion blocks publication. Reviewers can record approvals
+an open general discussion blocks publication. reviewers can record approvals
 while discussions remain open; resolve them before publishing.
 
-![Discussion with a resolved thread and approval activity](editor-discussion.png)
+![discussion with a resolved thread and approval activity](editor-discussion.png)
 
 approvers from the project's `.specs/roles.yml` get an approvals dropdown
 in the navbar: the full roster with each approver's state. approve shows
@@ -93,28 +93,28 @@ navbar. retract works the same way in reverse.
 
 a [review bot](configuration.md#settings-page-and-review-bots) reads the
 project's approved [top-level specs](#top-level-specs) alongside the spec it
-reviews and flags a contradiction by principle ID. it also reads up to three
+reviews and flags a contradiction by principle id. it also reads up to three
 approved specs the spec under review depends on, that depend on it, or that
 share its area, and flags a statement that cannot hold at the same time as one
-of them. Supported cross-spec findings become one shared thread in both specs'
-Discussion panels. Each cites exact passages and frozen source text. Resolving
+of them. supported cross-spec findings become one shared thread in both specs'
+**Discussion** panels. each cites exact passages and frozen source text. resolving
 it once resolves it on both specs; repeated model findings do not reopen it.
-Resolving or reopening a shared thread requires permission on both specs;
+resolving or reopening a shared thread requires permission on both specs;
 owning one spec alone is not enough.
-An unresolved thread blocks publication of either spec. A contradiction inside
+an unresolved thread blocks publication of either spec. a contradiction inside
 one spec remains an inline review comment.
 
-Admins can also run **Review consistency** from **Account → Review bots**.
-It compares all active specs in the selected project, including drafts and
+admins can also run **Review consistency** from **Account → Review bots**.
+it compares all active specs in the selected project, including drafts and
 implemented specs, and puts supported findings in the same shared discussions.
-Draft requirements remain proposals; the review does not approve them.
+draft requirements remain proposals; the review does not approve them.
 
-A changed source is marked beside its saved evidence. If either source becomes
+a changed source is marked beside its saved evidence. if either source becomes
 unavailable, the thread's content is hidden on both specs and its publication
-block remains. A board admin can use **Administrator recovery** to resolve that
+block remains. a board admin can use **Administrator recovery** to resolve that
 block without viewing the unavailable content.
 
-Declaring a relation does not suppress a conflict finding. Read the cited text
+declaring a relation does not suppress a conflict finding. read the cited text
 to decide whether the change is intentional and whether the replacement leaves
 any requirements uncovered.
 
@@ -129,27 +129,27 @@ showing an issue.
 
 ## what changed
 
-Open **History** in the editor to browse saved revisions. Select a revision to
-see its source Markdown and the changes since the preceding revision.
+open **History** in the editor to browse saved revisions. select a revision to
+see its source markdown and the changes since the preceding revision.
 
-![Saved revisions and a diff in the editor](editor-history.png)
+![saved revisions and a diff in the editor](editor-history.png)
 
-For a comparison tied to an approval, status change or publication, use the
-board's `/changes/<note>` page. These review snapshots show word changes and
-changes to requirement IDs, with frontmatter removed and inline review markup
-resolved. Its `from` and `to` parameters accept a snapshot ID,
+for a comparison tied to an approval, status change or publication, use the
+board's `/changes/<note>` page. these review snapshots show word changes and
+changes to requirement ids, with frontmatter removed and inline review markup
+resolved. its `from` and `to` parameters accept a snapshot id,
 `approval:<login>`, `status:<phase>`, `published:rN` or `current`.
 
-In **Discussion**, **Generate summary** creates a short explanation
-from the current text, confirmed publication baseline and discussion. A reason
-appears only when it is recorded in those sources. The summary refreshes when
+in **Discussion**, **Generate summary** creates a short explanation
+from the current text, confirmed publication baseline and discussion. a reason
+appears only when it is recorded in those sources. the summary refreshes when
 you request it; changing the text or discussion makes the cached version stale.
 
-Generated summaries can miss or misread a change. Check the diff and discussion
-before acting on one. They do not approve a spec or resolve a thread.
+generated summaries can miss or misread a change. check the diff and discussion
+before acting on one. they do not approve a spec or resolve a thread.
 
-Discussion and summary permissions use cached project policy. New access can
-take up to five minutes to appear. Approval and publication reload the policy
+discussion and summary permissions use cached project policy. new access can
+take up to five minutes to appear. approval and publication reload the policy
 before accepting a decision.
 
 an approval counts only for the candidate it was given on: the body with its
@@ -178,17 +178,17 @@ the board starts this work on its next poll:
   the owner edits. one-shot; an owner who deliberately unlocks later isn't
   re-locked. the editor defers the lock while anyone has the note open; close
   those tabs to let it finish. reopening a review similarly defers the unlock.
-- opens the spec PR: `<specs-dir>/NNN-slug.md` (or
+- opens the spec pr: `<specs-dir>/NNN-slug.md` (or
   `<specs-dir>/<area>/NNN-slug.md` when the note declares an area;
   `<specs-dir>/<slug>.md` for a top-level spec),
   criticmarkup resolved to its accepted form, frontmatter stripped, first
-  paragraph as the PR abstract. the board opens it with its own service token.
-- the PR number becomes the spec's reference number.
+  paragraph as the pr abstract. the board opens it with its own service token.
+- the pr number becomes the spec's reference number.
 
-If the approved text or project policy changes before that PR merges, the new
-candidate needs fresh approval. SpecDoc then closes the verified pending PR
-and opens a replacement, keeping both submissions in its history. If the old
-PR merges during that handoff, its number remains the spec's identity and the
+if the approved text or project policy changes before that pr merges, the new
+candidate needs fresh approval. specdoc then closes the verified pending pr
+and opens a replacement, keeping both submissions in its history. if the old
+pr merges during that handoff, its number remains the spec's identity and the
 new text follows the revision process below.
 
 the spec commit carries gerrit-style trailers, so `git log` records the
@@ -214,7 +214,7 @@ replaces another.
 
 reviewer credits use the display name and commit-author email selected in
 settings, falling back to the account's primary verified email. notification
-delivery addresses are separate. GitHub sign-in requests `user:email` and
+delivery addresses are separate. github sign-in requests `user:email` and
 saves verified addresses even when the public profile email is private.
 publication waits if an author or credited reviewer has no email. older
 accounts can refresh their address by signing in again through the editor
@@ -222,18 +222,18 @@ or board; the board reports the missing name and the sign-in link in its
 publication error.
 
 an approval is a record on the board, made when an approver presses the
-navbar button. the editor signs the GitHub identity, note, action and exact
+navbar button. the editor signs the github identity, note, action and exact
 saved-text hash (with the secret the two services share,
-[configuration](configuration.md)). the board checks the GitHub account ID
+[configuration](configuration.md)). the board checks the github account id
 against `roles.yml` and records the snapshot only if the saved text still
 matches. an edit during the request asks the reviewer to retry. nothing in the
 note itself counts: `approved-by` is written by the editor after the board has
 answered, and a name put there by any other means is shown as pending and never
 earns quorum or a trailer.
 
-just before opening the PR, the board locks the note, rechecks quorum, threads,
+just before opening the pr, the board locks the note, rechecks quorum, threads,
 relations, admission and visibility, and records an immutable submission of the
-exact text. an edit or retraction after that cannot change what the PR carries.
+exact text. an edit or retraction after that cannot change what the pr carries.
 
 a commenter is credited on the same evidence: at least one `{>>@name: ...<<}`
 signature carrying their display name was written by their own session,
@@ -241,7 +241,7 @@ replies and resolved threads included. the spec author is never their own review
 and a guest or a review bot has no account to credit.
 
 an `approved` tag without quorum, with open threads, or with pending
-suggestions gets the PR withheld (logged by the poller, and the card says
+suggestions gets the pr withheld (logged by the poller, and the card says
 which). so does a missing or invalid `roles.yml`, a note that is not public, an
 owner not listed in `roles.yml`, an invalid relation, or moderation (a hidden
 note or a suspended owner). the tag alone never publishes.
@@ -258,41 +258,41 @@ Spec: core/201-presence-cursors
 Implements: owner/spec-repo#12
 ```
 
-Generate the pair with `specdoc spec trailers core/201-presence-cursors
---namespace owner/spec-repo --complete`. The number comes from the spec's
-original merged publication PR, independently of its filename. Use
+generate the pair with `specdoc spec trailers core/201-presence-cursors
+--namespace owner/spec-repo --complete`. the number comes from the spec's
+original merged publication pr, independently of its filename. use
 `--check-ref owner/spec-repo#12` to check an existing completion reference.
-The command rejects ambiguous mappings and top-level completion requests.
+the command rejects ambiguous mappings and top-level completion requests.
 
-A bare `#12` resolves against the repo being scanned, so qualify the reference
-with the spec repository. The board marks
+a bare `#12` resolves against the repo being scanned, so qualify the reference
+with the spec repository. the board marks
 the spec implemented, sends a notification, and drops the card while keeping
-its state. a top-level spec never becomes implemented; a reference to its PR
-is ignored. New messages should use the colon so Git recognizes the line as a
-trailer. Readers retain the legacy `implements owner/spec-repo#12` syntax for
-existing history. The grammar upgrade preserves scan progress and existing
+its state. a top-level spec never becomes implemented; a reference to its pr
+is ignored. new messages should use the colon so git recognizes the line as a
+trailer. readers retain the legacy `implements owner/spec-repo#12` syntax for
+existing history. the grammar upgrade preserves scan progress and existing
 implemented state; it does not force a rescan of old commit prose.
 
 ## revising a merged spec
 
 a change that keeps the spec's identity, like a correction the implementation
 forced, is edited in place rather than replaced. approval locks the note, so
-the owner can unlock it or make the edit themselves. A board administrator
+the owner can unlock it or make the edit themselves. a board administrator
 can also use **Edit as administrator** in the locked spec's board menu:
 
-- Sign in within the last hour and give a reason for the correction.
-- Edit the source, preview the change and choose **Save admin edit**.
-- The editor checks the original saved version and refuses stale or unsaved
-  changes. Connected idle editors receive the committed edit normally.
+- sign in within the last hour and give a reason for the correction.
+- edit the source, preview the change and choose **Save admin edit**.
+- the editor checks the original saved version and refuses stale or unsaved
+  changes. connected idle editors receive the committed edit normally.
 
 the same correction can be submitted with [`note admin-edit`](cli.md#admin-edits).
 the cli displays the diff and requests board authorization for that exact
 operation. ordinary `note update` does not override an owner lock.
 
-the administrator must have a linked github account in the editor. The action
+the administrator must have a linked github account in the editor. the action
 preserves the note's owner and permission and records the administrator,
-reason and before/after hashes. The audit does not contain a copy of the spec.
-Admin editing does not renew approvals or publish the change. Review the new
+reason and before/after hashes. the audit does not contain a copy of the spec.
+admin editing does not renew approvals or publish the change. review the new
 candidate through the normal revision process:
 
 1. drop the `approved` tag back to `in-review` (the automatic bump only fires
@@ -301,7 +301,7 @@ candidate through the normal revision process:
    same way.
 3. approve again. quorum and open threads are re-checked from scratch.
 
-the board then opens a revision PR against the same spec file, on a branch
+the board then opens a revision pr against the same spec file, on a branch
 identified by the revision and authorized submission, with the
 commit `<prefix>update NNN Title` and fresh `Reviewed-by` trailers. the card
 links it as `rev #<pr>` next to the original.
@@ -309,34 +309,34 @@ links it as `rev #<pr>` next to the original.
 the tag round trip is required: an edit stops every approval counting, and
 approving needs a review status. only a project with `approvals-required: 0`
 skips it; there any edit with no open threads or suggestions publishes a
-revision. Projects can enable [automatic publication](onboarding.md#automatic-publication)
+revision. projects can enable [automatic publication](onboarding.md#automatic-publication)
 after their required checks pass; otherwise the repository's merge process applies.
 when the board holds the previous published text (every publish since it
-started keeping them), the revision PR opens with the requirement ids that
+started keeping them), the revision pr opens with the requirement ids that
 changed since it and a link to the board's diff of the two, so a reviewer
 decides from the first line whether to open the file diff.
 
-the original PR number stays the spec's number: `Implements:` and `supersedes`
-refs keep pointing at it, and a title edit never re-paths the file. Further
+the original pr number stays the spec's number: `Implements:` and `supersedes`
+refs keep pointing at it, and a title edit never re-paths the file. further
 approved edits create a new submission; they do not overwrite the text that an
-earlier submission authorized. The next edit after a revision merges or closes
+earlier submission authorized. the next edit after a revision merges or closes
 starts the next revision. re-approving without
 touching the content publishes nothing, and neither does editing the
 `namespace` frontmatter, which stays pinned to the repo the spec published to.
 
-a spec that merged before the board tracked revisions has no record of what it
-published, so the first poll that sees it approved treats the note as it stands
-as the published text. only edits after that count as a revision.
+when the board lacks a publication baseline, it recovers the published file
+from the original or revision pr's merge commit. an unavailable or ambiguous
+file leaves publication pending; the current note does not become the baseline.
 
 ## learning from implementation review
 
 a project can select a feedback bot in its protected review configuration
-([onboarding](onboarding.md)). when a linked implementation PR merges, the
+([onboarding](onboarding.md)). when a linked implementation pr merges, the
 board collects its review discussion and relevant final code changes and asks
-the bot which lessons belong in the spec. the PR description must contain
+the bot which lessons belong in the spec. the pr description must contain
 `Implements: owner/spec-repo#12`; a bare `Implements: #12` refers to the
-implementation repo itself. followup PRs can reference an already implemented
-spec. generated spec PRs are excluded.
+implementation repo itself. followup prs can reference an already implemented
+spec. generated spec prs are excluded.
 
 each proposal lands in the note itself, once the note has been quiet for
 `REVIEW_IDLE_MINUTES` and nobody has it open: the current wording becomes a
@@ -361,7 +361,7 @@ rolling discovery window.
 ## superseding a spec
 
 when a spec needs replacing rather than editing, start a replacement: any
-card with a PR carries a `replace` link (`show implemented` reveals shipped
+card with a pr carries a `replace` link (`show implemented` reveals shipped
 specs so those are replaceable too). it opens a new spec in the same
 project with `supersedes` prefilled:
 
@@ -374,14 +374,14 @@ use a bare number or a quoted `"#12"`: yaml reads an unquoted leading `#` as a
 comment, so `supersedes: #12` declares nothing, and the board reports it as a
 relation error. `supersedes` must name a spec in the same project; an
 `owner/repo#12` naming another project is also a relation error, and either
-error blocks publication. the note ID of a spec in another project publishes
+error blocks publication. the note id of a spec in another project publishes
 but retires nothing.
 
 the replacement is an ordinary spec and goes through its own review. the old
-spec stays the implementation baseline until the replacement's PR merges, so
-closing that PR changes nothing. when `supersedes` is a same-repo number and
-the old spec's file exists, the PR also adds a "Superseded by" banner to that
-file. after the merge, once the board has verified the merged file, path and PR
+spec stays the implementation baseline until the replacement's pr merges, so
+closing that pr changes nothing. when `supersedes` is a same-repo number and
+the old spec's file exists, the pr also adds a "Superseded by" banner to that
+file. after the merge, once the board has verified the merged file, path and pr
 against its submission, the old spec leaves the board and the map; its record
 is kept. retirement uses the relation in that submission, never the note's live
 frontmatter.
@@ -414,17 +414,17 @@ differences:
 
 - no number and no area: it publishes at `<specs-dir>/<slug>.md`, the slug
   taken from the title (`Philosophy` becomes `philosophy.md`). the path is
-  pinned when the PR opens, so a later title edit does not move the file.
-- cited by name and by the IDs it defines (`P4`), never by number. a feature
+  pinned when the pr opens, so a later title edit does not move the file.
+- cited by name and by the ids it defines (`P4`), never by number. a feature
   spec does not need to declare `depends-on` a top-level spec: inheritance is
   implicit, and declaring it hides no contradiction finding.
 - a spec that contradicts one of its principles has to say so in prose and
   argue the case. the review bot reads the project's approved top-level specs
-  with every review and flags a contradiction by ID; the checkpoint overlap
+  with every review and flags a contradiction by id; the checkpoint overlap
   pass does the same across the corpus. a top-level spec is never sent as a
   peer, so it is never in the corpus twice.
 - its lifecycle ends at `approved`. changes ride the revision flow like any
-  merged spec. retire a principle by saying so under its ID rather than
+  merged spec. retire a principle by saying so under its id rather than
   deleting it, so citations keep resolving.
 - the map lists top-level specs first, in their own section.
 
@@ -453,12 +453,12 @@ derives a map of the approved and implemented specs. it appears in two places.
   that publishes at the repo apex gets no `README.md`: that file is the
   project's own, so `specs-dir: .` in `roles.yml` opts out.
 
-With auto-merge configured, spec PRs omit the shared README so independent
-publications do not conflict over it. Administrators update the repository map
-with **Open map refresh PR** on the project's checkpoint page. The board's map
+with auto-merge configured, spec prs omit the shared `README.md` so independent
+publications do not conflict over it. administrators update the repository map
+with **Open map refresh PR** on the project's checkpoint page. the board's map
 continues to update on each poll.
 
-Without auto-merge, the repository map is included in spec PRs. It refreshes
+without auto-merge, the repository map is included in spec prs. it refreshes
 when a spec is published; implementation updates wait for the next publication
 or map refresh.
 
@@ -499,14 +499,14 @@ strips the frontmatter before that page renders.
 ## notifications
 
 with a webhook configured, the board posts on: status moves, new comments
-during review, approvals, the post-approval lock, PR opened, revision PR
+during review, approvals, the post-approval lock, pr opened, revision pr
 opened, supersede, and implementation.
 
 email digests group activity by spec. review starts, discussion updates and
 changes since your approval appear in the subject; changes since your approval
 come first in the body with a link to the comparison. each spec explains whether
 you received it because you participate, watch the project, or approved earlier
-text. times are when the board recorded an update, in UTC.
+text. times are when the board recorded an update, in utc.
 
 discussion updates include short comment or reply excerpts and links to the
 thread. a name is attributed only when the editor's character ownership covers
@@ -514,41 +514,41 @@ the whole message and matches the account profile; otherwise the digest says
 **Signed @name**. status changes have no invented actor. thread links depend on
 the first message's text, so the digest also keeps an ordinary spec link.
 
-General discussion notifications name the signed-in account that performed the
-action and link to the thread. The board stores these messages and their activity
-separately from the note. Email is queued after the discussion is saved; if
+general discussion notifications name the signed-in account that performed the
+action and link to the thread. the board stores these messages and their activity
+separately from the note. email is queued after the discussion is saved; if
 queueing fails, the discussion remains available in the editor but no email is
 sent for that update.
 
-For inline comments, the board compares message fingerprints between polls,
-including resolved threads. Moving, resolving or reopening unchanged text does
-not repeat its notification. Replies and edits are described as **Discussion
-updated** because inline messages have no permanent IDs; activity created and
-removed between polls is not recoverable. The first poll after an upgrade seeds
-existing discussions without replaying them. Previews are capped at 20 per spec per poll and 280
+for inline comments, the board compares message fingerprints between polls,
+including resolved threads. moving, resolving or reopening unchanged text does
+not repeat its notification. replies and edits are described as **Discussion
+updated** because inline messages have no permanent ids; activity created and
+removed between polls is not recoverable. the first poll after an upgrade seeds
+existing discussions without replaying them. previews are capped at 20 per spec per poll and 280
 characters each, and the digest body is bounded with an omitted-activity count.
 
-While a review awaits quorum, the board can email the remaining approvers after
-`REVIEW_REMINDER_HOURS` (24 by default; `0` disables reminders). The wait starts
+while a review awaits quorum, the board can email the remaining approvers after
+`REVIEW_REMINDER_HOURS` (24 by default; `0` disables reminders). the wait starts
 when the board first observes that version with no unresolved inline comments,
-suggestions or general discussions. It queues one reminder per pending reviewer
-and version. A changed text or review policy starts a new wait. Blockers defer
+suggestions or general discussions. it queues one reminder per pending reviewer
+and version. a changed text or review policy starts a new wait. blockers defer
 delivery while the queued reminder remains within the mail retention window.
-Reminder records are removed when their note is deleted or their review version
-has not been observed for 90 days. The current version retains its reminder
+reminder records are removed when their note is deleted or their review version
+has not been observed for 90 days. the current version retains its reminder
 record so it does not repeatedly notify the same reviewer.
 
-Reminders honor Disabled notifications, global opt-out and notification address
-preferences. Before delivery, the board checks that the note is still public,
+reminders honor **Disabled** notifications, global opt-out and notification address
+preferences. before delivery, the board checks that the note is still public,
 the review still needs that person's approval, and their preferences still allow
-the message. If the review policy is unavailable, the reminder waits for a
-retry while unrelated mail can continue. Policy checks retry hourly without
-using up mail delivery attempts. Queued mail expires after seven days or nine
+the message. if the review policy is unavailable, the reminder waits for a
+retry while unrelated mail can continue. policy checks retry hourly without
+using up mail delivery attempts. queued mail expires after seven days or nine
 configured digest intervals, whichever is longer, or after 20 failed sends.
-An expired reminder is not queued again for the same review version.
+an expired reminder is not queued again for the same review version.
 
 polled activity and its queued mail commit in one database transaction. failed sends
-are retried; a crash after SMTP accepts a message can still cause a duplicate.
+are retried; a crash after smtp accepts a message can still cause a duplicate.
 only public notes are queued, and visibility is checked again before sending.
 private, limited, protected and deleted notes are omitted, including legacy
 queued lines. unsubscribe, notification settings and privacy links remain in

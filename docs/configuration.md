@@ -9,14 +9,14 @@ them in; this page is the reference.
 
 | var | default | what it does |
 | --- | --- | --- |
-| `NAMESPACES` | empty | comma-separated allowlist of target repos (`owner/repo`). specs pointing outside it render but never open PRs |
+| `NAMESPACES` | empty | comma-separated allowlist of target repos (`owner/repo`). specs pointing outside it render but never open prs |
 | `DEFAULT_NAMESPACE` | first of `NAMESPACES` | project for specs whose frontmatter names none. must match the editor's `CMD_SPEC_DEFAULT_NAMESPACE` |
 | `HEDGEDOC_BASE_URL` | `http://localhost:3000` | where the editor is, for note links |
 | `HEDGEDOC_INTERNAL_URL` | `HEDGEDOC_BASE_URL` | editor address used for signed board mutations; use an internal service address when available |
 | `SPEC_BOARD_BASE_URL` | empty | the board's own public origin. email has no request to derive it from, and the github sign-in callback is built from it, so unset means no email and no sign-in |
 | `BOARD_NAME` | `specdoc` | deployment display name in the header and page titles; rendered as text |
 | `BOARD_THEME_DIR` | empty | directory of deployment-owned public assets; requires `theme.css`, with optional `icon.svg` and local fonts |
-| `BOARD_REDIRECT_HOSTS` | empty | comma-separated old hosts to redirect with HTTP 308 to `SPEC_BOARD_BASE_URL`; preserves paths, queries, and request methods; requires an HTTPS origin |
+| `BOARD_REDIRECT_HOSTS` | empty | comma-separated old hosts to redirect with http 308 to `SPEC_BOARD_BASE_URL`; preserves paths, queries, and request methods; requires an https origin |
 | `PORT` | `8080` | listen port |
 | `PG*` | libpq defaults | `PGHOST`, `PGUSER`, `PGPASSWORD`, `PGDATABASE` for the editor's database. `PGUSER` is the runtime role, or the migration role for `--migrate`; its search path must name the board schema first, then the editor schema |
 | `SPEC_TAG` | `spec` | frontmatter tag that marks a note as a spec |
@@ -41,48 +41,48 @@ debounce minutes accept zero and fractions up to 10080; stale days accept 0 to
 | var | default | what it does |
 | --- | --- | --- |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | unset | per-project installation tokens; preferred, and self-refreshing |
-| `GITHUB_TOKEN` | unset | service PAT: resolves `roles.yml`, scans for `implements` commits, and backs the app up where it is not installed |
+| `GITHUB_TOKEN` | unset | service pat: resolves `roles.yml`, scans for `implements` commits, and backs the app up where it is not installed |
 | `PR_INTAKE` | `[]` | optional pull-request intake policies; see below |
-| `DOCUMENTATION_FOLLOWUPS` | `[]` | optional model-assisted documentation updates after implementation PRs merge; see below |
+| `DOCUMENTATION_FOLLOWUPS` | `[]` | optional model-assisted documentation updates after implementation prs merge; see below |
 | `SPECS_DIR` | `specs` | fallback target dir for spec files. a project's `specs-dir` in `roles.yml` wins ([onboarding](onboarding.md)) |
 
 without either credential the board still renders specs, but resolves no
-approvers and opens no PRs.
+approvers and opens no prs.
 
-`PR_INTAKE` redirects outside pull requests to SpecDoc. Enable it only for
-repositories dedicated to specs: it applies to every PR, including code and
-configuration changes. An empty value or `[]` disables it. Each entry names a
-repository already listed in `NAMESPACES`, its numeric organization ID, the
-installed App's numeric bot account ID, and the HTTPS proposal URL:
+`PR_INTAKE` redirects outside pull requests to specdoc. enable it only for
+repositories dedicated to specs: it applies to every pr, including code and
+configuration changes. an empty value or `[]` disables it. each entry names a
+repository already listed in `NAMESPACES`, its numeric organization id, the
+installed app's numeric bot account id, and the https proposal url:
 
 ```json
 [{"namespace":"example/specs","organizationId":"12345","botId":"67890","proposalUrl":"https://specs.example.org/?ns=example%2Fspecs"}]
 ```
 
-The App needs organization Members: read and repository Pull requests: write.
-Its private key stays on the board. Intake uses a short-lived token with
-Members: read for the organization, plus Pull requests: write and Metadata: read
-for the configured repository. Publication in these repositories also requires
-the App; a service PAT cannot substitute for it.
+the app needs organization `Members: read` and repository `Pull requests: write`.
+its private key stays on the board. intake uses a short-lived token with
+`Members: read` for the organization, plus `Pull requests: write` and `Metadata: read`
+for the configured repository. publication in these repositories also requires
+the app; a service pat cannot substitute for it.
 
-Active organization members and the configured bot can open PRs directly.
-Other PRs receive a proposal link and are closed. Intake runs in bounded batches
-during board polling, so closure can take several ticks. Each batch has a
+active organization members and the configured bot can open prs directly.
+other prs receive a proposal link and are closed. intake runs in bounded batches
+during board polling, so closure can take several ticks. each batch has a
 30-second budget; an in-flight request may finish within its normal timeout.
-Reopened PRs are checked again. PRs stay open if identity or membership cannot
-be verified, an API call fails, or a scan limit is reached. `prIntake` in
-`/statusz` reports failures, including budget deferrals. Repository files and
+reopened prs are checked again. prs stay open if identity or membership cannot
+be verified, an api call fails, or a scan limit is reached. `prIntake` in
+`/statusz` reports failures, including budget deferrals. repository files and
 note text cannot enable or change this policy.
 
 ### notifications and email
 
 | var | default | what it does |
 | --- | --- | --- |
-| `WEBHOOK_URL` | unset | posts status moves, comments, approvals, locks, PRs, supersedes and implementations |
+| `WEBHOOK_URL` | unset | posts status moves, comments, approvals, locks, prs, supersedes and implementations |
 | `NOTIFICATIONS_PAUSED` | `false` | pauses email enqueue and delivery without deleting the queue |
 | `SMTP_HOST` | unset | enables digests, together with `SPEC_BOARD_BASE_URL` and `SESSION_SECRET` |
 | `SMTP_PORT` | `587` | |
-| `SMTP_SECURE` | `false` | `true` for implicit TLS |
+| `SMTP_SECURE` | `false` | `true` for implicit tls |
 | `SMTP_USER`, `SMTP_PASS` | unset | omit for an unauthenticated relay |
 | `SMTP_FROM` | `specdoc@localhost` | no-reply sender |
 | `EMAIL_DEBOUNCE_MINUTES` | `30` | quiet period per recipient; each event resets it, and a burst collapses into one message |
@@ -114,11 +114,11 @@ neutralizes `@` mentions.
 | `BOARD_OAUTH_CLIENT_ID`, `BOARD_OAUTH_CLIENT_SECRET` | unset | github oauth app for `/settings` and `/bots` |
 | `SESSION_SECRET` | unset | signs board session cookies and unsubscribe tokens. required for both the settings page and email |
 | `EDITOR_SECRET` | unset | shared with the editor's `CMD_SPEC_BOARD_SECRET`; verifies saved-version approval assertions and signs editor mutations. required for approvals, automatic locks and bot writes |
-| `BOARD_ADMIN_IDS` | empty | comma-separated numeric GitHub IDs allowed to manage review bots at `/bots`, cut [checkpoints](spec-checkpoints.md) at `/checkpoints`, moderate and make logged admin edits to public locked specs |
-| `BOARD_MODERATOR_IDS` | empty | comma-separated numeric GitHub IDs allowed to handle reports and restrictions at `/moderation`. admin and moderator actions need a sign-in within the last hour |
-| `MODEL_ALLOWED_ORIGINS` | empty | comma-separated HTTPS origins, matched exactly, that model requests may go to. empty blocks every model request |
-| `MODEL_ALLOW_LOOPBACK` | `false` | `true` admits a numeric loopback origin listed in `MODEL_ALLOWED_ORIGINS`, over HTTP or HTTPS, for development. other private and special-use addresses stay blocked |
-| `SPECDOC_SECRET_KEY` | unset | 32 random bytes, base64-encoded, that encrypt bot API keys (AES-256-GCM). migration and startup require it whenever stored credentials exist; retain the same key outside postgres |
+| `BOARD_ADMIN_IDS` | empty | comma-separated numeric github ids allowed to manage review bots at `/bots`, cut [checkpoints](spec-checkpoints.md) at `/checkpoints`, moderate and make logged admin edits to public locked specs |
+| `BOARD_MODERATOR_IDS` | empty | comma-separated numeric github ids allowed to handle reports and restrictions at `/moderation`. admin and moderator actions need a sign-in within the last hour |
+| `MODEL_ALLOWED_ORIGINS` | empty | comma-separated https origins, matched exactly, that model requests may go to. empty blocks every model request |
+| `MODEL_ALLOW_LOOPBACK` | `false` | `true` admits a numeric loopback origin listed in `MODEL_ALLOWED_ORIGINS`, over http or https, for development. other private and special-use addresses stay blocked |
+| `SPECDOC_SECRET_KEY` | unset | 32 random bytes, base64-encoded, that encrypt bot api keys (AES-256-GCM). migration and startup require it whenever stored credentials exist; retain the same key outside postgres |
 | `MODEL_AUTOMATION_DISABLED` | `false` | `true` refuses every model call, including checkpoint summaries and implementation feedback |
 | `MODEL_DAILY_CALLS`, `MODEL_PROJECT_DAILY_CALLS` | `100`, `25` | daily model request ceilings, global and per project, stored in postgres. failed requests count |
 | `MODEL_DAILY_TOKENS`, `MODEL_PROJECT_DAILY_TOKENS` | `2000000`, `500000` | daily token reservation ceilings, global and per project |
@@ -126,72 +126,72 @@ neutralizes `@` mentions.
 | `REVIEW_IDLE_MINUTES` | `10` | quiet time before a bot reviews a note; the editor separately refuses writes while the note is open |
 | `OVERLAP_MAX_BYTES` | `200000` | source-text limit for project consistency reviews and checkpoint overlap checks. size it to the model's context |
 
-Each request reserves its serialized UTF-8 byte size, maximum output and a
-safety margin. Work stopped before dispatch and failures to establish a TCP
-connection return the token reservation. Request counts and cooldowns still apply. HTTP
+each request reserves its serialized UTF-8 byte size, maximum output and a
+safety margin. work stopped before dispatch and failures to establish a tcp
+connection return the token reservation. request counts and cooldowns still apply. http
 errors and failures after connection keep the reservation because the provider
 may have processed the request.
 
 a bot itself lives in the database, one row per bot managed from `/bots`:
-name, OpenAI-compatible endpoint, model, optional API key, prompt, request
-settings, and the projects it reviews. The review fingerprint includes
+name, openai-compatible endpoint, model, optional api key, prompt, request
+settings, and the projects it reviews. the review fingerprint includes
 prose, prompt, model, endpoint, request settings, the inherited
 top-level specs and which peer specs were sent, but not
 the peers' own text; changes schedule a fresh review within the poll budget.
-Changing the endpoint URL or URL type clears the saved API key unless a
+changing the endpoint url or url type clears the saved api key unless a
 replacement is supplied.
 a peer's revision therefore does not re-review every spec that names it, and
 the conflict it introduces waits for that spec's own next edit or a requested
 consistency review.
 ordinary findings land as `{>>@<name>: ...<<}` threads. a conflict supported by
-exact quotes from both specs becomes one shared Discussion thread on both.
+exact quotes from both specs becomes one shared **Discussion** thread on both.
 open threads block publication until resolved. repeated findings reuse the
 shared thread without reopening it or replacing its discussion history.
 troubleshooting is in [operations](operations.md#review-bot-failing).
 
-Project consistency reviews, checkpoint checks and summaries, and proposed-change summaries use the
-first enabled bot assigned to the project, ordered by name. Individual spec
+project consistency reviews, checkpoint checks and summaries, and proposed-change summaries use the
+first enabled bot assigned to the project, ordered by name. individual spec
 reviews run each assigned bot.
 
-To review a project now, open **Account → Review bots**, select its project
-under **Review consistency**, and choose **Run review**. This admin action
-includes all active specs, from drafts through implemented work. Superseded,
-hidden and unadmitted specs are excluded. Draft rules are treated as proposals,
-not as approved requirements. Opening settings does not run a model.
+to review a project now, open **Account → Review bots**, select its project
+under **Review consistency**, and choose **Run review**. this admin action
+includes all active specs, from drafts through implemented work. superseded,
+hidden and unadmitted specs are excluded. draft rules are treated as proposals,
+not as approved requirements. opening settings does not run a model.
 
-Each run makes a fresh request within the existing budgets and cooldowns.
-Findings link to shared discussions on both specs; repeated findings preserve
-their resolution. Open findings block publication of either spec and checkpoints
-that include it, even when one source is a draft. The result names sources omitted
-for size and reports unverified findings or save failures. An incomplete review does not establish
-that the project is consistent. [Checkpoint reviews](spec-checkpoints.md#consistency-review)
+each run makes a fresh request within the existing budgets and cooldowns.
+findings link to shared discussions on both specs; repeated findings preserve
+their resolution. open findings block publication of either spec and checkpoints
+that include it, even when one source is a draft. the result names sources omitted
+for size and reports unverified findings or save failures. an incomplete review does not establish
+that the project is consistent. [checkpoint reviews](spec-checkpoints.md#consistency-review)
 keep their approved-spec scope.
 
-The endpoint must accept OpenAI Chat Completions requests and return the final
-JSON in `choices[0].message.content`. On `/bots`, **Base URL** appends
+the endpoint must accept openai chat completions requests and return the final
+json in `choices[0].message.content`. on `/bots`, **Base URL** appends
 `/v1/chat/completions`, or `/chat/completions` if the base already ends in `/v1`.
-**Full completion URL** uses the supplied URL without appending a path. Use it
-for services with a different route. Both URL types require an allowed origin
-and the same HTTPS and address checks.
+**Full completion URL** uses the supplied url without appending a path. use it
+for services with a different route. both url types require an allowed origin
+and the same https and address checks.
 
-**Temperature** accepts a number from 0 to 2. Leave it blank to omit the parameter
-and use the provider's default. Existing bots keep `0.2`.
+**Temperature** accepts a number from 0 to 2. leave it blank to omit the parameter
+and use the provider's default. existing bots keep `0.2`.
 **Token limit parameter** selects `max_tokens` or `max_completion_tokens`, according
-to the model's API. SpecDoc sets the limit for each task; changing the parameter
+to the model's api. specdoc sets the limit for each task; changing the parameter
 name does not change the limit or the project's request budget.
 
-JSON Schema is the default response format. For
-endpoints that support only JSON object mode, select **JSON object** on `/bots`;
-SpecDoc then includes the response schema in its instructions. Both modes validate
-the result locally and reject blank, malformed or truncated responses. The configured prompt
+**JSON Schema** is the default response format. for
+endpoints that support only json object mode, select **JSON object** on `/bots`;
+specdoc then includes the response schema in its instructions. both modes validate
+the result locally and reject blank, malformed or truncated responses. the configured prompt
 applies to individual reviews; overlap checks, checkpoint and proposed-change
 summaries, and implementation feedback use their own prompts. output limits are
 3072 tokens for reviews, 4096 for overlaps, 2048 for checkpoint summaries, 1800
 for proposed-change summaries and 5000 for feedback, within a 120-second request
-deadline. For **Reasoning effort**, **Provider default** omits `reasoning_effort`; other choices send the
-selected value. Choose an effort the endpoint supports. Reasoning may share the
+deadline. for **Reasoning effort**, **Provider default** omits `reasoning_effort`; other choices send the
+selected value. choose an effort the endpoint supports. reasoning may share the
 output budget, so select **None** for endpoints that need thinking disabled to
-leave room for final JSON. Reasoning belongs outside `message.content`.
+leave room for final json. reasoning belongs outside `message.content`.
 
 size context for the task: reviews send up to 24000 characters plus 12000 of
 inherited context, while feedback accepts up to 160000 characters and overlaps
@@ -199,23 +199,23 @@ use `OVERLAP_MAX_BYTES`. character and byte limits are not token counts. allow
 space for the prompt and output, and reject oversized requests rather than
 silently dropping source text.
 
-Proposed-change summaries require an explicit request from the spec owner,
-project approver or board admin. Public reads only retrieve cached results.
-Discussion and summary permission checks refresh cached project policy at most
-once every 30 seconds. New reviewers become eligible when the regular project
-poll refreshes the roster. Approval and publication checks fetch current policy.
-The input limits are 192,000 bytes of raw note, 28,000 bytes for each resolved
+proposed-change summaries require an explicit request from the spec owner,
+project approver or board admin. public reads only retrieve cached results.
+discussion and summary permission checks refresh cached project policy at most
+once every 30 seconds. new reviewers become eligible when the regular project
+poll refreshes the roster. approval and publication checks fetch current policy.
+the input limits are 192,000 bytes of raw note, 28,000 bytes for each resolved
 spec text, 100 discussion messages totaling 16,000 bytes including their source
-IDs, 24,000 characters of diff excerpts and 100,000 bytes for the complete model
-input. Exceeding a limit refuses generation without omitting messages or edits.
+ids, 24,000 characters of diff excerpts and 100,000 bytes for the complete model
+input. exceeding a limit refuses generation without omitting messages or edits.
 
-Each board process allows two summary generations at once, with a 30-second
-cooldown per GitHub account and 10 seconds per project. Failed model attempts
-also consume the cooldown. The shared `MODEL_COOLDOWN_SECONDS` limit also
-applies per bot and note; its default is 60 seconds. Each process keeps up to
+each board process allows two summary generations at once, with a 30-second
+cooldown per github account and 10 seconds per project. failed model attempts
+also consume the cooldown. the shared `MODEL_COOLDOWN_SECONDS` limit also
+applies per bot and note; its default is 60 seconds. each process keeps up to
 40 results or failures in memory; results expire after 15 minutes and failures
-after one minute. Source, discussion,
-publication and model changes invalidate cached results sooner. These are
+after one minute. source, discussion,
+publication and model changes invalidate cached results sooner. these are
 per-process limits, so each replica has its own cache and generation allowance.
 
 ### implementation feedback
@@ -228,10 +228,10 @@ project setting persists across restarts, separately from personal email
 preferences. it pauses automatic work and prevents an in-flight result from
 publishing after the setting changes. suggestions already in notes stay.
 
-generation happens after a linked implementation PR merges. discovery starts
-with PRs updated within 30 days and reconciles that rolling window daily.
-tracked merged PRs refresh at most daily until 30 days after merge. an explicit
-import performs one fresh pass for an older merged PR. implementation PR
+generation happens after a linked implementation pr merges. discovery starts
+with prs updated within 30 days and reconciles that rolling window daily.
+tracked merged prs refresh at most daily until 30 days after merge. an explicit
+import performs one fresh pass for an older merged pr. implementation pr
 descriptions carry the same `implements` reference syntax as commits.
 
 feedback shares the existing four model calls per poll and takes at most one
@@ -243,14 +243,14 @@ incomplete input is reported for retry rather than treated as no findings.
 a bot can also hold a token, issued, replaced and revoked from its panel at
 `/bots`; the board stores only a sha256 of it. the token authorizes the
 [bot write api](api.md#bot-writes) for the bot's projects, which is what
-the CLI's `review` commands and `mcp/`'s write tools use to let a local model review as that bot. leave
+the cli's `review` commands and `mcp/`'s write tools use to let a local model review as that bot. leave
 endpoint and model blank for a bot that exists only for this: the poller
 never sends such a bot anything.
 
 ### documentation follow-ups
 
 `DOCUMENTATION_FOLLOWUPS` maps a project to a documentation repository, existing
-Markdown files and an enabled review bot assigned to that project:
+markdown files and an enabled review bot assigned to that project:
 
 ```json
 [{"namespace":"example/specs","targetRepo":"example/docs","paths":["docs/guide.md","docs/reference.md"],"exclude":[],"bot":"docs-bot"}]
@@ -258,26 +258,26 @@ Markdown files and an enabled review bot assigned to that project:
 
 source repositories come from the project's explicit `implementation-repos` in
 `roles.yml`. the specs, source and documentation repositories must be public. paths
-are exact file names, not globs; excluded files cannot be changed. the GitHub App
-needs Contents: read on the specs repository, Contents: read and Pull requests:
-write on implementation repositories, and Contents: write and Pull requests:
-write on the documentation repository. a service PAT cannot substitute for it.
+are exact file names, not globs; excluded files cannot be changed. the github app
+needs `Contents: read` on the specs repository, `Contents: read` and
+`Pull requests: write` on implementation repositories, and `Contents: write`
+and `Pull requests: write` on the documentation repository. a service pat cannot substitute for it.
 
-collection starts when each source is enabled and includes PRs merged into its
+collection starts when each source is enabled and includes prs merged into its
 default branch, with or without a spec reference. after normal review and
 publication work, the worker assesses one change using the existing model
 budgets. if documentation needs updating,
-it opens a PR and links it from the source PR for the author's review. it never
+it opens a pr and links it from the source pr for the author's review. it never
 merges the update or overwrites a person's changes. unavailable input does not
 count as a finding that no update is needed.
 
 evidence must be text with complete patches: at most 32 changed files, 200 kB
 of source evidence and 100 kB of documentation. the merged file versions must
-match those returned by GitHub for the PR. changes outside these limits need
+match those returned by github for the pr. changes outside these limits need
 manual follow-up. proposals use the recorded documentation revision, so later
 changes to the docs may require a rebase during review.
 
-the model proposes small, exact Markdown edits. existing includes and complex
+the model proposes small, exact markdown edits. existing includes and complex
 markup stay unchanged; large rewrites need a human edit. files must use LF line
 endings.
 
@@ -287,20 +287,20 @@ reports pending, deferred, unchanged, completed and stopped work, with the lates
 
 ### deployment themes
 
-Mount or copy a dedicated public asset directory into the board image and set
+mount or copy a dedicated public asset directory into the board image and set
 `BOARD_THEME_DIR` to its absolute path. `theme.css` loads after the built-in
-styles; use relative URLs for fonts and images. An optional `icon.svg` replaces
-the header mark and favicons. Assets are read at startup and served under
-`/theme/`; restart after changing them. CSS, SVG, PNG, WOFF2 and TXT files are
-supported, including subdirectories. Hidden entries are skipped and symlinks
-are rejected. Keep only public, trusted theme content in this directory.
+styles; use relative urls for fonts and images. an optional `icon.svg` replaces
+the header mark and favicons. assets are read at startup and served under
+`/theme/`; restart after changing them. css, svg, png, woff2 and txt files are
+supported, including subdirectories. hidden entries are skipped and symlinks
+are rejected. keep only public, trusted theme content in this directory.
 
-SpecDoc ships no organization themes. Each deployment maintains its own assets,
+specdoc ships no organization themes. each deployment maintains its own assets,
 licenses and `BOARD_NAME`; omitting these settings keeps the default appearance.
 
-## specdoc CLI
+## specdoc cli
 
-`cli/` runs on the agent's or developer's machine. See [CLI usage](cli.md) for
+`cli/` runs on the agent's or developer's machine. see [cli usage](cli.md) for
 installation, browser authorization and safe note updates.
 
 | var | default | what it does |
@@ -309,23 +309,23 @@ installation, browser authorization and safe note updates.
 | `SPECDOC_PROFILE` | saved default, then `default` | selected instance profile |
 | `SPECDOC_EDITOR_URL` | saved profile | editor origin for author operations and login |
 | `SPECDOC_BOARD_URL` | saved profile | board origin for specs and bot reviews |
-| `SPECDOC_TOKEN` | stored author credential | author PAT; requires the matching editor URL in the environment |
-| `SPECDOC_BOT_TOKEN` | unset | bot credential; requires the matching board URL in the environment |
+| `SPECDOC_TOKEN` | stored author credential | author pat; requires the matching editor url in the environment |
+| `SPECDOC_BOT_TOKEN` | unset | bot credential; requires the matching board url in the environment |
 
-URL flags override environment URLs, which override profile URLs. URLs must be
-HTTPS origins; loopback HTTP is allowed for development. Credentials from
+url flags override environment urls, which override profile urls. urls must be
+https origins; loopback http is allowed for development. credentials from
 `--token-stdin` override environment credentials, which override stored ones.
-Neither service URL is inferred from the other.
+neither service url is inferred from the other.
 
-`auth login` defaults to the OS keyring. Linux uses Secret Service explicitly.
-Machines without a keyring can select `--storage file`; there is no automatic
-fallback. Storage is bound to profile, identity and origin. File credentials
+`auth login` defaults to the os keyring. linux uses Secret Service explicitly.
+machines without a keyring can select `--storage file`; there is no automatic
+fallback. storage is bound to profile, identity and origin. file credentials
 and operation recovery records use private directories and `0600` files.
 
-The editor's existing browser login provider and public URL settings power
-device authorization; it needs no separate OAuth application registration.
-The updated editor and board advertise supported protocols at
-`/.well-known/specdoc`. Install both server updates before relying on browser
+the editor's existing browser login provider and public url settings power
+device authorization; it needs no separate oauth application registration.
+the updated editor and board advertise supported protocols at
+`/.well-known/specdoc`. install both server updates before relying on browser
 login and public mutation recovery.
 
 ## specdoc-mcp
@@ -342,9 +342,9 @@ is configured from the environment of the process that starts it, usually an
 | `SPECDOC_MAX_TOKENS` | `1500` | default response budget, 50 to 20000; `context` raises defaults below 500 to 500. each tool call can pass its own `max_tokens` |
 | `SPECDOC_BRIEF_TOKENS` | `1000` | size of the file `brief --out` writes and the `brief` tool's default, same range |
 | `SPECDOC_BOT_TOKEN` | unset | a bot token from `/bots`. the [write tools](context-graph.md#writing-as-a-bot) also need the next two settings |
-| `SPECDOC_ALLOWED_ROOTS` | `[]` | JSON array of directories it may read besides `SPECDOC_REPO`, which is always allowed. symlinks are resolved before the check, and bundle and manifest sources are checked too |
+| `SPECDOC_ALLOWED_ROOTS` | `[]` | json array of directories it may read besides `SPECDOC_REPO`, which is always allowed. symlinks are resolved before the check, and bundle and manifest sources are checked too |
 | `SPECDOC_ALLOW_WRITES` | `false` | `true` enables the write tools |
-| `SPECDOC_WRITE_NOTES` | empty | comma-separated note IDs, at most 128, that the write tools may change |
+| `SPECDOC_WRITE_NOTES` | empty | comma-separated note ids, at most 128, that the write tools may change |
 | `SPECDOC_LAYA_URL` | unset | loopback http or https base url for an optional laya service; `context` sends its task and candidate spec excerpts to `/v1/systemone/batch` for ranking |
 | `SPECDOC_LAYA_MODEL` | `english` | model passed to the laya batch endpoint |
 | `SPECDOC_LAYA_TIMEOUT_MS` | `2000` | deadline for laya ranking, 100 to 60000 milliseconds; longer values allow explicit cpu timing tests |
@@ -370,19 +370,19 @@ unrecognized value disables uploads), and `CMD_CSP_ALLOW_FRAMING` and
 | var | what it does |
 | --- | --- |
 | `CMD_DB_URL` | the shared database, as the editor's own role. the editor creates the schema the board reads, so start it first |
-| `CMD_DOMAIN`, `CMD_PROTOCOL_USESSL` | public hostname, used to build note URLs |
+| `CMD_DOMAIN`, `CMD_PROTOCOL_USESSL` | public hostname, used to build note urls |
 | `CMD_SESSION_SECRET` | session cookies |
 | `CMD_GITHUB_CLIENTID`, `CMD_GITHUB_CLIENTSECRET` | github login with `read:user` and `user:email` for identity and verified email addresses; no repo scope |
-| `CMD_IMAGE_UPLOAD_TYPE=filesystem` | uploads land on the RWO volume |
+| `CMD_IMAGE_UPLOAD_TYPE=filesystem` | uploads land on the rwo volume |
 
 these settings exist only in this fork:
 
 | var | what it does |
 | --- | --- |
-| `CMD_SPEC_BOARD_URL` | the board's public origin. allows it in the editor's CSP `connect-src`, so the approval widget can read project roles, and returns it as the CORS origin on `/me`. without it approvals never resolve |
-| `CMD_SPEC_BOARD_SECRET` | the board's `EDITOR_SECRET`. verifies signed board mutations and signs five-minute GitHub approval assertions bound to note/action/saved text; unset, those routes return 404 |
+| `CMD_SPEC_BOARD_URL` | the board's public origin. allows it in the editor's csp `connect-src`, so the approval widget can read project roles, and returns it as the cors origin on `/me`. without it approvals never resolve |
+| `CMD_SPEC_BOARD_SECRET` | the board's `EDITOR_SECRET`. verifies signed board mutations and signs five-minute github approval assertions bound to note/action/saved text; unset, those routes return 404 |
 | `CMD_SPEC_DEFAULT_NAMESPACE` | project prefilled into the `/new/spec` template. must match the board's `DEFAULT_NAMESPACE` |
-| `CMD_THEME_DIR` | optional absolute path to public theme assets for the CLI browser authorization pages; empty keeps SpecDoc's default appearance |
+| `CMD_THEME_DIR` | optional absolute path to public theme assets for the cli browser authorization pages; empty keeps specdoc's default appearance |
 | `CMD_OAUTH_TOKEN_KEY` | optional 32-byte key as 64 hex characters. with it, gitlab sign-in keeps an encrypted access token for snippet import and export; without it, snippets are off and gitlab sign-in still works. keep it outside the database and in the secret backup |
 | `CMD_UPLOAD_MAX_BYTES` | per-upload limit: 5 MiB by default, 10 MiB at most |
 | `CMD_UPLOAD_QUOTA_BYTES` | total size of the filesystem upload store, existing files included: 512 MiB by default. the store also stops at 10,000 files |
@@ -391,28 +391,28 @@ the [editor security limits](https://github.com/pfeifferj/specdoc/blob/master/ed
 list the creation quotas, request and collaboration limits, moderation
 enforcement and rendering restrictions.
 
-CLI code entry, consent, confirmation and error pages share the editor's
-charcoal and yellow appearance. To customize them, mount the same
+cli code entry, consent, confirmation and error pages share the editor's
+charcoal and yellow appearance. to customize them, mount the same
 [deployment theme](#deployment-themes) directory used by the board into the
-editor and set `CMD_THEME_DIR` (or `themeDir` in `config.json`). Each service
+editor and set `CMD_THEME_DIR` (or `themeDir` in `config.json`). each service
 reads its own local directory; no browser request to the board is needed.
-This setting currently styles the CLI authorization pages, not the note editor.
+this setting currently styles the cli authorization pages, not the note editor.
 
-`theme.css` loads after the defaults. The pages use the board's `--canvas`,
+`theme.css` loads after the defaults. the pages use the board's `--canvas`,
 `--surface`, `--text`, `--muted`, `--border`, `--hover`, `--accent`,
 `--accent-soft`, `--danger` and `--danger-soft` variables and `.primary`,
-`.app-header`, `.brand` and `.app-footer` classes. Set `color-scheme` in the
-theme when changing the default dark appearance. Use `.page-cli-auth` to
-scope rules to these pages. An optional `icon.svg` replaces their header
-mark and favicon. The visible application name remains SpecDoc.
+`.app-header`, `.brand` and `.app-footer` classes. set `color-scheme` in the
+theme when changing the default dark appearance. use `.page-cli-auth` to
+scope rules to these pages. an optional `icon.svg` replaces their header
+mark and favicon. the visible application name is **SpecDoc**.
 
-The editor serves these assets under `/theme/` (beneath `CMD_URL_PATH` when
-set), permits local theme CSS in its default content security policy, and
-supports CSS, SVG, PNG, WOFF, WOFF2 and TXT files. With custom CSP defaults
-disabled, allow the editor's theme URL in `style-src` and its origin in
-`font-src`. Relative asset URLs keep fonts and images on the editor origin.
-Hidden entries are skipped and symlinks are rejected; include only trusted
-public content. Restart the editor after changes; theme responses revalidate
+the editor serves these assets under `/theme/` (beneath `CMD_URL_PATH` when
+set), permits local theme css in its default content security policy, and
+supports css, svg, png, woff, woff2 and txt files. with custom csp defaults
+disabled, allow the editor's theme url in `style-src` and its origin in
+`font-src`. relative asset urls keep fonts and images on the editor origin.
+hidden entries are skipped and symlinks are rejected; include only trusted
+public content. restart the editor after changes; theme responses revalidate
 instead of retaining a stale stylesheet.
 
 [compose.yaml](https://github.com/pfeifferj/specdoc/blob/master/compose.yaml)

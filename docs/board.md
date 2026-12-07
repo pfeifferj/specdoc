@@ -6,8 +6,8 @@ puts it in. what the statuses mean and how a spec moves between them is in the
 
 ## lanes and cards
 
-five lanes: Draft, Ready for review, In review, Approved, Implemented. the
-Implemented lane stays closed until **Show implemented** in **Filters** is
+five lanes: **Draft**, **Ready for review**, **In review**, **Approved** and
+**Implemented**. the **Implemented** lane stays closed until **Show implemented** in **Filters** is
 ticked, so the board shows work in flight by default. **Board** and **List**
 beside the heading switch the layout.
 
@@ -18,9 +18,9 @@ marker after `STALE_DAYS` without a change, and a "changed since N approvals"
 link to the [comparison](spec-lifecycle.md#what-changed).
 
 the line below groups the project and area, spec and revision pull requests,
-milestone, implementers, author and last change time. Cross-spec findings from a
+milestone, implementers, author and last change time. cross-spec findings from a
 [review bot](spec-lifecycle.md#review) appear in **Discussion** on both specs and
-count toward their unresolved discussions. Actions live in the card menu,
+count toward their unresolved discussions. actions live in the card menu,
 including the spec's [planning panel](roadmap.md) and, for a project approver
 or board admin, setting its milestone without leaving the board.
 
@@ -66,7 +66,7 @@ what a check finds:
   you loaded the board". the mark lasts one load; the next reload marks
   whatever has changed by then.
 - a counted change the reload cannot show says so in the summary row: cards
-  hidden by a filter, cards in the closed Implemented lane (with **Show
+  hidden by a filter, cards in the closed **Implemented** lane (with **Show
   implemented** named as the way to see them), and specs that have left the
   board. the count covers those too, so it says the board is behind rather than
   promising a visible difference.

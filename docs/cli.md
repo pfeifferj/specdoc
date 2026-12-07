@@ -1,12 +1,12 @@
-# SpecDoc CLI
+# specdoc cli
 
-`specdoc` reads specs, edits complete Markdown notes, contributes bot reviews,
-and retrieves code context. It runs on Node 22 or newer. MCP uses the same
+`specdoc` reads specs, edits complete markdown notes, contributes bot reviews,
+and retrieves code context. it runs on node 22 or newer. mcp uses the same
 clients and context implementation for hosts that need a tool adapter.
 
 ## install and sign in
 
-Build an installable package from this checkout:
+build an installable package from this checkout:
 
 ```sh
 cd cli
@@ -15,13 +15,13 @@ npm pack
 npm install --global ./specdoc-cli-0.1.0.tgz
 ```
 
-Configure your instance and authorize the terminal:
-
-The editor must already have the CLI server update deployed. Installing this
-package only installs the client. Browser login checks
+browser login requires device authorization support on the editor. installing
+this package only installs the client. login checks
 `https://YOUR_EDITOR/.well-known/specdoc` for device authorization support;
-an HTML 404 means the route is unavailable. Deploy the updated editor before
-retrying login. The board update is also needed for durable bot receipts.
+an html 404 means the route is unavailable. deploy the updated editor before
+retrying login. durable bot receipts also need board support.
+
+authorize the terminal with your instance urls:
 
 ```sh
 specdoc auth login \
@@ -29,21 +29,21 @@ specdoc auth login \
   --board-url https://specs.example.com
 ```
 
-The terminal prints a verification link and a short code. Open the link,
-sign in to SpecDoc, check the account, code and requested access, and approve.
-The waiting terminal saves its credential automatically. This also works
-over SSH: the browser can run on a different machine. `--open-browser` asks
-the CLI to open the link for you.
+the terminal prints a verification link and a short code. open the link,
+sign in to specdoc, check the account, code and requested access, and approve.
+the waiting terminal saves its credential automatically. this also works
+over ssh: the browser can run on a different machine. `--open-browser` asks
+the cli to open the link for you.
 
-Login grants read/write access for 30 days by default. Use `--read-only` or
-`--expires-in-days 7` to reduce that access. There is no refresh token; sign in
-again after expiry. Existing login credentials are preserved if a replacement
+login grants read/write access for 30 days by default. use `--read-only` or
+`--expires-in-days 7` to reduce that access. there is no refresh token; sign in
+again after expiry. existing login credentials are preserved if a replacement
 login is denied, interrupted or cannot be stored.
 
-The default credential store is the OS keyring. Linux requires a running,
-unlocked Secret Service. Use `--storage file` explicitly on machines without
-a keyring; credentials then use private directories and `0600` files. There is
-no silent file fallback. Native keyring and code-indexing dependencies are
+the default credential store is the os keyring. linux requires a running,
+unlocked Secret Service. use `--storage file` explicitly on machines without
+a keyring; credentials then use private directories and `0600` files. there is
+no silent file fallback. native keyring and code-indexing dependencies are
 optional: installing with `--omit=optional` still supports remote commands
 and file-based credential storage.
 
@@ -53,18 +53,18 @@ specdoc auth status --offline --format json
 specdoc auth logout
 ```
 
-Normal status checks the credential with the editor. Offline status reports
-local presence without claiming the server accepts it. Logout attempts server
+normal status checks the credential with the editor. offline status reports
+local presence without claiming the server accepts it. logout attempts server
 revocation and removes the active stored credential, reporting the two outcomes
-separately. If stdin or the environment supplies the active credential, logout
+separately. if stdin or the environment supplies the active credential, logout
 revokes that credential and retains any separate saved login. `--local-only`
-skips server revocation. Environment variables remain in the calling shell
+skips server revocation. environment variables remain in the calling shell
 until you unset them.
 
 ## generate commit trailers
 
-Use the published path and its spec repository to obtain a `Spec:` trailer.
-Add `--complete` only when the work finishes the feature:
+use the published path and its spec repository to obtain a `Spec:` trailer.
+add `--complete` only when the work finishes the feature:
 
 ```sh
 specdoc spec trailers core/201-lease --namespace owner/specs
@@ -72,22 +72,22 @@ specdoc spec trailers core/201-lease --namespace owner/specs --complete
 specdoc spec trailers core/201-lease --namespace owner/specs --check-ref owner/specs#83
 ```
 
-Completion prints `Spec: core/201-lease` and `Implements: owner/specs#83` when
-83 is that path's original merged publication PR. Filename digits and later
-revision PRs do not supply the number. `--check-ref` implies completion and
-rejects a reference that disagrees with the board. Top-level specs support
+completion prints `Spec: core/201-lease` and `Implements: owner/specs#83` when
+83 is that path's original merged publication pr. filename digits and later
+revision prs do not supply the number. `--check-ref` implies completion and
+rejects a reference that disagrees with the board. top-level specs support
 `Spec:` output but cannot be completed.
 
-A path can be canonical or include the published filename's final `.md`.
-If both interpretations identify different specs, the command refuses the
-lookup. A supplied PR reference does not choose between ambiguous paths.
+a path can be canonical or include the published filename's final `.md`.
+if both interpretations identify different specs, the command refuses the
+lookup. a supplied pr reference does not choose between ambiguous paths.
 
-The command requires an explicit namespace and reads one public metadata page.
-It refuses missing, stale, ambiguous or incomplete results without printing a
-partial block. If the server cannot filter by path, update the board before
-retrying. JSON output includes the selected identity and observation time.
-This checks the board's current mapping; it does not independently inspect the
-publication PR or establish that the implementation satisfies the spec.
+the command requires an explicit namespace and reads one public metadata page.
+it refuses missing, stale, ambiguous or incomplete results without printing a
+partial block. if the server cannot filter by path, update the board before
+retrying. json output includes the selected identity and observation time.
+this checks the board's current mapping; it does not independently inspect the
+publication pr or establish that the implementation satisfies the spec.
 
 ## read and edit
 
@@ -99,12 +99,12 @@ specdoc note checkout https://md.example.com/NOTE_ID --output spec.md
 ```
 
 `spec get` reads the board's publication-ready representation.
-`note checkout` reads complete raw source, including YAML frontmatter and
-review markup. It writes `spec.md` and `spec.md.specdoc.json`, refusing to
-overwrite either. The state file contains the original source and exact
+`note checkout` reads complete raw source, including yaml frontmatter and
+review markup. it writes `spec.md` and `spec.md.specdoc.json`, refusing to
+overwrite either. the state file contains the original source and exact
 editor ETag; treat it as private note content.
 
-Edit the Markdown, then preview and submit:
+edit the markdown, then preview and submit:
 
 ```sh
 specdoc note diff --state spec.md.specdoc.json --body-file spec.md
@@ -112,20 +112,20 @@ specdoc note update --state spec.md.specdoc.json --body-file spec.md --format js
 specdoc note create --body-file new-spec.md --format json
 ```
 
-Update keeps the original guard. A changed note requires a fresh checkout
-and reconciliation; the CLI does not overwrite concurrent edits. Connected
-viewers can keep the note open when its live text has been saved. Unsaved
+update keeps the original guard. a changed note requires a fresh checkout
+and reconciliation; the cli does not overwrite concurrent edits. connected
+viewers can keep the note open when its live text has been saved. unsaved
 edits, a connection or permission transition, and other saves temporarily
-block writes. Retry after they finish; a stale guard still requires a fresh
-checkout and reconciliation. A successful update is synchronized to connected
+block writes. retry after they finish; a stale guard still requires a fresh
+checkout and reconciliation. a successful update is synchronized to connected
 editors without resetting their pending edits.
-Line endings are normalized to LF, matching the editor API. A missing final
-newline is preserved. After a successful update, obtain a fresh checkout
+line endings are normalized to LF, matching the editor api. a missing final
+newline is preserved. after a successful update, obtain a fresh checkout
 before making another edit.
 
-Editing as a user and suggesting changes as a bot are different operations.
-Author updates retain the editor's permission and lifecycle rules; changing an
-approved spec requires the normal return-to-review workflow.
+author updates retain the editor's permission and lifecycle rules. publishing
+a changed approved spec follows the [revision workflow](spec-lifecycle.md#revising-a-merged-spec),
+including fresh approval when the project requires it.
 
 ## admin edits
 
@@ -161,9 +161,9 @@ ordinary author permissions.
 
 ## bot reviews
 
-Bot tokens belong to the board, independently of the editor login. Set both
+bot tokens belong to the board, independently of the editor login. set both
 `SPECDOC_BOT_TOKEN` and its matching `SPECDOC_BOARD_URL` in your automation
-environment. The CLI never sends an editor token to the board.
+environment. the cli never sends an editor token to the board.
 
 ```sh
 specdoc review get NOTE_ID --format json
@@ -173,10 +173,10 @@ specdoc review reply NOTE_ID --expected-hash HASH_FROM_REVIEW_GET \
   --thread THREAD_ID --body-file reply.txt --format json
 ```
 
-Suggestion files contain an array of `{quote, replacement, rationale}` objects;
-comment files contain `{quote?, text}` objects. Replies take plain text.
-The server may leave an unmatched suggestion as a comment, so inspect the
-returned `placed` and `unanchored` counts. Suggested text is not automatically
+suggestion files contain an array of `{quote, replacement, rationale}` objects;
+comment files contain `{quote?, text}` objects. replies take plain text.
+the server may leave an unmatched suggestion as a comment, so inspect the
+returned `placed` and `unanchored` counts. suggested text is not automatically
 accepted.
 
 ## recovery and automation
@@ -185,47 +185,47 @@ admin edits use the separate authorization and recovery flow above.
 
 author and bot writes record an operation key before each request. on servers advertising
 durable receipts, bounded retries reuse that key, payload and original guard.
-A lost response may leave an unknown result:
+a lost response may leave an unknown result:
 
 ```sh
 specdoc operation get OPERATION_KEY --identity author --format json
 specdoc operation get OPERATION_KEY --identity bot --format json
 ```
 
-Recover that operation before issuing another write. A new key is a new
-operation. Receipts retain results for seven days; their non-content key
-records remain afterward so an expired key cannot execute again. Recovery
-still requires current authorization. Bot receipts belong to the issuing bot
+recover that operation before issuing another write. a new key is a new
+operation. receipts retain results for seven days; their non-content key
+records remain afterward so an expired key cannot execute again. recovery
+still requires current authorization. bot receipts belong to the issuing bot
 credential, so rotation prevents recovery with its replacement token.
 
-For agents and scripts:
+for agents and scripts:
 
-- Use `--format json` for a versioned result on stdout. Structured errors go
-  to stderr. Exit codes are `0` success, `2` usage, `1` operational failure,
+- use `--format json` for a versioned result on stdout. structured errors go
+  to stderr. exit codes are `0` success, `2` usage, `1` operational failure,
   and `130` interruption.
-- Use `--body-file -` to read stdin explicitly. `--token-stdin` supplies a
+- use `--body-file -` to read stdin explicitly. `--token-stdin` supplies a
   credential without placing it in argv; it cannot share stdin with a body.
-- Commands and flags use exact spellings. Ordinary commands never open an
+- commands and flags use exact spellings. ordinary commands never open an
   editor/browser, prompt for input, or start a pager.
 - `auth login --non-interactive` requires `--token-stdin`; it fails before
   starting browser authorization if no token is supplied.
-- Lists default to 20 items and return continuation/completeness metadata.
-  Pass `--cursor` to fetch another page; `--fields` does not discard that
+- lists default to 20 items and return continuation/completeness metadata.
+  pass `--cursor` to fetch another page; `--fields` does not discard that
   metadata.
-- Help and schemas work offline: `specdoc note update --help` and
+- help and schemas work offline: `specdoc note update --help` and
   `specdoc schema note.update --format json`.
 
-Configuration lives under `$SPECDOC_CONFIG_DIR`, or
-`$XDG_CONFIG_HOME/specdoc` (default `~/.config/specdoc`). Use `--profile`
-to select an instance. Explicit URL flags override `SPECDOC_EDITOR_URL` and
-`SPECDOC_BOARD_URL`, which override the saved profile. Profiles keep both
-service URLs; subdomains are never guessed.
+configuration lives under `$SPECDOC_CONFIG_DIR`, or
+`$XDG_CONFIG_HOME/specdoc` (default `~/.config/specdoc`). use `--profile`
+to select an instance. explicit url flags override `SPECDOC_EDITOR_URL` and
+`SPECDOC_BOARD_URL`, which override the saved profile. profiles keep both
+service urls; subdomains are never guessed.
 
-Automation can use `SPECDOC_TOKEN` together with its matching
-`SPECDOC_EDITOR_URL`, or a bot token with its matching board URL. Stdin
+automation can use `SPECDOC_TOKEN` together with its matching
+`SPECDOC_EDITOR_URL`, or a bot token with its matching board url. stdin
 credentials override environment credentials, which override stored credentials.
-Document URLs must belong to the configured services. Display titles such as
-`SPEC-006` are not identifiers; `owner/repo#N` refers to a board PR number.
+document urls must belong to the configured services. display titles such as
+`SPEC-006` are not identifiers; `owner/repo#N` refers to a board pr number.
 
 ## code context
 
@@ -236,30 +236,30 @@ specdoc context trace spec:owner/repo#7 --repo /path/to/checkout
 specdoc context brief --repo /path/to/checkout
 ```
 
-Without `--manifest`, `query`, `get`, `search`, `neighbors`, `trace` and `brief`
-need a configured board URL. With a manifest they read pinned local Git sources
-and need no board connection. They index the checkout with the optional tree-sitter dependencies
+without `--manifest`, `query`, `get`, `search`, `neighbors`, `trace` and `brief`
+need a configured board url. with a manifest they read pinned local git sources
+and need no board connection. they index the checkout with the optional tree-sitter dependencies
 and fail with `CONTEXT_UNAVAILABLE` when those are not installed. `pin`,
-`preview` and `build` need neither. Budgets, provenance and receipts work as
-described in [context graph](context-graph.md). Ordinary remote commands do not
+`preview` and `build` need neither. budgets, provenance and receipts work as
+described in [context graph](context-graph.md). ordinary remote commands do not
 index a checkout.
 
-For implementation work, `context pin` records a requirements selection from
-local Git repositories in a manifest, and `--manifest` makes the commands above
-read that baseline instead of the board. See
+for implementation work, `context pin` records a requirements selection from
+local git repositories in a manifest, and `--manifest` makes the commands above
+read that baseline instead of the board. see
 [pinned task context](context-graph.md#pinned-task-context).
 
-[Specification change previews](change-preview.md) inspect an offline change
+[specification change previews](change-preview.md) inspect an offline change
 bundle and its requirement handoffs before publication.
-[Build and test context](build-context.md) returns bounded local Cargo, npm,
-Make, shell-test and CI declarations with exact source evidence:
+[build and test context](build-context.md) returns bounded local cargo, npm,
+make, shell-test and ci declarations with exact source evidence:
 
 ```sh
 specdoc context preview --config change.json --format json
 specdoc context build --repo /path/to/checkout --format json
 ```
 
-The [API reference](api.md) describes write guards, device authorization and
-receipt protocols. Older deployments can still support existing PAT-based
+the [api reference](api.md) describes write guards, device authorization and
+receipt protocols. older deployments can still support existing pat-based
 commands; browser login and automatic write retries require the corresponding
 server capabilities.

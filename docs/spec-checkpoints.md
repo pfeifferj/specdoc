@@ -5,8 +5,10 @@ partly replaces it, and both sit approved in the same repo. a reader pointed at
 `specs/` on the default branch gets a corpus that contradicts itself.
 
 a checkpoint is a git tag on the project's repo, `specs/v1`, `specs/v2` and
-so on, marking a tree whose specs are consistent with each other. pin a reader
-to a checkpoint instead of the moving default branch:
+so on, recording the published tree after its checkpoint checks and review.
+the checks cover declared relations and recorded publication state; they do
+not prove that every requirement agrees. pin a reader to a checkpoint instead
+of the moving default branch:
 
 ```sh
 git checkout specs/v3
@@ -39,8 +41,8 @@ board's record.
 | `orphan-file` | an `NNN-slug.md` no spec note claims (a top-level spec's `<slug>.md` is never one) | take it through the board, or delete it |
 | `stale-map` | the committed `README.md` no longer matches the graph | open the map refresh pr from the same page and merge it |
 
-`stale-dep` is the check nothing else in the board performs: B was replaced by
-C, and A still assumes B.
+`stale-dep` is the check nothing else in the board performs: b was replaced by
+c, and a still assumes b.
 
 a project publishing at the repo apex (`specs-dir: .`) has no generated
 `README.md` and no numbering convention to enforce, so `stale-map` and
@@ -49,31 +51,31 @@ path, the orphan check is skipped instead of guessing, and the page says so.
 
 ## consistency review
 
-For a review that also includes drafts and specs still under review, use
-**Account → Review bots → Review consistency**. That admin action compares
+for a review that also includes drafts and specs still under review, use
+**Account → Review bots → Review consistency**. that admin action compares
 all active specs in the selected project, independently of checkpoints.
 
 **Review consistency** on a project's checkpoint page compares its approved
 specs through the configured [review bot](configuration.md#settings-page-and-review-bots).
-Opening the page does not run a model. Top-level rules go first; the remaining
-specs follow within `OVERLAP_MAX_BYTES`. The page names specs omitted for size.
+opening the page does not run a model. top-level rules go first; the remaining
+specs follow within `OVERLAP_MAX_BYTES`. the page names specs omitted for size.
 
-A supported conflict or duplicated responsibility becomes one shared discussion
-on both affected specs, with exact quotes and saved source text. The same clause
-pair found during an individual review reuses that thread. Repeated findings,
+a supported conflict or duplicated responsibility becomes one shared discussion
+on both affected specs, with exact quotes and saved source text. the same clause
+pair found during an individual review reuses that thread. repeated findings,
 changed wording in the model's explanation, and an unsuccessful review do not
 reopen or resolve it.
 
-The page counts candidates whose evidence could not be verified and findings
-that could not be saved. Rerun an incomplete review before relying on its result.
+the page counts candidates whose evidence could not be verified and findings
+that could not be saved. rerun an incomplete review before relying on its result.
 
-Read the cited requirements, correct any conflict, and resolve the discussion.
-A model finding can be wrong; resolving it records the human decision. Open
-discussions on specs in the checkpoint block the cut. Resolving a discussion
+read the cited requirements, correct any conflict, and resolve the discussion.
+a model finding can be wrong; resolving it records the human decision. open
+discussions on specs in the checkpoint block the cut. resolving a discussion
 does not clear a structural blocker such as a missing file or stale dependency.
 
-Review results shown on the checkpoint page apply to its included specs.
-A change to one of those sources or the repository head clears the preview;
+review results shown on the checkpoint page apply to its included specs.
+a change to one of those sources or the repository head clears the preview;
 saved discussions and their evidence remain available in the editor.
 
 ## what changed since the last checkpoint
@@ -82,18 +84,18 @@ the tag message and the checkpoint page both carry a changelog against the
 previous checkpoint:
 
 - added and revised specs come from the file diff between the two commits. a
-  revised spec names its revision number and PR and, where the board holds
+  revised spec names its revision number and pr and, where the board holds
   its two newest published texts, the requirement ids added, removed or
   changed between them.
 - retired and implemented specs come from the board's own timestamps, so they
   are listed even when github caps the diff (over 300 files) and the added and
   revised lists have to be left out. a retired spec names its replacement.
 - a spec revised and implemented in the same window appears in both lists.
-  a retirement is recorded when a poll verifies the replacement's merged PR,
+  a retirement is recorded when a poll verifies the replacement's merged pr,
   so a cut taken before that lists the replacement's add one checkpoint
   before the retirement.
 
-After **Review consistency**, one paragraph from the project's review bot describes what
+after **Review consistency**, one paragraph from the project's review bot describes what
 the corpus now says that it did not, from the bodies of the added specs and,
 for each revised spec the board holds both texts of, its changed requirement
 ids and a diff excerpt rather than the whole text. it is attributed and

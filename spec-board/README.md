@@ -1,10 +1,10 @@
 # spec-board
 
 kanban board + automation for hedgedoc spec notes. groups notes tagged `spec`
-by status, and on approval opens a PR in the spec's namespace repo. owns its
+by status, and on approval opens a pr in the spec's namespace repo. owns its
 `spec_board_*` tables in a schema of its own and reads hedgedoc's `Notes`,
 `Authors` and four `Users` columns. note writes go through the editor's signed
-mutation API, and one database function stores verified email addresses; the
+mutation api, and one database function stores verified email addresses; the
 runtime role cannot read oauth tokens or update editor rows directly. schema
 changes run first, as a separate migration role: `node server.js --migrate`.
 
@@ -16,7 +16,7 @@ allowlist is operator-controlled: only repos in the `NAMESPACES` env are
 honored.
 
 onboarding steps and the `.specs/roles.yml` schema:
-[docs/onboarding.md](../docs/onboarding.md). the full note-to-PR flow:
+[docs/onboarding.md](../docs/onboarding.md). the full note-to-pr flow:
 [docs/spec-lifecycle.md](../docs/spec-lifecycle.md).
 
 ## config
@@ -29,7 +29,7 @@ the accounts in `BOARD_ADMIN_IDS` cut them. what a checkpoint gates on:
 
 review bots live in the database rather than the environment: one
 `spec_board_bots` row each, managed at `/bots` by the same accounts. a row is
-a name, an openai-compatible endpoint URL, a model, an optional API key
+a name, an openai-compatible endpoint url, a model, an optional api key
 (encrypted with `SPECDOC_SECRET_KEY`), a prompt, model request settings, the namespaces it reviews,
 and an enabled flag. a row can also carry the sha256 of a bot token for
 `/api/bot/notes`, the write api the mcp's tools use; a row with no endpoint is
