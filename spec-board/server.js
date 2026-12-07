@@ -25,6 +25,7 @@ const { migrateNotifications, visibleNotifications, insertNotifications } = requ
 const { createEditorClient, contentHash } = require('./editor-client')
 const { editorNoteEtag } = require('./editor-note-etag')
 const { createAdminEditService } = require('./admin-edit')
+const adminCli = require('./admin-cli')
 const publicOperations = require('./public-operations')
 const { createLifecycle } = require('./lifecycle')
 const { publicationGuard } = require('./schema-guard')
@@ -1811,6 +1812,7 @@ const flushEmails = () => delivery.flush()
 
 async function ensureState () {
   await publicOperations.migrate(pool)
+  await adminCli.migrate(pool)
   await pool.query(
     `CREATE TABLE IF NOT EXISTS spec_board_state (
        note_id text PRIMARY KEY,
@@ -4943,7 +4945,7 @@ function startLogin (req, res, next) {
 }
 
 // Allowlisted so the round trip cannot be steered to an arbitrary path.
-const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$)/
+const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$|admin\/cli\/authorize$)/
 function safeNext (raw) {
   if (typeof raw !== 'string' || raw[0] !== '/' || raw[1] === '/' || raw.includes('\\')) return '/settings'
   // Anything outside printable ASCII (CR, LF, spaces) makes writeHead throw on the Location header.
@@ -5843,6 +5845,7 @@ function privacyPage (who = null) {
   <h2>Personal access tokens</h2>
   <p>The editor also offers an authenticated note API. A personal access token can read raw notes, including frontmatter and review comments, within its owner's note permissions; a write token can create and edit notes as that owner. Edits retain attribution for unchanged text and attribute added text to that account. Tokens do not authorize review approvals.</p>
   <p>CLI browser login records hashed authorization codes, requested access and expiry, the approving account, and the issued token's identifier. Authorization expires after ten minutes; cleanup on later login attempts removes grant records more than 24 hours past expiry. The CLI stores the token secret in your OS keyring, or in a private file when you explicitly select file storage. Raw note checkouts and their state files contain the note text on your machine.</p>
+  <p>CLI admin edits use separate authorization for one correction. The board stores hashed codes, the note and operation identifiers, original and proposed hashes, the reason, the consenting administrator and expiry. It does not store the proposed source during authorization. Grants expire within ten minutes of consent or one hour of sign-in, whichever comes first; later authorization requests remove expired grants. The CLI keeps the short-lived device credential in a private local recovery file so it can retry the same edit. The saved edit has a separate durable audit record.</p>
   <p>Keyed CLI writes retain operation keys, account or bot-credential identities, target identifiers and request hashes to prevent duplicate edits. Compact results remain available for seven days; records without result content remain afterward so expired keys cannot execute again. Pending bot operations also retain the prepared replacement note until completion, note deletion or expiry. Recovery requires current authorization. The CLI keeps private local recovery records containing operation metadata and content hashes.</p>
   <h2>Automated review</h2>
   <p>When an authorized reviewer requests a proposed-change summary, SpecDoc sends the confirmed merged specification, when one exists, the current proposed text, and available public inline and general discussion text to the project's configured model endpoint. Unavailable shared threads are excluded. Discussion sources carry nonidentifying role labels; account emails and profiles are excluded. The advisory result and supporting quotations stay in the short-lived process cache. They are not inserted into notes or publication pull requests. Reading a discussion or comparison does not request a model summary.</p>
@@ -7006,6 +7009,13 @@ const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, r
   }
 })
 
+const adminCliService = adminCli.createAdminCliService({ pool, session, isAdmin: adminEditService.recentAdmin,
+  csrfToken, readBody, startLogin, basicPage, baseUrl: SPEC_BOARD_BASE_URL,
+  noteUrl: id => `${BASE_URL}/${encodeURIComponent(id)}`,
+  authorizeActor: who => assertModerationAllowed(pool, { id: '', ownerSubject: who.subject }),
+  save: (id, draft, who, options) => adminEditService.save(id, draft, who, options)
+})
+
 async function handleRequest (req, res) {
   const headers = { 'X-Content-Type-Options': 'nosniff', 'X-Frame-Options': 'DENY', 'Referrer-Policy': 'no-referrer',
     'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
@@ -7024,7 +7034,7 @@ async function handleRequest (req, res) {
     if (req.method === 'GET' && url.pathname === '/.well-known/specdoc') {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
       res.end(JSON.stringify({ protocolVersion: 1, boardOrigin: SPEC_BOARD_BASE_URL || null, editorOrigin: BASE_URL,
-        capabilities: { publicReceipts: true }, receiptRetentionSeconds: publicOperations.RETENTION_MS / 1000 }))
+        capabilities: { publicReceipts: true, adminEdits: SETTINGS_ENABLED }, receiptRetentionSeconds: publicOperations.RETENTION_MS / 1000 }))
       return
     }
     if (req.method === 'GET' && url.pathname === '/healthz') {
@@ -7080,6 +7090,24 @@ async function handleRequest (req, res) {
     // abuse of the OAuth and settings paths.
     if (rateLimited(req)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
     if (lifecycle.stopping) { res.writeHead(503, { 'Retry-After': '5' }).end('server draining'); return }
+    if (url.pathname === '/admin/cli/authorize' ||
+        /^\/api\/admin\/edits\/(?:authorize|status|cancel)$/.test(url.pathname) ||
+        /^\/api\/admin\/specs\/[\w-]{7,14}\/edit$/.test(url.pathname)) {
+      if (!SETTINGS_ENABLED) {
+        res.writeHead(503, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' })
+        res.end(JSON.stringify({ code: 'UNAVAILABLE', error: 'Board sign-in is not configured.' }))
+        return
+      }
+      if (rateLimited(req, url.pathname === '/api/admin/edits/authorize' ? ':admin-cli-start' : ':admin-cli',
+        url.pathname === '/api/admin/edits/authorize' ? 5 : 30,
+        url.pathname === '/api/admin/edits/authorize' ? 30 : 300)) {
+        res.writeHead(429, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Retry-After': '10' })
+        res.end(JSON.stringify({ code: 'RATE_LIMITED', error: 'Too many admin authorization requests. Retry shortly.' }))
+        return
+      }
+      await adminCliService.handle(req, res, url)
+      return
+    }
     const discussionSource = /^\/discussion\/([1-9]\d{0,18})\/source\/([\w-]{1,128})$/.exec(url.pathname)
     if (req.method === 'GET' && discussionSource) {
       await discussionSourceGet(req, res, url, discussionSource[1], discussionSource[2])

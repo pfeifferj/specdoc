@@ -224,9 +224,17 @@ receipts and permission ownership records are deleted with their note. preserve
 the editor's generated canonical short IDs; do not reuse one for a different note.
 
 Admin editing requires the editor migration that creates `SpecBoardAdminEdits`
-and board schema version 8. Deploy and migrate the editor first, then run the
+and board schema version 9. Deploy and migrate the editor first, then run the
 board migration and deploy the board. The board runtime receives read access
 to the audit table, with no write or delete permission.
+
+cli admin edits also use `spec_board_admin_cli_grants` in the board schema.
+it holds hashed authorization codes, proposal identifiers and hashes, the
+reason, consent identity and expiry. it holds no source text. pending grants
+expire after ten minutes; approved grants expire at the earlier of ten
+minutes after consent or one hour after sign-in. later authorization
+requests clean up expired grants. the durable editor audit is separate
+and must be retained for retry recovery.
 
 The editor commits an admin edit and its audit together. The audit records the
 operation ID, administrator's GitHub and editor identities, reason, note

@@ -347,6 +347,39 @@ tokens an owner-lock override. The board sends a signed `admin-edit` operation
 to the editor; ownership, note permissions and approval requirements remain
 unchanged. See [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
 
+### cli admin edits
+
+the board advertises `capabilities.adminEdits` at `/.well-known/specdoc` when
+board sign-in is configured. `note admin-edit` uses a separate authorization
+for one exact edit. ordinary editor and bot tokens cannot authorize it.
+
+`POST /api/admin/edits/authorize` accepts `noteId`, `operationId`, `namespace`,
+`expectedHash`, `expectedETag`, `contentHash` and `reason`. the note id is the
+board short id. `expectedHash` hashes the original raw source; `contentHash`
+hashes the LF-normalized replacement. both use sha-256. the operation id is a UUID and the reason must contain 1 to 2,000 characters after trimming.
+the response supplies a private `device_code`, a displayed `user_code`,
+`verification_uri_complete`, `expires_in` and polling `interval` in seconds.
+the proposed source stays on the client during authorization.
+
+the administrator confirms the code, target and reason in the browser after
+checking the terminal diff. consent requires a recent board session and csrf
+protection. the device code is a bearer credential, scoped to that exact edit;
+send it only to the configured board in the `Authorization` header.
+
+| endpoint | method | result |
+| --- | --- | --- |
+| `/api/admin/edits/status` | POST | pending, approved, denied or expired authorization |
+| `/api/admin/edits/cancel` | POST | stops later admissions; does not undo an edit already in progress |
+| `/api/admin/specs/<shortid>/edit` | POST | saves or recovers the matching admin edit receipt |
+
+the edit body contains `operationId`, `namespace`, `expectedHash`,
+`expectedETag`, `content` and `reason`. the board rejects any difference from
+the authorized proposal, rechecks authority while holding the publication
+lock, and delegates the edit to the editor. the response contains the saved
+hash and audit receipt. retry an uncertain save with the same operation id,
+source guards and proposal. expired authorization requires fresh consent for
+that same operation, not a replacement write.
+
 ### create and update a note
 
 with `SPECDOC_TOKEN` set to your token, create a note from a markdown file:

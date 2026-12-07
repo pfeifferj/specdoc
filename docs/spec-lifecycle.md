@@ -285,7 +285,11 @@ can also use **Edit as administrator** in the locked spec's board menu:
 - The editor checks the original saved version and refuses stale or unsaved
   changes. Connected idle editors receive the committed edit normally.
 
-The administrator must have a linked GitHub account in the editor. The action
+the same correction can be submitted with [`note admin-edit`](cli.md#admin-edits).
+the cli displays the diff and requests board authorization for that exact
+operation. ordinary `note update` does not override an owner lock.
+
+the administrator must have a linked github account in the editor. The action
 preserves the note's owner and permission and records the administrator,
 reason and before/after hashes. The audit does not contain a copy of the spec.
 Admin editing does not renew approvals or publish the change. Review the new

@@ -40,6 +40,49 @@ function createAdminEditService (deps) {
     return source
   }
 
+  function validateDraft (draft) {
+    if (!draft || typeof draft.content !== 'string' || typeof draft.reason !== 'string' ||
+        !uuid(draft.operationId) || !guard(draft.expectedETag) || !digest(draft.expectedHash) ||
+        typeof draft.namespace !== 'string' ||
+        !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(draft.namespace) || /[^A-Za-z0-9_./-]/.test(draft.namespace) ||
+        draft.content.includes('\u0000') || draft.content.includes('\r')) {
+      throw fail(400, 'The edit request is incomplete or invalid. Open the current source and compare your draft.')
+    }
+    if (!draft.reason.trim() || draft.reason !== draft.reason.trim() || draft.reason.length > 2000) {
+      throw fail(400, 'Enter a reason between 1 and 2000 characters.')
+    }
+  }
+
+  async function save (noteId, draft, who, { authorize } = {}) {
+    if (!/^[\w-]{1,128}$/.test(noteId) || /[^\w-]/.test(noteId)) throw fail(404, 'Spec not found.')
+    validateDraft(draft)
+    if (!recentAdmin(who)) throw fail(403, 'Recent board administrator sign-in is required.')
+    if (deps.authorizeActor) await deps.authorizeActor(who)
+    const result = await deps.withPublicationLock(noteId, async () => {
+      if (!recentAdmin(who)) throw Object.assign(fail(403, 'Your administrator sign-in expired. Sign in again before retrying.'), { reauthenticate: true })
+      if (authorize) await authorize()
+      if (deps.authorizeActor) await deps.authorizeActor(who)
+      if (!await deps.hasReceipt(noteId, draft.operationId)) {
+        try {
+          const source = await sourceFor(noteId)
+          if (source.namespace !== draft.namespace) throw fail(412, 'The spec moved to another project. Compare your draft with the current source.')
+        } catch (error) {
+          if (!await deps.hasReceipt(noteId, draft.operationId)) throw error
+        }
+      }
+      return deps.mutateEditor({ operation: 'admin-edit', operationId: draft.operationId, noteId,
+        expectedHash: draft.expectedHash, expectedPermission: 'locked', expectedETag: draft.expectedETag,
+        namespace: draft.namespace, content: draft.content, reason: draft.reason,
+        actor: { provider: 'github', subject: who.subject, username: who.login, authenticatedAt: who.authenticatedAt } })
+    })
+    if (result?.noteId !== noteId || result.permission !== 'locked' || typeof result.applied !== 'boolean' ||
+        result.contentHash !== hash(draft.content) || result.audit?.operationId !== draft.operationId ||
+        result.audit.actor?.subject !== who.subject || result.audit.reason !== draft.reason) {
+      throw fail(503, 'The editor response could not confirm this edit. Retry the same save to recover its receipt.')
+    }
+    return result
+  }
+
   function savedHistory (events) {
     if (!events.length) return ''
     return `<section><h2>Previous admin edits</h2><ul>${events.map(event => `<li>${esc(event.actor?.username || event.actor?.subject || 'Administrator')}: ${esc(event.reason)} <time>${esc(event.createdAt)}</time></li>`).join('')}</ul></section>`
@@ -122,14 +165,12 @@ function createAdminEditService (deps) {
       return
     }
     try {
-      if (!['preview', 'save', 'edit'].includes(action) || !form.has('content') || !uuid(draft.operationId) ||
-          !guard(draft.expectedETag) || !digest(draft.expectedHash) ||
-          !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(draft.namespace) || /[^A-Za-z0-9_./-]/.test(draft.namespace) || draft.content.includes('\u0000')) {
+      if (!['preview', 'save', 'edit'].includes(action) || !form.has('content')) {
         throw fail(400, 'The edit request is incomplete or invalid. Open the current source and compare your draft.')
       }
-      if (!draft.reason.trim() || draft.reason.length > 2000) throw fail(400, 'Enter a reason between 1 and 2000 characters.')
-      if (deps.authorizeActor) await deps.authorizeActor(who)
+      validateDraft(draft)
       if (action !== 'save') {
+        if (deps.authorizeActor) await deps.authorizeActor(who)
         source = await sourceFor(noteId)
         if (source.etag !== draft.expectedETag || source.contentHash !== draft.expectedHash || source.namespace !== draft.namespace) {
           throw fail(412, 'The saved source changed. Compare your draft with the current source before starting a new edit.')
@@ -138,27 +179,7 @@ function createAdminEditService (deps) {
         render(200)
         return
       }
-      const result = await deps.withPublicationLock(noteId, async () => {
-        if (!recentAdmin(who)) throw Object.assign(fail(403, 'Your administrator sign-in expired. Sign in again before retrying.'), { reauthenticate: true })
-        if (deps.authorizeActor) await deps.authorizeActor(who)
-        if (!await deps.hasReceipt(noteId, draft.operationId)) {
-          try {
-            source = await sourceFor(noteId)
-            if (source.namespace !== draft.namespace) throw fail(412, 'The spec moved to another project. Compare your draft with the current source.')
-          } catch (error) {
-            if (!await deps.hasReceipt(noteId, draft.operationId)) throw error
-          }
-        }
-        return deps.mutateEditor({ operation: 'admin-edit', operationId: draft.operationId, noteId,
-          expectedHash: draft.expectedHash, expectedPermission: 'locked', expectedETag: draft.expectedETag,
-          namespace: draft.namespace, content: draft.content, reason: draft.reason,
-          actor: { provider: 'github', subject: who.subject, username: who.login, authenticatedAt: who.authenticatedAt } })
-      })
-      if (result?.noteId !== noteId || result.permission !== 'locked' || typeof result.applied !== 'boolean' ||
-          result.contentHash !== hash(draft.content) || result.audit?.operationId !== draft.operationId ||
-          result.audit.actor?.subject !== who.subject || result.audit.reason !== draft.reason) {
-        throw fail(503, 'The editor response could not confirm this edit. Retry the same save to recover its receipt.')
-      }
+      const result = await save(noteId, draft, who)
       if (!source) {
         try { source = await sourceFor(noteId) } catch (_) {}
       }
@@ -177,7 +198,7 @@ function createAdminEditService (deps) {
     }
   }
 
-  return { handle }
+  return { handle, save, recentAdmin }
 }
 
 module.exports = { createAdminEditService }

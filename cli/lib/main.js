@@ -62,6 +62,7 @@ function parse (argv) {
     if (name.startsWith('review.') && name !== 'review.get' && !/^[a-f0-9]{64}$/.test(options.expectedHash || '')) throw usage('--expected-hash is required and must be SHA-256')
     if (['note.create', 'note.update', 'note.diff', 'review.comment', 'review.suggest', 'review.reply'].includes(name) && !options.bodyFile) throw usage('--body-file is required')
     if (name === 'note.update' && !options.state && !args[0]) throw usage('Provide a note reference or --state')
+    if (name === 'note.admin-edit') require('./admin-edit').validateOptions(options)
     if (name === 'note.update' && !options.state && !/^"[a-f0-9]{64}"$/.test(options.ifMatch || '')) throw usage('An exact quoted strong --if-match ETag or --state is required')
     if (name === 'spec.get' && options.revision && !/^(current|[1-9]\d*)$/.test(options.revision)) throw usage('Invalid revision')
     if (name === 'spec.trailers') require('./context/trailers').normalizeRequest({ path: args[0], ...options })

@@ -24,6 +24,7 @@ const operations = {
   'note.diff': { description: 'Preview local source changes', flags: { ...body, state: text }, args: [] },
   'note.create': { description: 'Create an author note', flags: mutation, args: [], write: true },
   'note.update': { description: 'Replace complete source using the original ETag', flags: { ...mutation, state: text, ifMatch: text }, args: ['reference?'], write: true },
+  'note.admin-edit': { description: 'Edit a locked public spec with browser administrator consent for this operation', flags: { ...mutation, state: text, reason: text, namespace: text, openBrowser: bool }, args: ['reference'], write: true },
   'review.get': { description: 'Read raw source and threads as a bot', flags: {}, args: ['reference'] },
   'review.comment': { description: 'Add review comments as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
   'review.suggest': { description: 'Suggest replacements as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
@@ -43,6 +44,7 @@ const operations = {
 const bodies = {
   'note.create': { mediaType: 'text/markdown', description: 'Complete raw Markdown source; preserve frontmatter and CriticMarkup.' },
   'note.update': { mediaType: 'text/markdown', description: 'Complete replacement raw source, guarded by checkout state or If-Match.' },
+  'note.admin-edit': { mediaType: 'text/markdown', description: 'Complete replacement raw source; browser consent binds this content, reason, checkout version and operation key.' },
   'note.diff': { mediaType: 'text/markdown', description: 'Proposed complete raw source to compare against checkout state.' },
   'review.reply': { mediaType: 'text/plain', schema: { type: 'string', minLength: 1, maxLength: 500 } },
   'review.comment': { mediaType: 'application/json', schema: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['text'], properties: { quote: { type: 'string' }, text: { type: 'string', minLength: 1, maxLength: 500 } } } } },
@@ -53,6 +55,7 @@ const requiredFlags = {
   'context.preview': ['config'],
   'context.pin': ['config', 'output'],
   'note.checkout': ['output'], 'note.diff': ['state', 'body-file'], 'note.create': ['body-file'], 'note.update': ['body-file'],
+  'note.admin-edit': ['state', 'body-file', 'reason', 'namespace', 'operation-key'],
   'review.comment': ['expected-hash', 'body-file'], 'review.suggest': ['expected-hash', 'body-file'], 'review.reply': ['expected-hash', 'thread', 'body-file']
 }
 const kebab = name => name.replace(/[A-Z]/g, c => '-' + c.toLowerCase())

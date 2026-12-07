@@ -55,7 +55,12 @@ use the reported operation key to recover the result:
 specdoc operation get OPERATION_KEY --identity author --format json
 ```
 
-Commands and flags use exact spellings. JSON results go to stdout; structured
+board administrators can use `note admin-edit` for a locked spec. it displays
+the diff and requests browser authorization for that exact correction,
+with a required reason and operation UUID. see the [admin edit workflow](../docs/cli.md#admin-edits)
+for its checkout, authorization and retry instructions.
+
+commands and flags use exact spellings. JSON results go to stdout; structured
 errors go to stderr. Exit codes are 0 (success), 2 (usage), 1 (failure), and
 130 (interruption). Stdin is explicit with `--body-file -` or `--token-stdin`.
 Help and command schemas work offline:

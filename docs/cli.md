@@ -127,6 +127,38 @@ Editing as a user and suggesting changes as a bot are different operations.
 Author updates retain the editor's permission and lifecycle rules; changing an
 approved spec requires the normal return-to-review workflow.
 
+## admin edits
+
+board administrators can correct public locked specs with `note admin-edit`.
+use a raw checkout and choose one UUID for the operation. keep that UUID, the
+checkout state and the proposed file unchanged when retrying:
+
+```sh
+specdoc note admin-edit NOTE_ID --namespace owner/specs \
+  --state spec.md.specdoc.json --body-file spec.md \
+  --reason 'correct the supersedes reference' \
+  --operation-key OPERATION_UUID --open-browser --format json
+```
+
+the cli displays the diff and an authorization code. check the changes, open
+the printed board link, compare the code and authorize this edit with your
+board administrator account. `--open-browser` opens that link for you. the
+board requires a sign-in within the last hour. your editor token does not
+grant admin access and is not sent to the board.
+
+authorization covers only the submitted note, original version, proposed
+content, reason and operation id. it expires after ten minutes, or when the
+board sign-in reaches one hour, whichever comes first. the cli keeps a private
+local recovery record. rerun the same command after an interrupted or uncertain
+save; if authorization expired, authorize that same operation again. do not
+change the operation id merely because a response was lost. `--non-interactive`
+can resume an already authorized operation but cannot start browser consent.
+
+the board checks the original saved version and records the edit under your
+linked editor account. ownership and permissions are preserved. admin editing
+does not renew approvals or publish a revision. `note update` continues to use
+ordinary author permissions.
+
 ## bot reviews
 
 Bot tokens belong to the board, independently of the editor login. Set both
@@ -149,7 +181,9 @@ accepted.
 
 ## recovery and automation
 
-The CLI records an operation key before each write. On servers advertising
+admin edits use the separate authorization and recovery flow above.
+
+author and bot writes record an operation key before each request. on servers advertising
 durable receipts, bounded retries reuse that key, payload and original guard.
 A lost response may leave an unknown result:
 
