@@ -313,9 +313,13 @@ canonical spec repo. implementation-repo access is checked before initial
 discovery and each daily reconciliation. the pr must have merged
 and its description must name a tracked spec with `implements`.
 
-discovery saves partial sweeps and retries failed requests without treating a
-page cap as success. incomplete or oversized evidence does not call the model.
-prs that merged outside the 30-day discovery window are not picked up.
+discovery saves partial sweeps and retries failed github requests. if a
+stable pr exceeds the collection byte or page limit, the worker records the
+reason in `spec_board_feedback_jobs.error`. pending proposals for that source
+become stale. a newer github update can wake the job within the 30-day
+review window. automatic work with no usable evidence expires without an
+analysis. an operator can request a fresh collection with the feedback
+store's `enqueue(namespace, repo, number, true)` method.
 
 a placed proposal is a suggestion in the note; accepting or rejecting it there
 is the decision, and the board keeps no separate record of it. proposal

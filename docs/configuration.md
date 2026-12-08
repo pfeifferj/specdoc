@@ -230,15 +230,19 @@ publishing after the setting changes. suggestions already in notes stay.
 
 generation happens after a linked implementation pr merges. discovery starts
 with prs updated within 30 days and reconciles that rolling window daily.
-tracked merged prs refresh at most daily until 30 days after merge. an explicit
-import performs one fresh pass for an older merged pr. implementation pr
-descriptions carry the same `implements` reference syntax as commits.
+automatic analysis ends 30 days after merge. with no usable evidence, an
+expired job stops after checking the pr metadata. jobs with saved, available
+evidence recheck the discussion and files before closing. an operator can
+explicitly queue an older pr for one fresh pass. implementation pr descriptions
+use the same `implements` reference syntax as commits.
 
 feedback shares the existing four model calls per poll and takes at most one
-slot. one repository discovery step reads at most two pages; discovery and
-source work share a 64-request budget. discussion and file lists are capped at five pages
-each, collected evidence at 200 kB, and model input at 160,000 characters.
-incomplete input is reported for retry rather than treated as no findings.
+slot. each discovery step reads at most two pages. discovery and source work
+share a 64-request budget. each discussion or file list has a five-page
+limit, and the collected evidence has a 200,000-byte limit. a pr that exceeds
+either collection limit waits for a newer source update or an explicit retry.
+the model receives each complete patch once, within a 160,000-character input
+limit. a proposed amendment must quote final code from a single patch hunk.
 
 a bot can also hold a token, issued, replaced and revoked from its panel at
 `/bots`; the board stores only a sha256 of it. the token authorizes the

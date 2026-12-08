@@ -1,9 +1,8 @@
-const { createFeedbackGitHub } = require('./feedback-github')
+const { createFeedbackGitHub, feedbackWindowEnd } = require('./feedback-github')
 const { analyzeFeedback, feedbackRunHash, canManageFeedback } = require('./feedback')
 const { feedbackSettings } = require('./feedback-ui')
 const { implementsRefs } = require('./refs')
 
-const DAY = 86400000
 const repoName = value => typeof value === 'string' && /^[\w.-]+\/[\w.-]+$/.test(value)
 const list = value => (Array.isArray(value) ? value : String(value || '').split(',')).map(v => String(v).trim()).filter(Boolean)
 // A failed roles read withholds the switch from both viewers, for different
@@ -108,10 +107,10 @@ function createFeedbackService (deps) {
         if (!config.repos.includes(job.repo) || isSpecPr(job.repo, job.number, state)) throw Object.assign(new Error('source is no longer eligible'), { code: 'ineligible' })
         if (!job.manual && !config.settings.enabled) return
         const beforeEvidence = api.calls
-        const evidence = await api.evidence(job.repo, job.number)
+        const evidence = await api.evidence(job.repo, job.number, { skipExpired: !job.manual && !job.available })
         const evidenceCalls = api.calls - beforeEvidence
         if (await store.saveEvidence(job, evidence) === null) throw new Error('source changed while collecting review evidence')
-        if (!job.manual && Date.now() - Date.parse(evidence.mergedAt) > 30 * DAY) {
+        if (!job.manual && feedbackWindowEnd(evidence.mergedAt) <= Date.now()) {
           await store.finish(job, evidence.mergedAt)
         } else {
           const targets = await targetsWithBodies(api, evidence, job.namespace, specs, state)
@@ -152,7 +151,9 @@ function createFeedbackService (deps) {
           }
         }
       } catch (e) {
-        if (e.code === 'unmerged') await store.waitForMerge(job)
+        if (e.code === 'feedback-expired') await store.finish(job, e.mergedAt)
+        else if (e.code === 'feedback-evidence-limit') await store.parkOversized(job, e.message, e.mergedAt)
+        else if (e.code === 'unmerged') await store.waitForMerge(job)
         else if (e.code === 'budget') await store.defer(job, 60000)
         else {
           if (['ineligible', 'inaccessible'].includes(e.code)) await store.unavailable(job, e.message)

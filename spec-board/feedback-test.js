@@ -36,7 +36,19 @@ async function run () {
   assert.equal(JSON.stringify({ evidence, targets, bot }), original, 'analysis leaves every input unchanged')
   assert.ok(!sent[2].includes('private-secret'), 'model text excludes bot credentials')
   assert.equal(sent[3], 'spec_amendments')
-  assert.match(JSON.parse(sent[2]).files[0].finalText, /^while now < expiry/)
+  assert.deepEqual(JSON.parse(sent[2]).files, evidence.files)
+
+  const large = clone(evidence)
+  large.files[0].patch = '@@ -0,0 +1 @@\n+' + 'x'.repeat(90000)
+  assert.deepEqual(await analyzeFeedback(async () => ({ proposals: [] }), bot, large, targets), [])
+  large.files[0].patch += 'x'.repeat(70000)
+  await assert.rejects(analyzeFeedback(assert.fail, bot, large, targets), { code: 'incomplete' })
+
+  const hunks = clone(evidence)
+  hunks.files[0].patch = '--- a/lease.rs\n+++ b/lease.rs\n@@ -1,2 +1,2 @@\n before\n-old\n+++counter\n@@ -9 +9 @@\n after'
+  const quoted = quote => analyzeFeedback(response({ ...proposal, finalEvidence: { ...proposal.finalEvidence, quote } }), bot, hunks, targets)
+  assert.equal((await quoted('before\n++counter')).length, 1)
+  for (const quote of ['++counter\nafter', 'b/lease.rs', 'old']) await assert.rejects(quoted(quote), /unsupported amendment evidence/)
 
   for (const change of [
     p => { p.targetNote = 'other-note' },

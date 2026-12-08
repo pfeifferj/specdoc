@@ -4,6 +4,9 @@
 
 ### changes
 
+- implementation feedback stops retrying unchanged prs that exceed its
+  collection limits. complete patches use less model context, and amendment
+  evidence must come from one patch hunk.
 - board administrators can submit locked-spec corrections from the cli with
   authorization for the exact edit and recovery after an interrupted save.
 - board administrators can edit locked specs with a recorded reason. the edit

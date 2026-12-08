@@ -1,4 +1,5 @@
 const { installFeedbackRetention } = require('./database-admin')
+const { feedbackWindowEnd } = require('./feedback-github')
 
 function createFeedbackStore (pool) {
   const tx = async fn => {
@@ -26,6 +27,9 @@ function createFeedbackStore (pool) {
     attempts: row.attempts, error: row.error, currentHash: row.current_hash,
     analysisGeneration: row.analysis_generation, available: row.available
   })
+  const jobVersion = job => [job.id, job.analysisGeneration, job.currentHash, job.updatedAt, job.available]
+  const sameVersion = `id = $1 AND analysis_generation = $2 AND current_hash IS NOT DISTINCT FROM $3
+    AND provider_updated_at IS NOT DISTINCT FROM $4 AND available = $5`
   const ensureSettings = async (db, namespace) => db.query(
     'INSERT INTO spec_board_feedback_settings (namespace) VALUES ($1) ON CONFLICT DO NOTHING', [namespace])
 
@@ -143,15 +147,15 @@ function createFeedbackStore (pool) {
   }
 
   async function defer (job, ms = 86400000) {
-    await pool.query(`UPDATE spec_board_feedback_jobs SET next_at = now() + $2 * interval '1 millisecond'
-      WHERE id = $1 AND analysis_generation = $3`, [job.id, Math.max(0, ms), job.analysisGeneration || 0])
+    await pool.query(`UPDATE spec_board_feedback_jobs SET next_at = now() + $6 * interval '1 millisecond'
+      WHERE ${sameVersion}`, [...jobVersion(job), Math.max(0, ms)])
   }
 
   async function finishWith (db, job, mergedAt) {
-    const refresh = !mergedAt || Date.parse(mergedAt) + 30 * 86400000 > Date.now()
+    const refresh = !mergedAt || feedbackWindowEnd(mergedAt) > Date.now()
     await db.query(`UPDATE spec_board_feedback_jobs SET attempts = 0, error = NULL,
-      manual = false, next_at = CASE WHEN $2 THEN now() + interval '1 day' ELSE NULL END
-      WHERE id = $1 AND analysis_generation = $3`, [job.id, refresh, job.analysisGeneration || 0])
+      manual = false, next_at = CASE WHEN $6 THEN now() + interval '1 day' ELSE NULL END
+      WHERE ${sameVersion}`, [...jobVersion(job), refresh])
   }
 
   async function finish (job, mergedAt) {
@@ -160,34 +164,47 @@ function createFeedbackStore (pool) {
 
   async function waitForMerge (job) {
     await pool.query(`UPDATE spec_board_feedback_jobs SET attempts = 0, error = NULL,
-      manual = false, next_at = NULL WHERE id = $1 AND analysis_generation = $2`,
-    [job.id, job.analysisGeneration || 0])
+      manual = false, next_at = NULL WHERE ${sameVersion}`, jobVersion(job))
   }
 
   async function fail (job, error) {
-    await pool.query(`UPDATE spec_board_feedback_jobs SET attempts = attempts + 1, error = $2,
+    await pool.query(`UPDATE spec_board_feedback_jobs SET attempts = attempts + 1, error = $6,
       next_at = now() + LEAST(86400, 60 * power(2, LEAST(attempts, 10))) * interval '1 second'
-      WHERE id = $1 AND analysis_generation = $3`,
-    [job.id, String(error && error.message ? error.message : error).slice(0, 1000), job.analysisGeneration || 0])
+      WHERE ${sameVersion}`,
+    [...jobVersion(job), String(error && error.message ? error.message : error).slice(0, 1000)])
+  }
+
+  async function staleProposals (db, jobId) {
+    await db.query(`UPDATE spec_board_feedback_proposals SET stale = true,
+      status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END,
+      version = version + 1, changed_at = now() WHERE job_id = $1 AND NOT stale`, [jobId])
+  }
+
+  async function parkOversized (job, reason, mergedAt) {
+    const deadline = new Date(feedbackWindowEnd(mergedAt))
+    await tx(async db => {
+      const { rowCount } = await db.query(`UPDATE spec_board_feedback_jobs SET available = false,
+        analysis_generation = analysis_generation + 1, attempts = 0, error = $6, manual = false,
+        next_at = CASE WHEN manual AND $7::timestamptz <= now() THEN NULL ELSE $7 END
+        WHERE ${sameVersion}`, [...jobVersion(job), reason.slice(0, 1000), deadline])
+      if (rowCount) await staleProposals(db, job.id)
+    })
   }
 
   async function unavailable (job, reason) {
     await tx(async db => {
-      const { rows } = await db.query('SELECT available, analysis_generation FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
-      if (!rows.length || rows[0].analysis_generation !== (job.analysisGeneration || 0)) return
-      await db.query(`UPDATE spec_board_feedback_jobs SET available = false, error = $2,
+      const { rowCount } = await db.query(`UPDATE spec_board_feedback_jobs SET available = false, error = $6,
         analysis_generation = analysis_generation + CASE WHEN available THEN 1 ELSE 0 END,
-        next_at = now() + interval '1 day' WHERE id = $1`, [job.id, String(reason).slice(0, 1000)])
-      await db.query(`UPDATE spec_board_feedback_proposals SET stale = true,
-        status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END,
-        version = version + 1, changed_at = now() WHERE job_id = $1 AND NOT stale`, [job.id])
+        next_at = now() + interval '1 day' WHERE ${sameVersion}`, [...jobVersion(job), String(reason).slice(0, 1000)])
+      if (rowCount) await staleProposals(db, job.id)
     })
   }
 
   async function saveEvidence (job, evidence) {
     const hash = hashOf(evidence)
     const result = await tx(async db => {
-      const { rows: locked } = await db.query('SELECT * FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
+      const { rows: locked } = await db.query(`SELECT * FROM spec_board_feedback_jobs
+        WHERE id = $1 AND provider_updated_at IS NOT DISTINCT FROM $2 FOR UPDATE`, [job.id, job.updatedAt])
       if (!locked.length) return null
       if (locked[0].analysis_generation !== (job.analysisGeneration || 0) ||
           (locked[0].current_hash !== (job.currentHash || null) && locked[0].current_hash !== hash)) return null
@@ -204,7 +221,10 @@ function createFeedbackStore (pool) {
         SET current_hash = $2, available = true, error = NULL WHERE id = $1 RETURNING *`, [job.id, hash])
       return jobOf(rows[0])
     })
-    if (result) job.currentHash = hash
+    if (result) {
+      job.currentHash = hash
+      job.available = true
+    }
     return result
   }
 
@@ -223,7 +243,8 @@ function createFeedbackStore (pool) {
       if (!job.manual && (!option || !option.enabled || option.generation !== settingsGeneration)) {
         return { stored: false, reason: 'settings changed' }
       }
-      const { rows: jobs } = await db.query('SELECT * FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
+      const { rows: jobs } = await db.query(`SELECT * FROM spec_board_feedback_jobs
+        WHERE id = $1 AND provider_updated_at IS NOT DISTINCT FROM $2 FOR UPDATE`, [job.id, job.updatedAt])
       const current = jobs[0]
       if (!current || !current.available || current.current_hash !== hash || current.analysis_generation !== (job.analysisGeneration || 0)) {
         return { stored: false, reason: 'source or analysis generation changed' }
@@ -325,7 +346,7 @@ function createFeedbackStore (pool) {
   }
 
   return { migrate, settings, toggle, scan, saveScan, enqueue, due, defer, finish, waitForMerge, fail, saveEvidence,
-    unavailable, analysisExists, recordAnalysis, queued, markPlaced, status, problems, cleanup }
+    unavailable, parkOversized, analysisExists, recordAnalysis, queued, markPlaced, status, problems, cleanup }
 }
 
 module.exports = { createFeedbackStore }

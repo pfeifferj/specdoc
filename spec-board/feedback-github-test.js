@@ -154,11 +154,29 @@ async function main () {
     const moving = fixture({ [`/repos/${repo}/pulls/7`]: () => ++reads === 1 ? pr : { ...pr, head: { ...pr.head, sha: c } } })
     await assert.rejects(createFeedbackGitHub(moving.gh).evidence(repo, 7), e => e.code === 'incomplete' && e.retryable)
     const capped = fixture({ [`/repos/${repo}/pulls/7/reviews?per_page=100&page=1`]: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'review', state: 'APPROVED' })) })
-    await assert.rejects(createFeedbackGitHub(capped.gh, { maxPages: 1 }).evidence(repo, 7), e => e.code === 'incomplete' && /pagination/.test(e.message))
-    await assert.rejects(createFeedbackGitHub(fixture().gh, { maxBytes: 100 }).evidence(repo, 7), e => e.code === 'incomplete')
+    await assert.rejects(createFeedbackGitHub(capped.gh, { maxPages: 1 }).evidence(repo, 7), e => e.code === 'feedback-evidence-limit' && /pagination/.test(e.message))
+    await assert.rejects(createFeedbackGitHub(fixture().gh, { maxBytes: 100 }).evidence(repo, 7), { code: 'feedback-evidence-limit', mergedAt: pr.merged_at })
+    let versions = 0
+    const unstable = fixture({ [`/repos/${repo}/pulls/7`]: () => ++versions === 1 ? pr : { ...pr, updated_at: '2026-09-18T00:00:00Z' } })
+    await assert.rejects(createFeedbackGitHub(unstable.gh, { maxBytes: 100 }).evidence(repo, 7), error => error.code === 'incomplete' && error.retryable)
     const limited = createFeedbackGitHub(fixture().gh, { maxCalls: 2 })
     await assert.rejects(limited.evidence(repo, 7), e => e.code === 'budget' && e.retryable)
     assert.strictEqual(limited.remaining, 0)
+  }
+
+  {
+    const deadline = Date.parse(pr.merged_at) + 30 * day
+    const f = fixture()
+    const api = createFeedbackGitHub(f.gh, { now: () => deadline, maxBytes: 100 })
+    await assert.rejects(api.evidence(repo, 7, { skipExpired: true }), { code: 'feedback-expired', mergedAt: pr.merged_at })
+    assert.deepStrictEqual(f.calls.map(request => request.path), [`/repos/${repo}`, `/repos/${repo}/pulls/7`])
+    const last = await createFeedbackGitHub(fixture().gh, { now: () => deadline - 1 }).evidence(repo, 7, { skipExpired: true })
+    assert.strictEqual(last.files.length, 1)
+    assert.strictEqual((await createFeedbackGitHub(fixture().gh, { now: () => deadline }).evidence(repo, 7)).hash, last.hash)
+    for (const invalid of [{ ...pr, number: 8 }, { ...pr, base: { repo: { full_name: 'owner/elsewhere' } } }]) {
+      const other = fixture({ [`/repos/${repo}/pulls/7`]: invalid })
+      await assert.rejects(createFeedbackGitHub(other.gh, { now: () => deadline }).evidence(repo, 7, { skipExpired: true }), e => e.code !== 'feedback-expired')
+    }
   }
 
   {
@@ -222,7 +240,7 @@ async function main () {
     const evidence = await createFeedbackGitHub(reviews.gh).evidence(repo, 7)
     assert.strictEqual(evidence.groups.filter(g => g.id.startsWith('review:')).length, 100)
     const hugeReview = fixture({ [`/repos/${repo}/pulls/7/reviews?per_page=100&page=1`]: [{ id: 1, body: 'x'.repeat(200001), state: 'APPROVED' }] })
-    await assert.rejects(createFeedbackGitHub(hugeReview.gh).evidence(repo, 7), e => e.code === 'incomplete')
+    await assert.rejects(createFeedbackGitHub(hugeReview.gh).evidence(repo, 7), { code: 'feedback-evidence-limit', mergedAt: pr.merged_at })
   }
 
   {

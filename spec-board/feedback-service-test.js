@@ -24,7 +24,7 @@ function fixture () {
   f.healthState = createHealthState({ now: () => f.now })
   f.spec = { id: 'note', admitted: true, namespace: 'o/specs', title: 'Recovery', ownerId: 'owner', statusIdx: 3, content: body, url: 'https://editor/note' }
   f.state = new Map([['note', { namespace: 'o/specs', pr_number: 12, pr_state: 'merged', spec_path: canonical.path }]])
-  const job = () => ({ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, manual: f.manual })
+  const job = () => ({ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, manual: f.manual, available: !!f.available })
   f.store = {
     settings: async () => ({ ...f.settings }), scan: async () => f.scan || null, saveScan: async (key, scan) => { f.scan = scan },
     due: async () => !f.dormant && (f.settings.enabled || f.manual) ? [job()] : [],
@@ -36,6 +36,7 @@ function fixture () {
       return { stored: true }
     },
     finish: async (j, mergedAt) => { f.finished = { job: j, mergedAt } },
+    parkOversized: async (j, reason, mergedAt) => { f.parked = { reason, mergedAt } },
     waitForMerge: async () => { f.dormant = true },
     defer: async () => {}, fail: async (j, e) => f.failures.push(e.message), unavailable: async () => {},
     cleanup: async () => { f.cleanups++ }, status: async () => { f.statusReads++; return { pending: f.proposals.length } },
@@ -54,7 +55,7 @@ function fixture () {
       get calls () { return f.providers }, get remaining () { return (f.budget || 64) - f.providers },
       preflight: async () => { f.preflights = (f.preflights || 0) + 1; f.providers++; if (f.preflightError) throw f.preflightError },
       discover: async () => { f.providers++; return { items: [], scan: { complete: true, reconcileAt: Date.now() + 86400000 }, complete: true } },
-      evidence: async () => { f.providers++; if (f.onEvidence) f.onEvidence(); return f.source },
+      evidence: async (repo, number, options) => { f.providers++; if (f.onEvidence) f.onEvidence(options); return f.source },
       publicRepo: async repo => { f.providers++; return !(repo === 'o/specs' ? f.privateTarget : f.privateSource) },
       baseline: async () => { f.providers++; return canonical },
       mergedRevision: async (ns, number, path) => ns === 'o/specs' && number === 25 && path === canonical.path
@@ -185,7 +186,8 @@ async function main () {
       if (path === '/repos/o/app' || path === '/repos/o/specs') return { private: false, default_branch: 'master' }
       if (path.endsWith('per_page=1')) return []
       if (path.startsWith('/repos/o/app/issues?')) return [{ id: 9, number: 9, updated_at: new Date().toISOString(), pull_request: {}, body: completion }]
-      if (path === '/repos/o/app/pulls/9') return { state, body: completion, head: { sha: 'c'.repeat(40) },
+      if (path === '/repos/o/app/pulls/9') return { number: 9, state, body: completion, head: { sha: 'c'.repeat(40) },
+        base: { repo: { full_name: 'o/app' } }, updated_at: evidence.mergedAt,
         merged_at: merged ? evidence.mergedAt : null, merge_commit_sha: merged ? 'd'.repeat(40) : null }
       if (path.includes('/files?')) return [{ filename: 'state.js', patch: '@@ -0,0 +1 @@\n+recoverJournal()' }]
       if (/\/(reviews|comments)\?/.test(path)) return []
@@ -217,6 +219,23 @@ async function main () {
     assert.deepStrictEqual(f.failures, [])
     assert.strictEqual(f.writes.length, 1)
     assert.strictEqual(calls.filter(path => path.endsWith('/commits/master')).length, 2, 'each snapshot pins one HEAD even for thirteen targets')
+  }
+  for (const [manual, available] of [[false, false], [false, true], [true, false]]) {
+    const f = fixture()
+    Object.assign(f, { manual, available })
+    const mergedAt = '2020-01-01T00:00:00Z'
+    f.onEvidence = options => {
+      assert.equal(options.skipExpired, !manual && !available)
+      const code = options.skipExpired ? 'feedback-expired' : 'feedback-evidence-limit'
+      throw Object.assign(new Error('Pull request exceeds the evidence byte limit'), { code, mergedAt })
+    }
+    f.store.saveEvidence = assert.fail
+    await f.tick()
+    if (!manual && !available) assert.equal(f.finished.mergedAt, mergedAt)
+    else assert.deepEqual(f.parked, { reason: 'Pull request exceeds the evidence byte limit', mergedAt })
+    assert.deepEqual(f.failures, [])
+    assert.equal(f.models, 0)
+    assert.equal(f.writes.length, 0)
   }
   {
     const f = fixture()

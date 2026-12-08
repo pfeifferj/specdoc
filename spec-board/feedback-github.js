@@ -3,6 +3,7 @@ const { implementsRefs } = require('./refs')
 
 const DAY = 86400000
 const WINDOW = 30 * DAY
+const feedbackWindowEnd = mergedAt => Date.parse(mergedAt) + WINDOW
 const SLOP = 5 * 60000
 const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)
@@ -10,6 +11,8 @@ const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64}
 function failure (code, message, retryable = false) {
   return Object.assign(new Error(message), { code, retryable })
 }
+
+const collectionLimit = message => Object.assign(failure('incomplete', message), { collectionLimit: true })
 
 function repository (repo) {
   if (typeof repo !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(repo) || repo.length > 200) {
@@ -59,13 +62,13 @@ function createFeedbackGitHub (gh, options = {}) {
   }
 
   function bounded (value, label) {
-    if (Buffer.byteLength(JSON.stringify(value), 'utf8') > maxBytes) throw failure('incomplete', `${label} exceeds the feedback evidence byte limit`)
+    if (Buffer.byteLength(JSON.stringify(value), 'utf8') > maxBytes) throw collectionLimit(`${label} exceeds the feedback evidence byte limit`)
     return value
   }
 
   function textLimit (value, label) {
     if (typeof value === 'string' && (value.length > maxBytes || Buffer.byteLength(value, 'utf8') > maxBytes)) {
-      throw failure('incomplete', `${label} exceeds the feedback evidence byte limit`)
+      throw collectionLimit(`${label} exceeds the feedback evidence byte limit`)
     }
     return value
   }
@@ -128,7 +131,7 @@ function createFeedbackGitHub (gh, options = {}) {
       bounded(items, label)
       if (batch.length < 100) return items
     }
-    throw failure('incomplete', `${label} exceeds the feedback pagination limit`)
+    throw collectionLimit(`${label} exceeds the feedback pagination limit`)
   }
 
   function uniqueEntries (items, label) {
@@ -227,16 +230,40 @@ function createFeedbackGitHub (gh, options = {}) {
     }
   }
 
-  async function evidence (repo, number) {
+  async function evidence (repo, number, { skipExpired = false } = {}) {
     repository(repo)
     numberOf(number)
     await requirePublic(repo)
     const path = `/repos/${repo}/pulls/${number}`
-    const pr = bounded(await get(path), 'Pull request')
+    const pr = await get(path)
     if (pr?.merged_at === null && ['open', 'closed'].includes(pr.state) && sha(pr.head?.sha)) throw failure('unmerged', 'Feedback requires a merged pull request')
     if (!pr || !date(pr.merged_at) || !sha(pr.merge_commit_sha) || !sha(pr.head?.sha)) throw failure('ineligible', 'Feedback requires a merged pull request')
-    if (pr.base?.repo?.full_name && pr.base.repo.full_name.toLowerCase() !== repo.toLowerCase()) throw failure('ineligible', 'Pull request belongs to a different repository')
-    const body = typeof pr.body === 'string' ? pr.body : ''
+    if (pr.number !== number || pr.base?.repo?.full_name?.toLowerCase() !== repo.toLowerCase() || !date(pr.updated_at)) {
+      throw failure('incomplete', 'Pull request identity or update time could not be confirmed', true)
+    }
+    if (skipExpired && feedbackWindowEnd(pr.merged_at) <= now()) {
+      throw Object.assign(failure('feedback-expired', 'The automatic feedback window has ended'), { mergedAt: pr.merged_at })
+    }
+    let result
+    let limit
+    try {
+      result = await collectEvidence(repo, number, path, pr)
+    } catch (error) {
+      if (!error.collectionLimit) throw error
+      limit = error
+    }
+    const after = await get(path)
+    if (after?.number !== number || after.base?.repo?.full_name?.toLowerCase() !== repo.toLowerCase() ||
+        after.head?.sha !== pr.head.sha || after.merge_commit_sha !== pr.merge_commit_sha ||
+        after.merged_at !== pr.merged_at || (after.body || '') !== (pr.body || '') || after.updated_at !== pr.updated_at) {
+      throw failure('incomplete', 'Pull request changed while collecting review evidence', true)
+    }
+    if (limit) throw Object.assign(failure('feedback-evidence-limit', limit.message), { mergedAt: pr.merged_at })
+    return { ...result, hash: hash(JSON.stringify(result)) }
+  }
+
+  async function collectEvidence (repo, number, path, pr) {
+    const body = textLimit(typeof pr.body === 'string' ? pr.body : '', 'Pull request description')
     const links = [...new Map(implementsRefs(body, repo).map(ref => [`${ref.ns}#${ref.n}`, ref])).values()]
     if (!links.length) throw failure('ineligible', 'Pull request description has no implements reference')
     for (const link of links) { repository(link.ns); numberOf(link.n) }
@@ -292,12 +319,7 @@ function createFeedbackGitHub (gh, options = {}) {
       return { path, patch: file.patch, ...(file.previous_filename ? { previousPath: filePath(file.previous_filename) } : {}) }
     }).sort((a, b) => a.path.localeCompare(b.path))
     for (const group of groups.values()) group.entries.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.id.localeCompare(b.id))
-    const result = bounded({ repo, number, headSha: pr.head.sha, mergeSha: pr.merge_commit_sha, mergedAt: pr.merged_at, body, links, groups: [...groups.values()].sort((a, b) => a.id.localeCompare(b.id)), files }, 'Review evidence')
-    const after = await get(path)
-    if (after?.head?.sha !== pr.head.sha || after?.merge_commit_sha !== pr.merge_commit_sha || (after?.body || '') !== body || after?.updated_at !== pr.updated_at) {
-      throw failure('incomplete', 'Pull request changed while collecting review evidence', true)
-    }
-    return { ...result, hash: hash(JSON.stringify(result)) }
+    return bounded({ repo, number, headSha: pr.head.sha, mergeSha: pr.merge_commit_sha, mergedAt: pr.merged_at, body, links, groups: [...groups.values()].sort((a, b) => a.id.localeCompare(b.id)), files }, 'Review evidence')
   }
 
   async function baseline (namespace, path, commit = null) {
@@ -343,4 +365,4 @@ function createFeedbackGitHub (gh, options = {}) {
   return { discover, evidence, baseline, publicRepo, preflight, mergedRevision, get calls () { return calls }, get remaining () { return maxCalls - calls } }
 }
 
-module.exports = { createFeedbackGitHub }
+module.exports = { createFeedbackGitHub, feedbackWindowEnd }
