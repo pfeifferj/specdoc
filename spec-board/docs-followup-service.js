@@ -1,5 +1,6 @@
 const crypto = require('crypto')
 const { modelOptions } = require('./model-output')
+const { checkInputSize } = require('./docs-followup')
 
 const repoName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(value)
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -80,6 +81,7 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
       const baseline = await api.target(target, { signal })
       progress()
       if (!baseline || baseline.complete !== true || baseline.repo?.toLowerCase() !== target.targetRepo.toLowerCase() || !baseline.files?.length) throw fail('incomplete')
+      checkInputSize(source, baseline)
       await assertActive()
       await store.saveInputs(job, { source, baseline, botFingerprint: config.botHash })
     } else if (job.phase === 'assess') {

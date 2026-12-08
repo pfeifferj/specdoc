@@ -4,9 +4,6 @@
 
 ### changes
 
-- implementation feedback stops retrying unchanged prs that exceed its
-  collection limits. complete patches use less model context, and amendment
-  evidence must come from one patch hunk.
 - board administrators can submit locked-spec corrections from the cli with
   authorization for the exact edit and recovery after an interrupted save.
 - board administrators can edit locked specs with a recorded reason. the edit
@@ -47,6 +44,11 @@
   replacement is supplied.
 - checkpoint overlap checks and summaries refresh after bot configuration changes.
   analyses that select one bot now choose consistently by name.
+- implementation feedback stops retrying unchanged prs that exceed its
+  collection limits. complete patches use less model context, and amendment
+  evidence must come from one patch hunk.
+- documentation follow-ups count complete file contents and patches against
+  the source allowance. json escaping counts toward the combined input limit.
 - projects can enable documentation follow-ups for merged implementation prs.
   specdoc proposes updates to selected markdown files and links the docs pr
   from the source pr for the author's review.

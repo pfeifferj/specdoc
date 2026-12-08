@@ -326,6 +326,17 @@ is the decision, and the board keeps no separate record of it. proposal
 payloads expire 90 days after placement. feedback tables are covered by the
 ordinary database backup.
 
+## documentation follow-ups
+
+when a documentation job stops with `docs-evidence-limit`, compare its source
+and documentation sizes with the [configured limits](configuration.md#documentation-follow-ups).
+review changes that exceed those limits manually. if the complete evidence
+now fits, use the configured documentation service's
+`backfill({ namespace, sourceRepo, targetRepo, number })` method for that pr.
+it checks the active source and target, and reopens a stopped assessment
+only when it has no active lease or publication intent. the worker reads
+fresh evidence and can open a documentation pr.
+
 ## deploying a change
 
 build the editor and board from the same release. before upgrading, back up the

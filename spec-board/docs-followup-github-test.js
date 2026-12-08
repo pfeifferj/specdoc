@@ -136,6 +136,29 @@ test('oversized tree entries stop before any blob download', async () => {
   }
 })
 
+test('source bytes include complete UTF-8 file contents and patches at the inclusive limit', async () => {
+  const patch = '@@ -1 +1 @@\n-old\n+line'
+  const first = 'é"'.repeat(30000) + 'x'.repeat(9995) + 'line\n'
+  const remaining = 200000 - Buffer.byteLength(first) - 2 * Buffer.byteLength(patch)
+  for (const extra of [0, 1]) {
+    const f = fixture()
+    const bodies = [first, 'x'.repeat(remaining - 5 + extra) + 'line\n']
+    for (const [index, change] of f.changes.entries()) {
+      const content = bodies[index]
+      f.texts[change.filename] = content
+      Object.assign(change, { status: 'modified', sha: blob(content), patch, additions: 1, deletions: 1 })
+      Object.assign(f.trees[sha('2')][index], { sha: change.sha, size: Buffer.byteLength(content) })
+    }
+    const inspection = f.provider().inspect('example/core', 7)
+    if (extra) await assert.rejects(inspection, { code: 'docs-evidence-limit' })
+    else {
+      const source = await inspection
+      assert.deepEqual(source.files.map(file => file.content), bodies)
+      assert.deepEqual(source.files.map(file => file.patch), [patch, patch])
+    }
+  }
+})
+
 test('missing patches, incomplete lists, nonregular docs and private repos defer', async () => {
   for (const change of [f => { delete f.changes[0].patch }, f => { f.sourcePr.changed_files = 3 },
     f => { f.changes[0].additions = 2 }, f => { f.state.private = true }]) {

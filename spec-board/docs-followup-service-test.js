@@ -107,6 +107,17 @@ async function main () {
     assert.equal(f.deferred, 'inaccessible')
     assert.ok(!f.calls.includes('assessed'))
   }
+  {
+    const f = fixture()
+    f.source.files = [{ content: '"'.repeat(90000), patch: '+'.concat('x'.repeat(60000)) }]
+    f.baseline.files[0].content = 'x'.repeat(60000)
+    await f.service.tick()
+    await f.service.tick()
+    assert.equal(f.stopped, 'docs-evidence-limit')
+    assert.equal(f.modelAttempts, 0)
+    assert.equal(f.modelCalls, 0)
+    assert.equal(f.phase, 'inspect')
+  }
   for (const code of ['docs-source-changed', 'docs-source-branch', 'docs-generated-source', 'docs-proposal-changed', 'docs-proposal-removed',
     'docs-branch-changed', 'docs-branch-collision', 'docs-comment-changed']) {
     const f = fixture(); f.phase = 'assess'

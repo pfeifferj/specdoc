@@ -49,6 +49,24 @@ test('missing evidence, model failures and invalid output remain distinct', asyn
   } }), { name: 'AbortError' })
 })
 
+test('combined serialized evidence over the limit stops before model dispatch', async () => {
+  const changed = structuredClone(source)
+  changed.files[0].content = '"'.repeat(90000)
+  changed.files[0].patch = '+'.concat('\\'.repeat(40000))
+  const before = beforeText('')
+  const padding = 300000 - Buffer.byteLength(JSON.stringify({ source: changed, baseline: before }))
+  before.files[0].content = 'x'.repeat(padding)
+  let calls = 0
+  const input = { config, source: changed, baseline: before, bot: {}, modelCall: async () => {
+    calls++
+    return { needed: false, reason: 'The existing guide covers the change.', summary: '', edits: [], evidence: [] }
+  } }
+  assert.equal((await assessDocumentation(input)).needed, false)
+  before.files[0].content += 'x'
+  await assert.rejects(assessDocumentation(input), { code: 'docs-evidence-limit' })
+  assert.equal(calls, 1)
+})
+
 test('normalized proposals reapply exact hunks and preserve untouched bytes', () => {
   const before = beforeText('# Guide\n\nOld wording.\n\nKeep this paragraph.\n\nMore wording.\n')
   const edit = { ...proposal, edits: [{ ...proposal.edits[0], hunks: [

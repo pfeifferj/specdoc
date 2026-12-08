@@ -275,11 +275,14 @@ it opens a pr and links it from the source pr for the author's review. it never
 merges the update or overwrites a person's changes. unavailable input does not
 count as a finding that no update is needed.
 
-evidence must be text with complete patches: at most 32 changed files, 200 kB
-of source evidence and 100 kB of documentation. the merged file versions must
-match those returned by github for the pr. changes outside these limits need
-manual follow-up. proposals use the recorded documentation revision, so later
-changes to the docs may require a rebase during review.
+the board reads up to 32 changed text files and checks their complete patches
+and merged blob identities. the 200,000-byte source allowance counts the
+utf-8 bytes of the patches and final file contents. a deleted file contributes
+only its patch. each file can be up to 100,000 bytes. the serialized
+documentation baseline has a 100,000-byte limit. the source and baseline
+together, including json escaping and metadata, have a 300,000-byte limit.
+exceeding a limit stops the job before a model attempt. proposals use the
+recorded documentation revision, so later edits may require a rebase.
 
 the model proposes small, exact markdown edits. existing includes and complex
 markup stay unchanged; large rewrites need a human edit. files must use LF line
