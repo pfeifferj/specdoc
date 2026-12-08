@@ -5827,8 +5827,9 @@ function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '
   const signin = SETTINGS_ENABLED && !who ? '<a class="button signin" data-signin href="/login">Sign in</a>' : ''
   const adminLinks = (isAdmin(who) ? navLink('bots', '/bots', 'Review bots') + navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
     (moderationService.canModerate(who) ? navLink('moderation', '/moderation', 'Moderation') : '')
-  const account = SETTINGS_ENABLED ? `<details class="account-menu"><summary class="button" aria-label="Account and settings">
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>
+  const avatarId = who?.provider === 'github' && githubSubject(who.subject)
+  const account = SETTINGS_ENABLED ? `<details class="account-menu"><summary class="button" aria-label="Account and settings${who ? ' for @' + esc(who.login) : ''}">
+    <span class="account-picture" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg>${avatarId ? `<img alt="" src="https://avatars.githubusercontent.com/u/${avatarId}?s=48" width="20" height="20" crossorigin="anonymous" referrerpolicy="no-referrer">` : ''}</span>
     <span class="account-name">${who ? '@' + esc(who.login) : 'Account'}</span></summary>
     <div class="menu">${navLink('settings', '/settings', 'Settings')}${adminLinks}${navLink('privacy', '/privacy', 'Privacy')}${who ? '<a href="/logout">Sign out</a>' : ''}</div></details>` : ''
   const subnav = ['settings', 'bots', 'checkpoints'].includes(section)

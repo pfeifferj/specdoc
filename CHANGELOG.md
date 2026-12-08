@@ -13,6 +13,7 @@
   an audit record of the administrator and the saved versions.
 - invalid spec references appear as a short warning on board cards. expand it
   to see the affected line, correction guidance and a link to the spec.
+- the board account menu shows the signed-in user's GitHub profile picture.
 - approved publication prs refresh from the current base branch before merging,
   even when github's pr metadata still names an older base commit.
 - generate commit trailers from a published spec path with `spec trailers`,

@@ -2809,7 +2809,13 @@ assert.notStrictEqual(reviewHash(specDoc.replace('retries', 'attempts')), review
     const { basicPage, mapPage } = require('./server')
     assert.ok(basicPage('x', '', {}).includes('data-signin'))
     assert.ok(!basicPage('x', '', { who: { login: 'alice' } }).includes('data-signin'))
-    const library = mapPage([], '', new Map(), { login: 'alice' })
+    const account = { provider: 'github', subject: '42', login: 'alice' }
+    const library = mapPage([], '', new Map(), account)
+    assert.ok(library.includes('src="https://avatars.githubusercontent.com/u/42?s=48"'), library)
+    assert.ok(library.includes('aria-label="Account and settings for @alice"'), library)
+    for (const who of [null, { ...account, provider: 'other' }, { ...account, subject: 'missing' }]) {
+      assert.ok(!basicPage('x', '', { who }).includes('avatars.githubusercontent.com/u/'))
+    }
     assert.ok(library.includes('<span class="account-name">@alice</span>'), library)
     assert.ok(!library.includes('data-signin'), library)
     assert.ok(mapPage([], '', new Map()).includes('data-signin'))
