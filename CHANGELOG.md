@@ -14,6 +14,8 @@
 - invalid spec references appear as a short warning on board cards. expand it
   to see the affected line, correction guidance and a link to the spec.
 - the board account menu shows the signed-in user's GitHub profile picture.
+- the editor can display GitHub profile pictures with its default privacy
+  settings. it shows a local letter when the picture is unavailable.
 - approved publication prs refresh from the current base branch before merging,
   even when github's pr metadata still names an older base commit.
 - generate commit trailers from a published spec path with `spec trailers`,
