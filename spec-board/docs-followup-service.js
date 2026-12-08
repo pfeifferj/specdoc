@@ -190,8 +190,8 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
     const config = await configuration(target, AbortSignal.timeout(stepMs))
     if (!config.repos.includes(sourceRepo.toLowerCase())) throw fail('docs-scope-unavailable')
     const scopes = await store.syncSources({ namespace, targetRepo, repos: config.repos, configHash: config.configHash })
-    await store.enqueue(scopes.find(item => item.sourceRepo === sourceRepo.toLowerCase()), number)
-    return { queued: true }
+    const queued = await store.enqueue(scopes.find(item => item.sourceRepo === sourceRepo.toLowerCase()), number)
+    return { queued }
   }
 
   return { tick, backfill, get status () { return { ...health } } }

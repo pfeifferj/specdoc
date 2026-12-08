@@ -1,3 +1,6 @@
+const gitFileEntry = entry => (entry.type === 'blob' && ['100644', '100755', '120000'].includes(entry.mode)) ||
+  (entry.type === 'commit' && entry.mode === '160000')
+
 async function readGitTree (get, repo, commit, { sha, pathOf, invalid }) {
   if (!sha(commit)) throw invalid()
   const root = await get(repo, `/git/commits/${commit}`)
@@ -18,10 +21,11 @@ async function readGitTree (get, repo, commit, { sha, pathOf, invalid }) {
       if (!entry) return null
       if (!sha(entry.sha)) throw invalid()
       if (i === parts.length - 1) return entry
+      if (gitFileEntry(entry)) return null
       if (entry.type !== 'tree' || entry.mode !== '040000') throw invalid()
       tree = entry.sha
     }
   }
 }
 
-module.exports = { readGitTree }
+module.exports = { readGitTree, gitFileEntry }

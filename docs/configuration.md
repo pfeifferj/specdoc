@@ -126,11 +126,13 @@ neutralizes `@` mentions.
 | `REVIEW_IDLE_MINUTES` | `10` | quiet time before a bot reviews a note; the editor separately refuses writes while the note is open |
 | `OVERLAP_MAX_BYTES` | `200000` | source-text limit for project consistency reviews and checkpoint overlap checks. size it to the model's context |
 
-each request reserves its serialized UTF-8 byte size, maximum output and a
-safety margin. work stopped before dispatch and failures to establish a tcp
-connection return the token reservation. request counts and cooldowns still apply. http
-errors and failures after connection keep the reservation because the provider
-may have processed the request.
+each request reserves its serialized UTF-8 byte size, its maximum output
+and a margin of 1,024 tokens. after any task-specific evidence recheck,
+the board confirms that the sources are still permitted before sending the
+request. work stopped before dispatch and failures to establish a TCP
+connection return the token reservation. request counts and cooldowns still
+apply. HTTP errors and failures after connection keep the reservation because
+the provider may have processed the request.
 
 a bot itself lives in the database, one row per bot managed from `/bots`:
 name, openai-compatible endpoint, model, optional api key, prompt, request
@@ -233,13 +235,16 @@ with prs updated within 30 days and reconciles that rolling window daily.
 automatic analysis ends 30 days after merge. with no usable evidence, an
 expired job stops after checking the pr metadata. jobs with saved, available
 evidence recheck the discussion and files before closing. an operator can
-explicitly queue an older pr for one fresh pass. implementation pr descriptions
-use the same `implements` reference syntax as commits.
+explicitly queue an older pr for one fresh pass with the
+[feedback retry command](operations.md#implementation-feedback).
+implementation pr descriptions use the same `implements` reference syntax
+as commits.
 
 feedback shares the existing four model calls per poll and takes at most one
 slot. each discovery step reads at most two pages. discovery and source work
-share a 64-request budget. each discussion or file list has a five-page
-limit. each discussion list and canonical spec is limited to 200,000 bytes.
+share a 64-request budget. each GitHub response is limited to 8,000,000
+bytes. each discussion or file list has a five-page limit. each discussion
+list and canonical spec is limited to 200,000 bytes.
 the whole implementation review can hold up to 2,000,000 bytes of source
 evidence. each serialized model input can hold 160,000 characters.
 
@@ -248,10 +253,14 @@ file list against the merged commit, then divides the final patch by file,
 hunk or overlapping line ranges. the model reads the complete discussion
 and target specs with each batch. it checks the same review questions in
 every batch before proposing an amendment. each proposal must quote final
-code from one hunk. saved questions and observations are limited to 128,000
-UTF-8 bytes per review. an unresolved dependency between batches leaves the
-review incomplete. a review that exceeds the limits waits for an update or
-an explicit retry.
+code from one hunk. a review can cover up to 32 discussion groups, including
+groups containing bot comments, 32 questions and 32 patch batches. saved
+questions and observations are limited to 128,000 UTF-8 bytes per review
+and must fit alongside the discussion and specs in the final request. the
+maximum output grows with the work in each step, from 5,000 to 16,384
+tokens. an unresolved dependency between batches leaves the review incomplete.
+see the [operations guide](operations.md#implementation-feedback) for the
+merge-tree limits and retry procedure.
 
 a bot can also hold a token, issued, replaced and revoked from its panel at
 `/bots`; the board stores only a sha256 of it. the token authorizes the
@@ -286,7 +295,7 @@ count as a finding that no update is needed.
 
 the board reads up to 32 changed text files and checks their complete patches
 and merged blob identities. the 200,000-byte source allowance counts the
-utf-8 bytes of the patches and final file contents. a deleted file contributes
+UTF-8 bytes of the patches and final file contents. a deleted file contributes
 only its patch. each file can be up to 100,000 bytes. the serialized
 documentation baseline has a 100,000-byte limit. the source and baseline
 together, including json escaping and metadata, have a 300,000-byte limit.

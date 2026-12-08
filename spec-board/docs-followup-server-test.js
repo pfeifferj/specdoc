@@ -9,6 +9,20 @@ const { test } = require('node:test')
 const target = { namespace: 'team/specs', targetRepo: 'team/docs', paths: ['guide.md'], exclude: [], bot: 'docs-bot' }
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
 
+test('operator commands select exactly one project, source PR and optional documentation target', () => {
+  const { reviewRetry } = require('./server')
+  assert.deepEqual(reviewRetry(['--retry-feedback', 'team/specs', 'team/app', '42']),
+    { namespace: 'team/specs', sourceRepo: 'team/app', number: 42 })
+  assert.deepEqual(reviewRetry(['--retry-documentation', 'team/specs', 'team/app', '42', 'team/docs']),
+    { namespace: 'team/specs', sourceRepo: 'team/app', number: 42, targetRepo: 'team/docs' })
+  for (const number of ['0', '-9', '9.5', '', '9x', '2147483648']) {
+    assert.throws(() => reviewRetry(['--retry-feedback', 'team/specs', 'team/app', number]), /Usage:/)
+  }
+  assert.throws(() => reviewRetry(['--retry-documentation', 'team/specs', 'team/app', '7']), /Usage:/)
+  assert.throws(() => reviewRetry(['--retry-feedback', 'team/specs', '../app', '7']), /Usage:/)
+  assert.equal(reviewRetry(['--migrate']), null)
+})
+
 function load (environment = {}) {
   const state = { ticks: 0, locked: false, available: true, modelCalls: 0, budgetCalls: 0 }
   class Pool extends EventEmitter {

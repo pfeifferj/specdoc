@@ -26,7 +26,8 @@ function createFeedbackStore (pool) {
     id: String(row.id), namespace: row.namespace, repo: row.repo, number: row.number,
     manual: row.manual, updatedAt: row.provider_updated_at, nextAt: row.next_at,
     attempts: row.attempts, error: row.error, currentHash: row.current_hash,
-    analysisGeneration: row.analysis_generation, available: row.available, manualUntil: row.manual_until
+    analysisGeneration: row.analysis_generation, available: row.available, manualUntil: row.manual_until,
+    batchTokens: Number.isSafeInteger(row.batch_tokens) && row.batch_tokens > 0 ? row.batch_tokens : null
   })
   const jobVersion = job => [job.id, job.analysisGeneration, job.currentHash, job.updatedAt, job.available]
   const sameVersion = `id = $1 AND analysis_generation = $2 AND current_hash IS NOT DISTINCT FROM $3
@@ -146,8 +147,9 @@ function createFeedbackStore (pool) {
           THEN LEAST(spec_board_feedback_jobs.next_at, now()) ELSE spec_board_feedback_jobs.next_at END
       RETURNING *`, [namespace, repo, number, manual, updatedAt])
     const job = jobOf(rows[0])
-    await db.query(`DELETE FROM spec_board_feedback_batches WHERE job_id=$1 AND
-      (generation<>$2 OR provider_updated_at IS DISTINCT FROM $3)`, [job.id, job.analysisGeneration, job.updatedAt])
+    if (manual) await clearBatch(db, job.id)
+    else await db.query(`UPDATE spec_board_feedback_batches SET lease=NULL,lease_until=NULL
+      WHERE job_id=$1 AND lease IS NOT NULL AND provider_updated_at IS DISTINCT FROM $2`, [job.id, job.updatedAt])
     return job
   }
 
@@ -165,10 +167,14 @@ function createFeedbackStore (pool) {
 
   async function due (limit = 10, namespaces = null) {
     const { rows } = await pool.query(`SELECT * FROM (
-      SELECT j.*, row_number() OVER (PARTITION BY j.namespace ORDER BY j.next_at, j.id) AS namespace_rank
+      SELECT j.*, CASE WHEN b.state->>'phase' IN ('claims','batch','reconcile') THEN b.state->'nextTokens' END AS batch_tokens,
+        row_number() OVER (PARTITION BY j.namespace ORDER BY j.next_at, j.id) AS namespace_rank
       FROM spec_board_feedback_jobs j JOIN spec_board_feedback_settings s USING (namespace)
+      LEFT JOIN spec_board_feedback_batches b ON b.job_id=j.id AND b.expires_at>now()
+        AND b.generation=j.analysis_generation AND b.source_hash=j.current_hash AND b.settings_generation=s.generation
+        AND b.provider_updated_at IS NOT DISTINCT FROM j.provider_updated_at
       WHERE j.next_at <= now() AND (j.manual OR s.enabled)
-        AND NOT EXISTS (SELECT 1 FROM spec_board_feedback_batches b WHERE b.job_id=j.id AND b.lease_until>now() AND b.expires_at>now())
+        AND (b.lease_until IS NULL OR b.lease_until<=now())
         AND ($2::text[] IS NULL OR j.namespace = ANY($2))
       ) due ORDER BY CASE WHEN $2::text[] IS NOT NULL THEN array_position($2, namespace)
         ELSE namespace_rank END, next_at, id LIMIT $1`, [Math.max(1, Math.min(100, limit)), namespaces])
@@ -311,22 +317,24 @@ function createFeedbackStore (pool) {
     return true
   }
 
-  async function takeBatch (job, runHash, targets, settingsGeneration, mergedAt) {
+  async function takeBatch (job, runHash, targets, settingsGeneration, mergedAt, completedHash = runHash) {
     return tx(async db => {
       const { rows: [settings] } = await db.query('SELECT * FROM spec_board_feedback_settings WHERE namespace=$1 FOR SHARE', [job.namespace])
       if (!settings || settings.generation !== settingsGeneration || (!job.manual && !settings.enabled) || !await currentJob(db, job)) return null
       if ((await db.query('SELECT 1 FROM spec_board_feedback_runs WHERE job_id=$1 AND hash=$2 AND generation=$3',
-        [job.id, runHash, job.analysisGeneration])).rowCount) return null
+        [job.id, completedHash, job.analysisGeneration])).rowCount) return null
       await db.query(`DELETE FROM spec_board_feedback_batches WHERE job_id=$1 AND
-        (run_hash<>$2 OR generation<>$3 OR settings_generation<>$4)`, [job.id, runHash, job.analysisGeneration, settingsGeneration])
+        (run_hash<>$2 OR generation<>$3 OR settings_generation<>$4 OR source_hash<>$5)`,
+      [job.id, runHash, job.analysisGeneration, settingsGeneration, job.currentHash])
       await db.query(`INSERT INTO spec_board_feedback_batches
         (job_id,run_hash,source_hash,generation,provider_updated_at,settings_generation,target_ids,state,expires_at)
         VALUES ($1,$2,$3,$4,$5,$6,$7,'{"phase":"claims"}', $8) ON CONFLICT DO NOTHING`,
       [job.id, runHash, job.currentHash, job.analysisGeneration, job.updatedAt, settingsGeneration, targets.map(t => t.id),
         job.manual ? job.manualUntil : new Date(feedbackWindowEnd(mergedAt))])
-      const { rows: [batch] } = await db.query(`UPDATE spec_board_feedback_batches SET lease=$2,lease_until=now()+interval '10 minutes'
-        WHERE job_id=$1 AND (lease IS NULL OR lease_until<=now()) AND expires_at>now() RETURNING state,ordinal,lease`, [job.id, randomUUID()])
-      return batch ? { state: batch.state, ordinal: batch.ordinal, token: batch.lease, runHash } : null
+      const { rows: [batch] } = await db.query(`UPDATE spec_board_feedback_batches
+        SET lease=$2,lease_until=now()+interval '10 minutes',provider_updated_at=$3
+        WHERE job_id=$1 AND (lease IS NULL OR lease_until<=now()) AND expires_at>now() RETURNING state,ordinal,lease`, [job.id, randomUUID(), job.updatedAt])
+      return batch ? { state: batch.state, ordinal: batch.ordinal, token: batch.lease, runHash, completedHash } : null
     })
   }
 
@@ -365,7 +373,8 @@ function createFeedbackStore (pool) {
           (current.manual && current.manual_until && current.manual_until <= new Date())) {
         return { stored: false, reason: 'source or analysis generation changed' }
       }
-      if (lease && (lease.state.phase !== 'reconcile' || lease.runHash !== runHash || option?.generation !== settingsGeneration || !await ownsLease(db, job, lease))) {
+      if (lease && (lease.state.phase !== 'reconcile' || lease.completedHash !== runHash || current.current_run !== runHash ||
+          option?.generation !== settingsGeneration || !await ownsLease(db, job, lease))) {
         return { stored: false, reason: 'batch lease changed' }
       }
       const { rows: inserted } = await db.query(`INSERT INTO spec_board_feedback_runs
@@ -453,7 +462,7 @@ function createFeedbackStore (pool) {
   async function cleanup (sources, visibleTargets, unknownProjects = []) {
     return tx(async db => {
       await db.query(`UPDATE spec_board_feedback_jobs j SET next_at=NULL,manual=false,attempts=0,
-        error='The review expired before every batch could be reconciled'
+        error='The review expired before analysis finished'
         WHERE (j.manual AND j.manual_until<=now()) OR EXISTS (SELECT 1 FROM spec_board_feedback_batches b WHERE b.job_id=j.id
           AND b.generation=j.analysis_generation AND b.provider_updated_at IS NOT DISTINCT FROM j.provider_updated_at AND b.expires_at<=now())`)
       await db.query(`DELETE FROM spec_board_feedback_batches b USING spec_board_feedback_jobs j WHERE b.job_id=j.id

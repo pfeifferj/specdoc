@@ -88,7 +88,7 @@ function serverFixture () {
   let result = { comments: [] }
   fixture.require = id => id === './model-client'
     ? { endpoint () {}, requestNotSent: () => false, modelRequest: async (url, payload, options) => { calls.push({ url, payload, options }); return result } }
-    : id === './model-budget' ? { reserveModelBudget: async (...args) => {
+    : id === './model-budget' ? { ...actualRequire(id), reserveModelBudget: async (...args) => {
       reservations.push(args)
       await onReservation()
       return { releaseTokens: async () => { refunds.push(args) } }

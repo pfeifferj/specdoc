@@ -71,6 +71,42 @@ test('an earlier exception vetoes later support and an unresolved interaction ca
   }
 })
 
+test('claim and observation budgets grow with coverage and stop at a fixed maximum', async () => {
+  const groups = Array.from({ length: 32 }, (_, i) => ({ id: `review:${i + 1}`, entries: [{ id: `review:${i + 1}`, body: 'Review the renewal rule.' }] }))
+  const evidence = { ...source, groups }
+  const claims = groups.map(g => ({ groupId: g.id, sourceId: g.id, quote: 'renewal', question: 'Does renewal require action?' }))
+  const context = batchContext(evidence, targets)
+  let count = 0
+  const model = async (bot, system, user, name, schema, tokens) => {
+    assert.equal(tokens, 16384)
+    count++
+    return count === 1 ? { claims } : { observations: claims.map((_, i) => irrelevant(`c${i + 1}`)) }
+  }
+  const first = await batchStep(model, bot, evidence, targets, context, { phase: 'claims' })
+  await batchStep(model, bot, evidence, targets, context, first.next)
+  assert.equal(count, 2)
+  await assert.rejects(batchStep(async () => ({ claims: [{ ...claims[0], question: 'x'.repeat(241) }] }),
+    bot, evidence, targets, context, { phase: 'claims' }), { code: 'batch-output' })
+})
+
+test('reconciliation growth stops before another patch batch is dispatched', async () => {
+  const groups = Array.from({ length: 8 }, (_, i) => ({ id: `review:${i + 1}`, entries: [{ id: `review:${i + 1}`, body: 'Check renewal.' }] }))
+  const files = ['one', 'two', 'three'].map(path => ({ path, patch: '@@ -0,0 +1 @@\n+' + 'x'.repeat(5000) }))
+  const evidence = { ...source, body: 'd'.repeat(150000), files, groups }
+  const context = batchContext(evidence, targets)
+  const claims = groups.map(g => ({ groupId: g.id, sourceId: g.id, quote: 'renewal', question: 'Check renewal?' }))
+  const { next } = await batchStep(async () => ({ claims }), bot, evidence, targets, context, { phase: 'claims' })
+  assert.equal(next.count, 3)
+  let calls = 0
+  const model = async () => {
+    calls++
+    return { observations: claims.map((_, i) => ({ claimId: `c${i + 1}`, status: 'supported', path: 'one',
+      quote: 'x'.repeat(1800), reason: 'Matches the final patch.' })) }
+  }
+  await assert.rejects(batchStep(model, bot, evidence, targets, context, next), { code: 'batch-incomplete' })
+  assert.equal(calls, 1)
+})
+
 test('one large hunk splits at original coordinates with enough overlap for a 2000-character final quote', () => {
   const lines = Array.from({ length: 5200 }, (_, i) => `${i} "quoted" \\ 🦋 ${'x'.repeat(30)}`)
   const patch = '@@ -12,1 +12,5200 @@ detail\n-old\n+' + lines.join('\n+')

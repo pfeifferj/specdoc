@@ -318,6 +318,23 @@ async function main () {
   }
 
   {
+    const contentPath = `/repos/${repo}/contents/spec.md?ref=${b}`
+    const f = fixture()
+    const api = createFeedbackGitHub(f.gh, { maxBytes: 100 })
+    for (const value of [
+      { type: 'file', sha: a, size: 110, encoding: 'none', content: '' },
+      { type: 'file', sha: a, encoding: 'base64', content: Buffer.alloc(103).toString('base64') },
+      Object.assign(new Error('Response too large'), { code: 'response-limit' })
+    ]) {
+      f.routes[contentPath] = value
+      await assert.rejects(api.baseline(repo, 'spec.md', b), error =>
+        error.code === 'feedback-target-limit' && error.retryable && error.message.includes('spec.md'))
+    }
+    f.routes[contentPath] = { type: 'file', sha: c, size: 6, encoding: 'base64', content: Buffer.from('# Spec').toString('base64') }
+    assert.equal((await api.baseline(repo, 'spec.md', b)).body, '# Spec')
+  }
+
+  {
     const yes = fixture()
     assert.strictEqual(await createFeedbackGitHub(yes.gh).mergedRevision(repo, 7, 'src/retry.js'), true)
     assert.strictEqual(await createFeedbackGitHub(fixture().gh).mergedRevision(repo, 7, 'specs/missing.md'), false)
@@ -325,6 +342,42 @@ async function main () {
     assert.strictEqual(await createFeedbackGitHub(unmerged.gh).mergedRevision(repo, 7, 'src/retry.js'), false)
     const removed = fixture({ [`/repos/${repo}/pulls/7/files?per_page=100&page=1`]: [{ filename: 'src/retry.js', status: 'removed' }] })
     assert.strictEqual(await createFeedbackGitHub(removed.gh).mergedRevision(repo, 7, 'src/retry.js'), false)
+  }
+
+  {
+    const files = [{ path: 'link' }, { path: 'module' }, { path: 'copy', previousPath: 'original' }, { path: 'untouched' }]
+    const entries = [
+      { path: 'link', mode: '120000', type: 'blob', sha: a },
+      { path: 'module', mode: '160000', type: 'commit', sha: a },
+      { path: 'copy', mode: '100755', type: 'blob', sha: a },
+      { path: 'untouched', mode: '100644', type: 'blob', sha: a }
+    ]
+    const statuses = ['changed', 'modified', 'copied', 'unchanged']
+    const inventory = { count: files.length, entries: files.map((file, i) => ({
+      path: file.path, sha: a, status: statuses[i], additions: 0, deletions: 0
+    })) }
+    const tree = `/repos/${repo}/git/trees/${c}`
+    const f = fixture({ [`/repos/${repo}/git/commits/${b}`]: { sha: b, tree: { sha: c } },
+      [tree]: { sha: c, tree: entries, truncated: false } })
+    const api = createFeedbackGitHub(f.gh, { maxCalls: 50 })
+    const verify = () => api.verifyFiles({ repo, mergeSha: b, files, inventory })
+    assert.equal(await verify(), 4)
+    assert.equal(f.calls.length, 2, 'symlinks and submodules are verified by tree object ID without following them')
+    for (const wrong of [{ mode: '160000', type: 'blob' }, { mode: '120000', type: 'commit' }, { sha: c }]) {
+      f.routes[tree].tree = [{ ...entries[0], ...wrong }, ...entries.slice(1)]
+      await assert.rejects(verify(), { code: 'batch-incomplete' })
+    }
+    f.routes[tree].tree = entries
+    inventory.entries[3].additions = 1
+    await assert.rejects(verify(), { code: 'batch-incomplete' })
+    const subtree = 'd'.repeat(40)
+    f.routes[tree].tree = [...entries, { path: 'old', mode: '040000', type: 'tree', sha: subtree }]
+    f.routes[`/repos/${repo}/git/trees/${subtree}`] = {
+      sha: subtree, truncated: false, tree: [{ path: 'current', sha: a, type: 'blob', mode: '100644' }]
+    }
+    const reshaped = [{ path: 'old/current', previousPath: 'old' }, { path: 'module/former' }, { path: 'link/former' }]
+    const changes = reshaped.map((file, i) => ({ path: file.path, sha: a, status: i === 0 ? 'renamed' : 'removed', additions: 0, deletions: 0 }))
+    assert.equal(await api.verifyFiles({ repo, mergeSha: b, files: reshaped, inventory: { count: 3, entries: changes } }), 3)
   }
 
   {

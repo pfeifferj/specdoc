@@ -57,7 +57,7 @@ function stable (value) {
   return value
 }
 
-function feedbackRunHash (evidence, targets, bot) {
+function feedbackRunHash (evidence, targets, bot, { includeEditorHash = true } = {}) {
   const options = modelOptionOverrides(bot)
   return crypto.createHash('sha256').update(JSON.stringify(stable({
     format: 2,
@@ -70,7 +70,7 @@ function feedbackRunHash (evidence, targets, bot) {
     merge: evidence.mergeSha,
     targets: targets.map(t => ({ id: t.id, namespace: t.namespace, topLevel: !!t.topLevel,
       canonical: { blob: t.canonical.blob, hash: t.canonical.hash, path: t.canonical.path },
-      editorHash: t.editorHash })).sort((a, b) => a.id.localeCompare(b.id)),
+      ...(includeEditorHash ? { editorHash: t.editorHash } : {}) })).sort((a, b) => a.id.localeCompare(b.id)),
     bot: { name: bot.name, model: bot.model, url: bot.url, prompt: bot.prompt || '',
       ...options }
   }))).digest('hex')

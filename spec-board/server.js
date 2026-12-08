@@ -62,7 +62,7 @@ const { createReviewReminders } = require('./review-reminders')
 const { createReviewedPublication } = require('./review-publication')
 const { endpoint: modelEndpoint, modelRequest, requestNotSent } = require('./model-client')
 const { RESPONSE_FORMATS, REASONING_EFFORTS, ENDPOINT_MODES, TOKEN_LIMIT_PARAMETERS, modelOptions, modelOptionOverrides, jsonRequest } = require('./model-output')
-const { migrateModelBudget, reserveModelBudget } = require('./model-budget')
+const { migrateModelBudget, reserveModelBudget, checkModelBudget, modelReservationTokens } = require('./model-budget')
 const { encryptSecret, decryptSecret, migrateSecrets, verifySecrets } = require('./model-credentials')
 const { WindowLimiter, BoundedCache, concurrencyLimit, boundedJson, monitoringAccess, webhookText } = require('./request-controls')
 const { assertNoCredentials } = require('./sensitive-content')
@@ -3560,15 +3560,17 @@ const REVIEW_RESPONSE_SCHEMA = {
   type: 'object', properties: { comments: { type: 'array' } }, required: ['comments']
 }
 
+const modelTriggerKey = (botName, task, subject) => `${botName}:${task}:${subject}`
+
 async function callBotJson (bot, system, user, name, schema, maxTokens, { signal, responseSchema = schema, beforeDispatch } = {}) {
   signal?.throwIfAborted()
   assertNoCredentials(system + '\n' + user)
   const request = jsonRequest(bot, system, user, name, schema, maxTokens, { responseSchema })
   modelEndpoint(bot.url, { origins: MODEL_ALLOWED_ORIGINS, allowLoopback: MODEL_ALLOW_LOOPBACK })
   const apiKey = decryptSecret(bot.api_key, bot.name)
-  const reservedTokens = Buffer.byteLength(JSON.stringify(request.payload)) + maxTokens + 1024
+  const reservedTokens = modelReservationTokens(request.payload, maxTokens)
   const reservation = await reserveModelBudget(pool, bot.budgetNamespaces || bot.namespaces || [], reservedTokens,
-    { key: `${bot.name}:${name}:${bot.budgetKey || (bot.budgetNamespaces || bot.namespaces || []).join(',')}` })
+    { key: modelTriggerKey(bot.name, name, bot.budgetKey || (bot.budgetNamespaces || bot.namespaces || []).join(',')) })
   let dispatched = false
   let result
   try {
@@ -6494,6 +6496,8 @@ async function documentationModelCall (bot, ...args) {
 
 const feedback = createFeedbackService({
   store: feedbackStore, healthState: health, gh, namespaces: NAMESPACES, roles: feedbackRoles,
+  checkBudget: (bot, job, tokens) => checkModelBudget(pool, [job.namespace], tokens,
+    { key: modelTriggerKey(bot.name, 'spec_amendments', `${job.repo}#${job.number}`) }),
   permittedTargets: ids => permittedContext(pool, ids),
   getSpecs: async () => currentVisibleSpecs(await rolesForSpecs(specsFromRows(await queryNotes(), await loadState()))), getState: loadState, getBots: loadBots,
   hashBody: spec => publishedHash(publishedBody(spec)), publicSpec: spec => publicSpecs([spec]).length > 0,
@@ -7348,13 +7352,41 @@ const server = http.createServer({ requestTimeout: 15000, headersTimeout: 10000 
   }))
 server.maxRequestsPerSocket = 100
 
+function reviewRetry (args) {
+  const [flag, namespace, sourceRepo, rawNumber, targetRepo] = args
+  const documentation = flag === '--retry-documentation'
+  if (!documentation && flag !== '--retry-feedback') return null
+  const validRepo = value => typeof value === 'string' && value.length <= 200 && /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(value)
+  const number = Number(rawNumber)
+  if (args.length !== (documentation ? 5 : 4) || !validRepo(namespace) || !validRepo(sourceRepo) ||
+      (documentation && !validRepo(targetRepo)) || !/^[1-9]\d*$/.test(rawNumber) || !Number.isSafeInteger(number) || number > 2147483647) {
+    throw new Error(`Usage: node server.js ${flag} <spec-project> <source-repo> <pr-number>${documentation ? ' <docs-repo>' : ''}`)
+  }
+  return { namespace, sourceRepo, number, ...(documentation ? { targetRepo } : {}) }
+}
+
 if (require.main === module) {
   const timers = []
   const database = require('./database-admin')
-  const migrateOnly = process.argv.includes('--migrate')
+  const args = process.argv.slice(2)
+  const migrateOnly = args.length === 1 && args[0] === '--migrate'
+  const retryOnly = args[0] === '--retry-feedback' || args[0] === '--retry-documentation'
   const developmentMigration = process.env.SPECDOC_AUTO_MIGRATE === 'true'
   const initialize = async () => {
+    const retry = reviewRetry(args)
+    if (args.length && !migrateOnly && !retry) throw new Error('Unknown board command. Use --migrate, --retry-feedback or --retry-documentation.')
     if (developmentMigration && process.env.NODE_ENV !== 'development') throw new Error('SPECDOC_AUTO_MIGRATE requires NODE_ENV=development')
+    if (retry) {
+      try {
+        if (!retry.targetRepo && (!githubEnabled || !SETTINGS_ENABLED)) throw new Error('Implementation feedback requires GitHub and board sign-in to be configured.')
+        await database.verifyRuntime(pool, { allowMigrationRole: developmentMigration })
+        const service = retry.targetRepo ? documentation : feedback
+        const result = await service.backfill(retry)
+        if (!result.queued) throw new Error('This job is already running, has a publication intent, or has no retryable assessment.')
+        console.log(`Queued ${retry.sourceRepo}#${retry.number} for ${retry.targetRepo || retry.namespace}.`)
+      } finally { await pool.end() }
+      return
+    }
     if (migrateOnly || developmentMigration) {
       await withAdvisoryLock(true, async () => {
         await database.assertMigrationTarget(pool)
@@ -7375,7 +7407,7 @@ if (require.main === module) {
     await refreshSnapshot()
   }
   lifecycle.track(initialize().then(() => {
-    if (migrateOnly) return
+    if (migrateOnly || retryOnly) return
     if (lifecycle.stopping) return
     server.listen(PORT, () => console.log(`spec-board on :${PORT}`))
     const preflight = () => lifecycle.track(runPreflight()).catch(error => console.error('preflight:', error.message))
@@ -7385,7 +7417,8 @@ if (require.main === module) {
     tick()
   })).catch(error => {
     if (!lifecycle.stopping) {
-      console.error('startup:', error)
+      if (retryOnly) console.error('Review retry:', error.message)
+      else console.error('startup:', error)
       process.exit(1)
     }
   })
@@ -7405,6 +7438,7 @@ if (require.main === module) {
 } else {
   module.exports = { appendReply, botEdit, tokenHash, placeProposals, retagInReview, recoverPublication, takeSnapshot, applySnapshotPlan, loadNoteSnapshots, snapshotBody, migrateSnapshotIntegrity, currentPublicNote, withTx, upsertState, enqueueEmails, basicPage, settingsPage, botsPage, privacyPage, unsubGet, roadmapCheckpoint, render, frontmatter, metaTags, recordedApprovals, countApprovals, snapshotPlan, voidedApprovals, revisionNote, resolveSnapshotRef, defaultFrom, changesPage, resolveCritic, fenceRanges, countCommentThreads, countSuggestions, commentAnchorHash, threadAnchors, reviewHash, injectComments, callBot, botFailed, REVIEW_SYSTEM, validateBot, specsFromRows, applyRoles, quorumMet, canApprove, canPublish, relationsValid, supersessionTarget, parseSpecRelations, commitPrefix, buildBoard, slug, numberedSlug, normSpecsDir, stripFrontmatter, specAbstract, implementsRefs, specRef, dependsOnRefs, specGraph, specRefTarget, noteRecord, mermaidMap, mapPage, namespaceMapDoc, clientIp, rateLimited, specPage, encodeCursor, specsGet, specGet, revisionsGet, revisionGet, specSummary, specList, revisionList, checkpointTags, checkpointBlockers, checkpointChanges, parseSummary, CHANGELOG_SYSTEM, checkpointMessage, checkpointsPage, inBatches, overlapCorpus, openSpecPr, revisionPlan, lockPlan, publishedBody, publishedHash, publicSpecs, shiftAuthorship, commentReviewers, reviewContext, reviewPeers, reviewLookup, refResolver, splitFindings, mergePr, renderDigest, emailFooter, profileEmail, resolveRecipients, signToken, verifyToken }
   module.exports.publishedDeltas = publishedDeltas
+  module.exports.reviewRetry = reviewRetry
   Object.assign(module.exports, { reviewCurrentSource, reviewPolicy, authorizeReview, prepareReviewAuthorization, reviewRecord,
     pendingReviewSource, pendingReviewRecipients, retractApprovalRecord, endApprovalRound, proposalMatches, proposalSummaryHtml,
     reviewStore, authorizePublication, publishReviewedSpec, summaryBaseline })

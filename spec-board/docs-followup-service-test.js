@@ -37,7 +37,7 @@ function fixture () {
     async refundBudgetAttempt () { f.events.push('refund'); return --f.modelAttempts },
     async replan (job, configHash, delayed) { f.replanned = true; f.delayed = delayed; f.configHash = configHash; f.phase = 'inspect' },
     async defer (job, error) { f.deferred = error.code || 'unavailable'; f.retryAt = error.retryAt },
-    async enqueue (scope, number) { f.enqueued = { scope, number } },
+    async enqueue (scope, number) { f.enqueued = { scope, number }; return true },
     async status () { return { pending: 1 } }
   }
   f.service = createDocsFollowupService({ store, targets: f.targets, roles: async (namespace, fresh) => {
@@ -330,7 +330,7 @@ async function main () {
   {
     const f = fixture()
     await assert.rejects(f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'unrelated/repo', number: 4 }), { code: 'docs-scope-unavailable' })
-    await f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'team/app', number: 4 })
+    assert.deepEqual(await f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'team/app', number: 4 }), { queued: true })
     assert.equal(f.enqueued.number, 4)
     assert.equal(f.enqueued.scope.sourceRepo, 'team/app')
   }

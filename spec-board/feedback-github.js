@@ -1,6 +1,6 @@
 const crypto = require('crypto')
 const { implementsRefs } = require('./refs')
-const { readGitTree } = require('./git-tree')
+const { readGitTree, gitFileEntry } = require('./git-tree')
 
 const DAY = 86400000
 const WINDOW = 30 * DAY
@@ -321,7 +321,7 @@ function createFeedbackGitHub (gh, options = {}) {
     }
     const files = changed.map(file => {
       const path = filePath(file.filename)
-      if (typeof file.patch !== 'string') throw failure('incomplete', 'A final changed-file patch is unavailable')
+      if (typeof file.patch !== 'string') throw failure('incomplete', `GitHub did not supply a final text patch for ${path}`)
       let additions = 0
       let deletions = 0
       let inHunk = false
@@ -331,7 +331,7 @@ function createFeedbackGitHub (gh, options = {}) {
         else if (inHunk && line.startsWith('-')) deletions++
       }
       if ((Number.isInteger(file.additions) && file.additions !== additions) || (Number.isInteger(file.deletions) && file.deletions !== deletions)) {
-        throw failure('incomplete', 'A final changed-file patch is truncated')
+        throw failure('incomplete', `The final text patch for ${path} is truncated`)
       }
       return { path, patch: file.patch, ...(file.previous_filename ? { previousPath: filePath(file.previous_filename) } : {}) }
     }).sort((a, b) => a.path.localeCompare(b.path))
@@ -344,6 +344,7 @@ function createFeedbackGitHub (gh, options = {}) {
   async function verifyFiles (evidence, start = 0) {
     const { repo, mergeSha, files, inventory } = evidence
     const incomplete = () => failure('batch-incomplete', 'The final file patches could not be verified against the merge tree')
+    const absentFile = entry => !entry || (entry.type === 'tree' && entry.mode === '040000')
     if (inventory?.count !== files.length || inventory.entries?.length !== files.length) throw incomplete()
     if (!Number.isInteger(start) || start < 0 || start > files.length) throw incomplete()
     const end = Math.min(maxCalls, calls + 32)
@@ -364,14 +365,23 @@ function createFeedbackGitHub (gh, options = {}) {
     return i
 
     async function verifyFile (file, item, lookup) {
-      if (item.path !== file.path || !sha(item.sha) || !['added', 'modified', 'removed', 'renamed'].includes(item.status) ||
+      if (item?.path !== file.path || !sha(item.sha) ||
           !Number.isSafeInteger(item.additions) || item.additions < 0 || !Number.isSafeInteger(item.deletions) || item.deletions < 0) throw incomplete()
+      if (!['added', 'modified', 'removed', 'renamed', 'copied', 'changed', 'unchanged'].includes(item.status)) {
+        throw failure('batch-incomplete', `The change status for ${file.path} is unsupported`)
+      }
       const entry = await lookup(file.path)
       if (item.status === 'removed') {
-        if (entry || item.additions !== 0) throw incomplete()
-      } else if (entry?.sha !== item.sha || entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) ||
-          (item.status === 'added' && item.deletions !== 0)) throw incomplete()
-      if (item.status === 'renamed' && (!file.previousPath || await lookup(file.previousPath))) throw incomplete()
+        if (!absentFile(entry) || item.additions !== 0) throw incomplete()
+        return
+      }
+      if (entry?.sha !== item.sha || (item.status === 'added' && item.deletions !== 0) ||
+          (item.status === 'unchanged' && (item.additions !== 0 || item.deletions !== 0))) throw incomplete()
+      if (!gitFileEntry(entry)) {
+        throw failure('batch-incomplete', `The merge-tree entry type or mode for ${file.path} is unsupported`)
+      }
+      if (item.status === 'renamed' && (!file.previousPath || !absentFile(await lookup(file.previousPath)))) throw incomplete()
+      if (item.status === 'copied' && file.previousPath === file.path) throw incomplete()
     }
   }
 
@@ -388,15 +398,21 @@ function createFeedbackGitHub (gh, options = {}) {
       if (!sha(head?.sha)) throw failure('incomplete', 'Spec repository default-branch commit is unavailable', true)
       commit = head.sha
     }
-    const file = await get(`/repos/${namespace}/contents/${encodedPath(path)}?ref=${commit}`)
+    let file
+    try { file = await get(`/repos/${namespace}/contents/${encodedPath(path)}?ref=${commit}`) } catch (error) {
+      if (error.collectionLimit) throw failure('feedback-target-limit', `The response for canonical spec ${path} exceeds the GitHub transport limit`, true)
+      throw error
+    }
+    const tooLarge = () => failure('feedback-target-limit', `Canonical spec ${path} exceeds the ${maxBytes}-byte feedback limit`, true)
+    if (file?.size > maxBytes) throw tooLarge()
     if (!file || file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' || !sha(file.sha)) {
       throw failure('incomplete', 'Canonical spec content is unavailable', true)
     }
-    if (file.size > maxBytes || file.content.length > maxBytes * 2) throw failure('batch-incomplete', 'Canonical spec exceeds the feedback byte limit')
+    if (file.content.length > maxBytes * 2) throw tooLarge()
     const encoded = file.content.replace(/\s/g, '')
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw failure('incomplete', 'Invalid canonical spec encoding')
     const bytes = Buffer.from(encoded, 'base64')
-    if (bytes.length > maxBytes) throw failure('batch-incomplete', 'Canonical spec exceeds the feedback byte limit')
+    if (bytes.length > maxBytes) throw tooLarge()
     if (Number.isInteger(file.size) && file.size !== bytes.length) throw failure('incomplete', 'Canonical spec content is incomplete')
     let body
     try { body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { throw failure('incomplete', 'Canonical spec is not UTF-8 Markdown') }
