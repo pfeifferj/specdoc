@@ -499,19 +499,43 @@ function applyRoles (spec, roles) {
 }
 
 // Only receipts for the current candidate and policy contribute to quorum.
-function countApprovals (spec) {
+function countApprovals (spec, suspended) {
   const current = spec.candidate
   const receipts = (spec.approvalReceipts || []).filter(row => current && row.provider === 'github' && githubSubject(row.subject) &&
-    row.candidate_hash === current.hash && row.policy_hash === current.policy)
+    !suspended?.has(row.subject) && row.candidate_hash === current.hash && row.policy_hash === current.policy)
   const approved = new Set(receipts.map(row => row.subject))
   spec.approvals = (spec.approverPrincipals || []).filter(entry => approved.has(entry.subject)).length
-  spec.missingApprovers = (spec.approverPrincipals || []).filter(entry => !approved.has(entry.subject)).map(entry => entry.login)
+  const missing = (spec.approverPrincipals || []).filter(entry => !suspended?.has(entry.subject) && !approved.has(entry.subject))
+  spec.missingApprovers = missing.map(entry => entry.login)
+  spec.missingApproverSubjects = missing.map(entry => entry.subject)
   spec.approvedBy = receipts.map(row => row.label)
 }
 
 function quorumMet (spec) {
   if (spec.rolesUnknown) return false
   return spec.required === 0 || spec.approvals >= spec.required
+}
+
+function acceptingApprovals (spec, state) {
+  return spec.validNamespace && spec.admitted && publicationCandidate.publicPermission(spec.permission) &&
+    !spec.rolesUnknown && spec.required > 0 && !state?.superseded_at && REVIEW_STATUSES.has(COLUMNS[laneIdx(spec, state)].tag)
+}
+
+function pendingApprovalSubjects (spec, state) {
+  return acceptingApprovals(spec, state) && !quorumMet(spec) ? (spec.missingApproverSubjects || []) : []
+}
+
+function filterReviewBoard (specs, state, params, who) {
+  const chips = (params.get('chips') || '').split(',')
+  // The editor account can filter public cards. Only a board session can grant access.
+  const subject = githubSubject(who ? who.subject : params.get('reviewSubject'))
+  if (!chips.includes('review') || !subject) return { specs, key: '' }
+  const mine = chips.includes('mine') ? String(who ? who.login : params.get('mineLogin') || '').toLowerCase() : ''
+  const person = (params.get('person') || '').toLowerCase()
+  const mentionsPerson = spec => spec.authorLogin === person || spec.approvers.some(login => login.toLowerCase() === person)
+  const matches = specs.filter(s => pendingApprovalSubjects(s, state.get(s.id)).includes(subject) ||
+    (mine && s.authorLogin === mine) || (person && mentionsPerson(s)))
+  return { specs: matches, key: [subject, mine, person].join('|'), person: person && matches.some(mentionsPerson) ? person : '' }
 }
 
 // A spec only counts as approved once quorum is met, every CriticMarkup comment
@@ -554,6 +578,7 @@ function buildBoard (specs, state) {
     const ageDays = (Date.now() - new Date(s.changed).getTime()) / 86400000
     buckets[idx].push({
       ...s,
+      pendingApprovalSubjects: pendingApprovalSubjects(s, st),
       pr: st && st.pr_number,
       prState: (st && st.pr_state) || 'open',
       revPr: st && st.revision_pr,
@@ -1017,6 +1042,8 @@ function render (buckets, q, ns, planning = {}) {
   for (const [key, value] of Object.entries({ ns, q, milestone: planning.milestone, implementer: planning.implementer })) {
     if (value) filters.set(key, value)
   }
+  const empty = !buckets.some(b => b.length)
+  const filtered = filters.size > 0 || !!planning.reviewFilter
   // The view to come back to after a save. Stage, person, chips, layout and
   // implemented are the browser's own state: board.js restores them on the next
   // load and writes them back into the address, so a copy taken at render time
@@ -1038,16 +1065,16 @@ function render (buckets, q, ns, planning = {}) {
   const coldProjects = []
   const emptyProjects = []
   const cols = COLUMNS.map((col, i) => {
-    // Approvals start at Ready for review: navCounts() and the To review chip
-    // count from this floor, so the card has to carry its approvers from it too.
     const reviewing = i >= READY_IDX
     const cards = buckets[i].map(c => {
       const met = quorumMet(c)
+      const approvalTitle = met ? 'Approval requirement met' : c.pendingApprovalSubjects?.length
+        ? 'Waiting on: ' + c.missingApprovers.join(', ') : 'Approvals for the current version'
       const approval = !reviewing ? '' : c.rolesUnknown
         ? '<span class="badge warning">Reviewers unavailable</span>'
         : c.required === 0
           ? '<span class="meta">No approvals required</span>'
-          : `<span class="approvals${met ? ' met' : ''}" title="${esc(met ? 'Approval requirement met' : 'Waiting on: ' + (c.missingApprovers || []).join(', '))}">${c.approvals}/${c.required} approved</span>`
+          : `<span class="approvals${met ? ' met' : ''}" title="${esc(approvalTitle)}">${c.approvals}/${c.required} approved</span>`
       const tags = [
         c.namespace && (!ns || !c.validNamespace) && `<span class="ns${c.validNamespace ? '' : ' ns-bad'}" title="${esc(c.validNamespace ? 'Project' : 'Unknown project, PR flow disabled')}">${esc(c.namespace)}</span>`,
         c.topLevel ? `<span title="Constraints every spec in the repo inherits">${TOP_AREA}</span>` : c.category && `<span>${esc(c.category)}</span>`,
@@ -1119,12 +1146,11 @@ function render (buckets, q, ns, planning = {}) {
         (c.pr || i === IMPLEMENTED_IDX) && `<a href="${esc(BASE_URL)}/new/spec?namespace=${encodeURIComponent(c.namespace)}&amp;supersedes=${encodeURIComponent(c.pr || c.id)}">Replace this spec</a>`
       ].filter(Boolean)
       const menu = actions.join('')
-      const reviewLogins = reviewing ? c.missingApprovers.map(a => a.toLowerCase()).join(' ') : ''
       const date = dated ? `<time datetime="${esc(changed.toISOString())}" title="${esc(changed.toISOString())}">${esc(relTime(c.changed))}</time>` : ''
       const meta = [...tags, ...links,
         `<span${c.editor && c.editor !== c.author ? ` title="Last edited by ${esc(c.editor)}"` : ''}>${c.author ? esc(c.author) : 'No author'}</span>`,
         date].filter(Boolean).join('')
-      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc(reviewLogins)}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}">
+      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}">
         <h3><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
         ${review ? `<div class="review-state">${review}</div>` : ''}
         <div class="card-meta">${meta}</div>
@@ -1139,6 +1165,7 @@ function render (buckets, q, ns, planning = {}) {
   }).join('')
 
   const people = new Set()
+  if (planning.reviewPerson) people.add(planning.reviewPerson)
   for (const bucket of buckets) for (const spec of bucket) {
     if (spec.authorLogin) people.add(spec.authorLogin)
     for (const approver of spec.approvers) people.add(approver.toLowerCase())
@@ -1229,9 +1256,9 @@ function render (buckets, q, ns, planning = {}) {
   <div class="board-summary">
     <span id="result-count" role="status" tabindex="-1">${total} ${total === 1 ? 'spec' : 'specs'}</span>
   </div>
-  <div class="board">${cols}</div>
-  <div class="empty-board" id="no-matches"${!buckets.some(b => b.length) && filters.size ? '' : ' hidden'}><h2 id="no-matches-title">No specs match these filters</h2><p>Try another stage, show implemented specs, or clear your filters.</p><a href="/" data-clear-filters>Clear filters</a></div>
-  <div class="empty-board" id="no-specs"${!buckets.some(b => b.length) && !filters.size ? '' : ' hidden'}><h2>Your specifications start here</h2><p>Create a spec to bring an idea into review.</p><a class="button primary" href="${newHref('')}">New feature spec</a></div>
+  <div class="board" data-review-filter="${esc(planning.reviewFilter || '')}"${planning.paginated ? ' data-paginated' : ''}>${cols}</div>
+  <div class="empty-board" id="no-matches"${empty && filtered ? '' : ' hidden'}><h2 id="no-matches-title">No specs match these filters</h2><p>Try another stage, show implemented specs, or clear your filters.</p><a href="/" data-clear-filters>Clear filters</a></div>
+  <div class="empty-board" id="no-specs"${empty && !filtered ? '' : ' hidden'}><h2>Your specifications start here</h2><p>Create a spec to bring an idea into review.</p><a class="button primary" href="${newHref('')}">New feature spec</a></div>
 `, { page: 'board', ns, who: planning.who, actions: newSpec })
 }
 
@@ -1283,9 +1310,11 @@ async function loadSnapshots () {
   return map
 }
 
-// Note id to the logins with a recorded approval, in click order.
-async function loadApprovals () {
-  const { rows } = await pool.query("SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject FROM spec_board_snapshots WHERE kind = 'approval' ORDER BY id")
+// Original approval receipts, grouped by note in click order.
+async function loadApprovals (noteIds, db = pool) {
+  const scope = noteIds ? ' AND note_id=ANY($1::text[])' : ''
+  const { rows } = await db.query(`SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject
+    FROM spec_board_snapshots WHERE kind = 'approval'${scope} ORDER BY id`, noteIds ? [noteIds] : [])
   const map = new Map()
   for (const r of rows) {
     if (!map.has(r.note_id)) map.set(r.note_id, [])
@@ -3278,16 +3307,47 @@ async function currentPublicNote (id, db = pool) {
 
 async function currentVisibleSpecs (specs, db = pool) {
   if (!specs.length) return []
-  const { rows } = await db.query(`SELECT shortid FROM "Notes" WHERE shortid=ANY($1::text[])
+  const { rows } = await db.query(`SELECT shortid, permission FROM "Notes" WHERE shortid=ANY($1::text[])
     AND (permission IS NULL OR permission IN ('freely', 'editable', 'locked'))
     AND NOT EXISTS (SELECT 1 FROM spec_board_moderation_notes m WHERE m.note_id="Notes".shortid AND m.state='hidden')`, [specs.map(s => s.id)])
-  const visible = new Set(rows.map(r => r.shortid))
-  return specs.filter(s => visible.has(s.id))
+  const permissions = new Map(rows.map(r => [r.shortid, r.permission]))
+  return specs.filter(s => permissions.has(s.id)).map(spec => {
+    const permission = permissions.get(spec.id)
+    if (!Object.hasOwn(spec, 'permission') || permission === spec.permission) return spec
+    const current = { ...spec, permission }
+    if (spec.candidate && publicationCandidate.publicPermission(permission) !== publicationCandidate.publicPermission(spec.permission)) {
+      current.candidate = publicationCandidate.candidate(current, stripFrontmatter(current.content || ''))
+      countApprovals(current)
+    }
+    return current
+  })
 }
 
-async function visibleSnapshot () {
+async function currentBoardApprovals (specs, state, db = pool) {
+  const reviewing = specs.filter(spec => acceptingApprovals(spec, state.get(spec.id)))
+  if (!reviewing.length) return specs
+  const subjects = new Set(reviewing.flatMap(spec => [spec.ownerSubject, ...spec.approverPrincipals.map(person => person.subject)]))
+  const [receipts, { rows }] = await Promise.all([
+    loadApprovals(reviewing.map(spec => spec.id), db),
+    db.query("SELECT subject FROM spec_board_moderation_accounts WHERE provider='github' AND state='suspended' AND subject=ANY($1::text[])", [[...subjects]])
+  ])
+  const suspended = new Set(rows.map(row => row.subject))
+  const updates = new Map()
+  for (const spec of reviewing) {
+    const current = { ...spec, approvalReceipts: receipts.get(spec.id) || [] }
+    countApprovals(current, suspended)
+    current.staleApprovals = current.approvalReceipts.filter(row => !suspended.has(row.subject) &&
+      (row.candidate_hash !== current.candidate.hash || row.policy_hash !== current.candidate.policy)).map(row => row.label)
+    if (suspended.has(spec.ownerSubject)) current.missingApproverSubjects = []
+    updates.set(spec.id, current)
+  }
+  return specs.map(spec => updates.get(spec.id) || spec)
+}
+
+async function visibleSnapshot (forBoard = false) {
   const cached = snapshot
-  const specs = await attachOpenDiscussions(await currentVisibleSpecs(cached.specs))
+  const visible = await currentVisibleSpecs(cached.specs)
+  const specs = await attachOpenDiscussions(forBoard ? await currentBoardApprovals(visible, cached.state) : visible)
   const ids = new Set(specs.map(s => s.id))
   const state = new Map([...cached.state].filter(([id]) => ids.has(id)))
   return { ...cached, specs, state, graph: specGraph(specs, state) }
@@ -4931,9 +4991,11 @@ function readBody (req, limit = 100000) {
 }
 
 const session = req => {
+  if (Object.hasOwn(req, 'boardSession')) return req.boardSession
   const who = verifyToken(parseCookies(req).sb_session)
-  return who && who.purpose === 'board-session' && who.provider === 'github' && githubSubject(who.subject) &&
+  req.boardSession = who && who.purpose === 'board-session' && who.provider === 'github' && githubSubject(who.subject) &&
     typeof who.login === 'string' && Number.isFinite(who.authenticatedAt) ? who : null
+  return req.boardSession
 }
 const csrfToken = who => {
   if (!who || typeof who !== 'object') throw new Error('CSRF requires a session identity')
@@ -5735,21 +5797,22 @@ async function botsPost (req, res) {
   redirect(res, '/bots?saved=1')
 }
 
-// Nav pill: specs still waiting on the signed-in login's approval.
-function navCounts (who) {
-  if (!who) return {}
-  const subject = who.provider === 'github' && githubSubject(who.subject)
-  const board = snapshot.specs.filter(s => {
-    const st = snapshot.state.get(s.id)
-    const idx = laneIdx(s, st)
-    return !(st && st.superseded_at) && idx >= READY_IDX && idx < IMPLEMENTED_IDX &&
-      subject && (s.approverPrincipals || []).some(p => p.subject === subject) &&
-      !(s.approvalReceipts || []).some(row => row.subject === subject && row.candidate_hash === s.candidate?.hash && row.policy_hash === s.candidate?.policy)
-  }).length
-  return { board }
+async function loadApprovalCounts (who, boardView) {
+  const view = boardView || snapshot
+  let specs = view.specs
+  if (!boardView) {
+    const candidates = specs.filter(spec => REVIEW_STATUSES.has(COLUMNS[spec.statusIdx].tag) &&
+      spec.approverPrincipals?.some(person => person.subject === who.subject))
+    specs = await currentBoardApprovals(await currentVisibleSpecs(candidates), view.state)
+  }
+  const pending = specs.filter(spec => pendingApprovalSubjects(spec, view.state.get(spec.id)).includes(who.subject))
+  who.approvalCounts = new Map([['', pending.length]])
+  for (const spec of pending) {
+    who.approvalCounts.set(spec.namespace, (who.approvalCounts.get(spec.namespace) || 0) + 1)
+  }
 }
 
-function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '', counts = navCounts(who) } = {}) {
+function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '', counts = { board: who?.approvalCounts?.get(ns) } } = {}) {
   const context = ns ? '?ns=' + encodeURIComponent(ns) : ''
   // 'board-prose' stands in the board's place in the nav with the prose
   // layout. The board stylesheet and script both need the lanes, so only
@@ -5759,7 +5822,7 @@ function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '
   // Its own link, so the count leads to the specs it counts rather than to the
   // whole board.
   const boardPill = counts.board
-    ? `<a class="pill" href="/?chips=review${ns ? '&amp;ns=' + encodeURIComponent(ns) : ''}" aria-label="${counts.board} specs waiting for your approval" title="${counts.board} specs are waiting for your approval">${counts.board}</a>`
+    ? `<a class="pill" href="/?chips=review${ns ? '&amp;ns=' + encodeURIComponent(ns) : ''}" aria-label="${counts.board} ${counts.board === 1 ? 'spec' : 'specs'} waiting for your approval" title="${counts.board} ${counts.board === 1 ? 'spec is' : 'specs are'} waiting for your approval">${counts.board}</a>`
     : ''
   const signin = SETTINGS_ENABLED && !who ? '<a class="button signin" data-signin href="/login">Sign in</a>' : ''
   const adminLinks = (isAdmin(who) ? navLink('bots', '/bots', 'Review bots') + navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
@@ -5779,7 +5842,7 @@ ${STATIC['/theme/icon.svg'] ? `<link rel="icon" type="image/svg+xml" href="/them
 <title>${esc(title)} · ${esc(deployment.name)}</title>
 <link rel="stylesheet" href="/ui.css?v=${BOARD_ASSET_VERSION}">
 ${page === 'board' ? `<link rel="stylesheet" href="/board.css?v=${BOARD_ASSET_VERSION}">
-<script src="/board.js?v=${BOARD_ASSET_VERSION}" data-me-url="${esc(BASE_URL)}/me" data-login="${who ? esc(String(who.login).toLowerCase()) : ''}" defer></script>
+<script src="/board.js?v=${BOARD_ASSET_VERSION}" data-me-url="${esc(BASE_URL)}/me" data-login="${who ? esc(String(who.login).toLowerCase()) : ''}" data-subject="${esc(who?.subject || '')}" defer></script>
 <noscript><style>.implemented[hidden] { display: block !important; } #result-count { display: none; }</style></noscript>` : ''}
 ${deployment.themeDir ? `<link rel="stylesheet" href="/theme/theme.css?v=${BOARD_ASSET_VERSION}">` : ''}
 <script src="/shell.js?v=${BOARD_ASSET_VERSION}" defer></script>
@@ -5869,7 +5932,7 @@ function privacyPage (who = null) {
   <p>When documentation follow-ups are enabled, SpecDoc sends complete patches, final public file contents and the selected documentation to the configured model endpoint. Changes that exceed the evidence limits stop before that request. SpecDoc may open a documentation pull request, request the author's review and comment its link on the source pull request. It does not merge the proposed update. Unfinished work stops after 30 days. Stored source text, documentation and proposals are cleared 90 days after the job finishes or stops; repository, commit, pull-request and comment identifiers remain to prevent duplicate delivery.</p>
   <p>A board admin can issue a bot a token instead of, or as well as, an endpoint. Whoever holds the token can read the raw text of public notes in that bot's projects, including review threads, and write comments, replies and suggestions into them under the bot's name, the same way the review bots do. The model behind a token runs wherever its holder runs it, typically on their own machine, and the board does not see where the text goes. The board stores only a hash of the token; revoking it on the bots page ends access.</p>
   <h2>Browser preferences</h2>
-  <p>My specs and To review use the GitHub login of your signed-in board account. If you are signed out of the board, your browser can read your editor account's username to apply these filters.</p>
+  <p>My specs uses your account's login. To review uses its numeric GitHub ID. If you are signed out of the board, your browser reads these details from your editor account. When filtering across pages with the editor account, the board URL includes the GitHub ID and, if My specs is also selected, the login.</p>
   <p>The board keeps your layout, stage visibility and personal filter choices in your browser's local storage. In that tab's session storage it keeps the text you type into the board's filter box, and the ids of the specs its activity check reports as changed, so that pressing Refresh or changing a filter loses neither. These stay in that browser and are not stored in your account. Clear this site's browser data to remove them; what session storage holds also goes when the tab closes.</p>
   <p>The layout, stage and personal filter choices are also written into the page address, so that a link you copy shows the board as you left it. They are sent to the board with every page load and with the check it makes for new activity every 30 seconds, and appear in its request logs; the person filter carries a login name. Text typed into the filter box narrows the page in your browser. It reaches the board, and the address, only when you search the full text. Remove filters from the address before sharing a link if you would rather not pass them on.</p>
   <h2>Retention</h2>
@@ -6754,6 +6817,7 @@ const reviewService = createReviewService({ store: reviewStore, loadSource: revi
 
 async function discussionSourceGet (req, res, url, threadId, sourceNoteId) {
   if (reviewLimited(req)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
+  const who = session(req)
   const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store',
     'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff', 'Referrer-Policy': 'no-referrer' }
   try {
@@ -6763,10 +6827,10 @@ async function discussionSourceGet (req, res, url, threadId, sourceNoteId) {
     res.writeHead(200, headers).end(basicPage('Discussion source', `<h1>${esc(source.title)}</h1>
       <p>Source saved with <a href="${esc(spec.url)}#discussion-${esc(threadId)}">Discussion ${esc(threadId)}</a>.</p>
       <p>Revision <code>${esc(source.contentHash)}</code></p><blockquote>${esc(source.quote)}</blockquote>
-      <pre class="discussion-source">${esc(source.body)}</pre>`))
+      <pre class="discussion-source">${esc(source.body)}</pre>`, { who, ns: spec.namespace }))
   } catch (error) {
     const status = [400, 404, 409].includes(error.status) ? error.status : 503
-    res.writeHead(status, headers).end(basicPage('Discussion source unavailable', '<h1>Source unavailable</h1><p>Both linked specs must be publicly available to read this source.</p>'))
+    res.writeHead(status, headers).end(basicPage('Discussion source unavailable', '<h1>Source unavailable</h1><p>Both linked specs must be publicly available to read this source.</p>', { who }))
   }
 }
 
@@ -7107,6 +7171,16 @@ async function handleRequest (req, res) {
     // abuse of the OAuth and settings paths.
     if (rateLimited(req)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
     if (lifecycle.stopping) { res.writeHead(503, { 'Retry-After': '5' }).end('server draining'); return }
+    const boardRoute = url.pathname === '/' || url.pathname === '/index.html'
+    let boardView
+    if (SETTINGS_ENABLED && !url.pathname.startsWith('/api/') &&
+        !['/login', '/logout', '/auth/github', '/auth/github/callback'].includes(url.pathname)) {
+      const who = session(req)
+      if (who) {
+        if (boardRoute) boardView = await visibleSnapshot(true)
+        await loadApprovalCounts(who, boardView).catch(error => console.error('approval count:', error.message))
+      }
+    }
     if (url.pathname === '/admin/cli/authorize' ||
         /^\/api\/admin\/edits\/(?:authorize|status|cancel)$/.test(url.pathname) ||
         /^\/api\/admin\/specs\/[\w-]{7,14}\/edit$/.test(url.pathname)) {
@@ -7159,9 +7233,9 @@ async function handleRequest (req, res) {
       res.writeHead(429, { 'Retry-After': '10' }).end('slow down')
       return
     }
-    const contentRoute = url.pathname === '/' || url.pathname === '/index.html' || url.pathname === '/map' ||
+    const contentRoute = boardRoute || url.pathname === '/map' ||
       /^\/(?:changes|spec|api\/specs|api\/note|api\/bot)(?:\/|$)/.test(url.pathname)
-    const view = contentRoute ? await visibleSnapshot() : null
+    const view = contentRoute ? (boardView || await visibleSnapshot(boardRoute)) : null
     if (url.pathname === '/roadmap' || url.pathname === '/roadmap/users' || url.pathname === '/api/roadmap' || url.pathname === '/api/milestones' || url.pathname.startsWith('/api/milestones/')) {
       await roadmapService.handle(req, res, url)
       return
@@ -7333,6 +7407,12 @@ async function handleRequest (req, res) {
     let specs = filterPlanningSpecs(allPlannedSpecs, planning, planning.who)
     if (ns) specs = specs.filter(s => s.namespace === ns)
     if (ql) specs = specs.filter(s => s.title.toLowerCase().includes(ql) || (s.content || '').toLowerCase().includes(ql))
+    specs = specs.filter(s => !view.state.get(s.id)?.superseded_at)
+    planning.paginated = specs.length > 200
+    const reviewed = filterReviewBoard(specs, view.state, url.searchParams, planning.who)
+    planning.reviewFilter = reviewed.key
+    planning.reviewPerson = reviewed.person
+    specs = reviewed.specs
     const page = Math.max(1, Math.min(1000000, Number.parseInt(url.searchParams.get('page'), 10) || 1))
     const total = specs.length
     specs = specs.slice((page - 1) * 200, page * 200)

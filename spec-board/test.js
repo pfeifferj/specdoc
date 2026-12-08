@@ -357,7 +357,7 @@ assert.strictEqual(shown[3][0].revPr, undefined) // absent until one is publishe
     approvers: ['alice', 'bob'], 'approvals-required': 2
   })
   const col = /<section class="col" data-status="ready-for-review"[\s\S]*?<\/section>/.exec(render(buildBoard([spec], new Map()), '', ''))[0]
-  assert.ok(col.includes('data-review="bob"'), col)
+  assert.ok(col.includes(`data-review="${subjectFor('bob')}"`), col)
   assert.ok(col.includes('title="Waiting on: bob"'), col)
   assert.ok(col.includes('1/2 approved'), col)
 }

@@ -4,6 +4,8 @@
 
 ### changes
 
+- the board's approval count and **To review** show specs in the selected project
+  that still need approval from your account.
 - board administrators can submit locked-spec corrections from the cli with
   authorization for the exact edit and recovery after an interrupted save.
 - board administrators can edit locked specs with a recorded reason. the edit
