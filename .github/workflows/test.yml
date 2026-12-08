@@ -213,6 +213,11 @@ jobs:
       - name: install editor dependencies
         working-directory: ${{ runner.temp }}/critic
         run: corepack yarn install --immutable
+      - name: build the SQLite binding from source
+        working-directory: ${{ runner.temp }}/critic
+        run: |
+          node_prefix=$(node -p 'require("node:path").resolve(process.execPath, "../..")')
+          node node_modules/node-gyp/bin/node-gyp.js rebuild --directory=node_modules/sqlite3 --nodedir="$node_prefix" --jobs=2
       - name: verify dependency audit gate
         run: node --test hack/check-editor-audit-test.cjs
       - name: audit all editor dependencies
