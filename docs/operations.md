@@ -365,10 +365,16 @@ disabling feedback for a project clears its saved batch progress. removing
 the board's GitHub or settings integration also clears that progress. an
 explicit historical review has up to 30 days to finish its batches.
 
-a placed proposal is a suggestion in the note; accepting or rejecting it there
-is the decision, and the board keeps no separate record of it. proposal
-payloads expire 90 days after placement. feedback tables are covered by the
-ordinary database backup.
+board schema 11 links amendments to native spec discussions. run the board
+migration and deploy the matching editor. eligible proposals still waiting
+for placement gain discussions when the worker picks them up. previously
+delivered suggestions keep their existing decision history.
+
+the proposal payload expires 90 days after its decision. the Discussion and
+its replies retain the normal discussion history. resolving it clears its
+publication block and cancels a pending inline suggestion. authors can still
+act on suggestions already in the note. the ordinary database backup covers
+both the feedback and discussion tables.
 
 ## documentation follow-ups
 

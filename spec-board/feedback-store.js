@@ -2,7 +2,7 @@ const { installFeedbackRetention } = require('./database-admin')
 const { feedbackWindowEnd } = require('./feedback-github')
 const { randomUUID } = require('node:crypto')
 
-function createFeedbackStore (pool) {
+function createFeedbackStore (pool, recordAmendment = null) {
   const tx = async fn => {
     const db = await pool.connect()
     try {
@@ -358,7 +358,7 @@ function createFeedbackStore (pool) {
     })
   }
 
-  async function recordAnalysis (job, { runHash, evidence, proposals, settingsGeneration, lease }) {
+  async function recordAnalysis (job, { runHash, evidence, proposals, settingsGeneration, lease, botName }) {
     const hash = hashOf(evidence)
     return tx(async db => {
       const { rows: options } = await db.query('SELECT * FROM spec_board_feedback_settings WHERE namespace = $1 FOR UPDATE', [job.namespace])
@@ -392,15 +392,20 @@ function createFeedbackStore (pool) {
             AND (source_hash <> $4 OR payload #>> '{canonical,hash}' IS DISTINCT FROM $5
               OR payload ->> 'editorHash' IS DISTINCT FROM $6)`,
         [job.id, proposal.groupId, proposal.targetNote, hash, proposal.canonical && proposal.canonical.hash, proposal.editorHash])
-        await db.query(`INSERT INTO spec_board_feedback_proposals
+        const { rows: [saved] } = await db.query(`INSERT INTO spec_board_feedback_proposals
           (job_id, target_note, target_namespace, group_id, source_hash, payload)
           VALUES ($1, $2, $3, $4, $5, $6)
           ON CONFLICT (job_id, group_id, target_note) DO UPDATE SET
             payload = EXCLUDED.payload, source_hash = EXCLUDED.source_hash,
             target_namespace = EXCLUDED.target_namespace, status = 'pending', stale = false,
             version = spec_board_feedback_proposals.version + 1, changed_at = now()
-          WHERE spec_board_feedback_proposals.status IN ('pending', 'stale')`,
-        [job.id, proposal.targetNote, proposal.targetNamespace, proposal.groupId, hash, JSON.stringify({ ...proposal, analysisHash: runHash })])
+          WHERE spec_board_feedback_proposals.status IN ('pending', 'stale') AND spec_board_feedback_proposals.payload IS NOT NULL
+          RETURNING id,version`,
+        [job.id, proposal.targetNote, proposal.targetNamespace, proposal.groupId, hash, JSON.stringify({ ...proposal, analysisHash: runHash, botName })])
+        if (saved && recordAmendment) {
+          const thread = await recordAmendment(db, { ...proposal, id: saved.id, botName })
+          if (thread.resolved) await markPlaced([saved], 'unplaced', db)
+        }
       }
       await finishWith(db, job, evidence.mergedAt || (evidence.pr && evidence.pr.merged_at))
       return { stored: true, count: proposals.length }
@@ -408,13 +413,16 @@ function createFeedbackStore (pool) {
   }
 
   const select = withEvidence => `SELECT p.*, row_to_json(j) AS job, ${withEvidence ? 'e.payload' : 'NULL'} AS evidence,
+    ${recordAmendment ? 't.id' : 'NULL'} AS discussion_id,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('action', d.action, 'actor', d.actor,
       'extra', d.extra, 'at', d.created_at) ORDER BY d.id)
       FROM spec_board_feedback_decisions d WHERE d.proposal_id = p.id), '[]'::jsonb) AS audit
     FROM spec_board_feedback_proposals p JOIN spec_board_feedback_jobs j ON j.id = p.job_id
+    ${recordAmendment ? 'LEFT JOIN spec_board_review_threads t ON t.amendment_proposal_id=p.id' : ''}
     ${withEvidence ? 'LEFT JOIN spec_board_feedback_evidence e ON e.job_id = p.job_id AND e.hash = p.source_hash' : ''}`
   const proposalOf = row => row && ({
     ...(row.payload || {}), id: row.id, version: row.version, status: row.status,
+    discussionId: row.discussion_id,
     stale: row.stale, targetNote: row.target_note, targetNamespace: row.target_namespace,
     groupId: row.group_id, sourceHash: row.source_hash,
     createdAt: row.created_at, changedAt: row.changed_at, decidedAt: row.decided_at,
@@ -425,20 +433,67 @@ function createFeedbackStore (pool) {
 
   // Proposals wait here until the note is quiet and closed; the tick places
   // them as suggestions. A job that lost its source keeps its rows parked.
-  async function queued (limit = 20, { withEvidence = true } = {}) {
+  async function queued (limit = 20, { withEvidence = true, sources = null, visibleTargets = null } = {}) {
     const { rows } = await pool.query(`${select(withEvidence)}
-      WHERE p.status = 'pending' AND p.payload IS NOT NULL AND j.available
-      ORDER BY p.id LIMIT $1`, [Math.max(1, Math.min(200, limit))])
+      WHERE p.status = 'pending' AND NOT p.stale AND p.payload IS NOT NULL AND j.available AND p.source_hash=j.current_hash AND p.target_namespace=j.namespace
+        AND ($2::jsonb IS NULL OR EXISTS (SELECT 1 FROM jsonb_to_recordset($2) AS s(namespace text,repo text)
+          WHERE s.namespace=j.namespace AND s.repo=j.repo))
+        AND ($3::text[] IS NULL OR p.target_note=ANY($3))
+      ORDER BY ${recordAmendment ? '(t.id IS NULL) DESC,' : ''}p.id LIMIT $1`,
+    [Math.max(1, Math.min(200, limit)), sources && JSON.stringify(sources), visibleTargets])
     return rows.map(proposalOf)
   }
 
-  async function markPlaced (ids, status) {
+  async function linkPending (proposal) {
+    return tx(async db => {
+      const { rows: [row] } = await db.query(`SELECT p.* FROM spec_board_feedback_proposals p
+        JOIN spec_board_feedback_jobs j ON j.id=p.job_id JOIN spec_board_feedback_settings s ON s.namespace=j.namespace
+        WHERE p.id=$1 AND p.version=$2 AND p.status='pending' AND NOT p.stale AND p.payload IS NOT NULL
+        AND p.target_namespace=j.namespace AND j.available AND j.current_hash=p.source_hash AND s.enabled
+        FOR UPDATE OF p FOR SHARE OF j,s`, [proposal.id, proposal.version])
+      if (!row) return null
+      const thread = await recordAmendment(db, { ...row.payload, id: row.id, targetNote: row.target_note, targetNamespace: row.target_namespace })
+      if (thread.resolved) await markPlaced([row], 'unplaced', db)
+      return thread
+    })
+  }
+
+  async function markPlaced (proposals, status, db = pool) {
     if (!['placed', 'commented', 'unplaced'].includes(status)) throw new Error('unknown placement status')
-    if (!ids.length) return 0
-    const { rowCount } = await pool.query(`UPDATE spec_board_feedback_proposals
-      SET status = $2, version = version + 1, decided_at = now(), changed_at = now()
-      WHERE id = ANY($1::bigint[]) AND status = 'pending'`, [ids, status])
+    if (!proposals.length) return 0
+    const { rowCount } = await db.query(`UPDATE spec_board_feedback_proposals p
+      SET status=$3, version=p.version+1, decided_at=now(), changed_at=now()
+      FROM unnest($1::bigint[],$2::int[]) AS wanted(id,version)
+      WHERE p.id=wanted.id AND p.version=wanted.version AND p.status='pending'`,
+    [proposals.map(p => p.id), proposals.map(p => p.version), status])
     return rowCount
+  }
+
+  async function placePending (noteId, proposals, apply) {
+    return tx(async db => {
+      // Resolution locks its thread before the proposal. Use the same order and leave busy work queued.
+      const { rows: threads } = await db.query(`SELECT amendment_proposal_id AS id FROM spec_board_review_threads
+        WHERE note_id=$1 AND amendment_proposal_id=ANY($2::bigint[]) AND NOT resolved
+        ORDER BY id FOR SHARE SKIP LOCKED`, [noteId, proposals.map(p => p.id)])
+      if (!threads.length) return false
+      const { rows } = await db.query(`SELECT p.id FROM spec_board_feedback_proposals p
+        JOIN spec_board_feedback_jobs j ON j.id=p.job_id JOIN spec_board_feedback_settings s ON s.namespace=j.namespace
+        JOIN unnest($1::bigint[],$2::int[]) AS wanted(id,version) ON p.id=wanted.id AND p.version=wanted.version
+        WHERE p.id=ANY($3::bigint[]) AND p.target_note=$4 AND p.target_namespace=j.namespace
+          AND p.status='pending' AND NOT p.stale AND p.payload IS NOT NULL AND j.available AND j.current_hash=p.source_hash AND s.enabled
+        ORDER BY p.id FOR UPDATE OF p SKIP LOCKED FOR SHARE OF j,s SKIP LOCKED`,
+      [proposals.map(p => p.id), proposals.map(p => p.version), threads.map(t => t.id), noteId])
+      const current = new Set(rows.map(row => row.id))
+      const pending = proposals.filter(p => current.has(p.id))
+      if (!pending.length) return false
+      const result = await apply(pending)
+      if (!result) return false
+      for (const status of ['placed', 'commented']) {
+        const ids = new Set(result[status])
+        await markPlaced(pending.filter(p => ids.has(p.id)), status, db)
+      }
+      return true
+    })
   }
 
   async function status () {
@@ -483,7 +538,8 @@ function createFeedbackStore (pool) {
   }
 
   return { migrate, settings, toggle, scan, saveScan, enqueue, due, defer, finish, waitForMerge, fail, saveEvidence,
-    unavailable, parkOversized, prepareAnalysis, analysisExists, takeBatch, batchCurrent, cancelBatch, advanceBatch, recordAnalysis, queued, markPlaced, status, problems, cleanup }
+    unavailable, parkOversized, prepareAnalysis, analysisExists, takeBatch, batchCurrent, cancelBatch, advanceBatch, recordAnalysis,
+    linkPending: recordAmendment ? linkPending : null, placePending: recordAmendment ? placePending : null, queued, markPlaced, status, problems, cleanup }
 }
 
 module.exports = { createFeedbackStore }

@@ -158,7 +158,10 @@ text.
 `namespace`, `pr`, `prState`, `approvedBy` (the approvals on record),
 `approvals`, `required`, `approverSubjects`, `approvedSubjects`, `relationIssues`,
 `rolesUnknown`, `openDiscussions`, `discussionBlocksPublication`, `stale`
-(approvers the text moved past) and `changesUrl`. `POST /api/note/<id>/approvals` with
+(approvers the text moved past) and `changesUrl`. `openAmendments` counts
+unresolved code-review amendments within `openDiscussions`. `firstAmendment`
+identifies the first such thread. older records can omit both fields.
+`POST /api/note/<id>/approvals` with
 `{ token, action }` is where the approve button records or retracts an
 approval; the token is the version-1 assertion the editor signs after
 confirming persistence. it binds
@@ -175,6 +178,11 @@ contract for other tools; everything above is.
 approval activity and cached proposed-change summary. it starts no model work.
 the response includes `sourceHash`, `openDiscussions`, the current review
 `version`, an `approvals` record and pagination cursors.
+
+a code-review amendment thread has an `amendment` object. its `repo` and
+`number` identify the source pull request while its evidence is available.
+the two fields are omitted when the source is unavailable. the unresolved
+amendment count and first thread ID also accompany the live review response.
 
 pass `after` for the next thread page or `threadId` to read one thread.
 `messageAfter` continues that thread's messages and requires `threadId`;

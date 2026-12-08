@@ -46,7 +46,7 @@ function createReviewHttp ({ origin, service, summary, loadSource, verify, readB
       throw fail(409, 'The spec changed while loading its discussion. Reload it to continue.')
     }
     return { ...data, sourceHash: current.contentHash, summary: generated,
-      approvals: await record(current, data.openDiscussions),
+      approvals: await record(current, data),
       discussionRestricted: current.permission === 'locked' || current.status === 'approved',
       permissions: { canComment: enabled, canGenerate: enabled },
       owner: { subject: current.ownerSubject || null, login: current.ownerLogin || '' } }

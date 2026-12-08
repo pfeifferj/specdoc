@@ -338,12 +338,20 @@ the bot which lessons belong in the spec. the pr description must contain
 implementation repo itself. followup prs can reference an already implemented
 spec. generated spec prs are excluded.
 
-each proposal lands in the note itself, once the note has been quiet for
-`REVIEW_IDLE_MINUTES` and nobody has it open: the current wording becomes a
-suggestion carrying the proposed wording, with a comment thread under the
-bot's name giving the reasoning and the pull request it came from. accept or
-reject it in the editor like any other suggestion. wording the live note no
-longer contains arrives as a comment thread alone.
+each amendment opens a thread in the spec's **Discussion** as soon as the
+review finishes, even if someone has the note open. the board card links to
+the discussion. the thread shows the current wording, proposed change and
+reason, with a link to the source PR while its evidence is available.
+reply there to discuss the change. resolve the thread when the decision is
+settled. the open thread blocks publication and any checkpoint that includes
+the spec.
+
+while the thread is open, the board also tries to place the amendment next
+to the text. it waits until the note has been quiet for
+`REVIEW_IDLE_MINUTES` and nobody has it open. accept or reject that
+suggestion like any other. if the quoted wording has moved, the board leaves
+an inline comment. resolving the Discussion first cancels pending placement.
+an inline suggestion already present still needs its own decision.
 
 an approved or implemented spec goes back to `in-review` when a proposal
 lands, so the suggestion has to be settled and the spec re-approved before

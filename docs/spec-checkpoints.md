@@ -23,6 +23,9 @@ content.
 a checkpoint describes the published tree. a spec still in review, or an edit
 ahead of its published revision, waits for a later checkpoint. an unresolved
 discussion shared with a spec already in the tree does block a cut.
+an open code-review amendment on a published spec also blocks the cut,
+including while its editor copy is back in review. resolve the thread in
+that spec's **Discussion** to clear the block.
 
 ## what blocks a cut
 

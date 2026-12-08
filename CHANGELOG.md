@@ -4,6 +4,10 @@
 
 ### changes
 
+- code-review amendments open discussions on their target specs as soon as
+  a review finishes. open amendments appear on board cards and block
+  publication and checkpoints containing the spec. the editor links to the
+  source pull request while available.
 - the spec library has a browsable relationship graph. select a spec to see
   what it depends on, what needs it and what it supersedes.
 - administrators can find **Review bots** from the account menu and settings

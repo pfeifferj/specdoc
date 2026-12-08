@@ -3,6 +3,7 @@ const crypto = require('crypto')
 const { Pool } = require('pg')
 const { createReviewStore, assertPublicationLock } = require('./review-store')
 const { createReviewService } = require('./review-service')
+const { createFeedbackStore } = require('./feedback-store')
 
 const connectionString = process.env.REVIEW_TEST_DATABASE_URL
 if (!connectionString) { console.error('Set REVIEW_TEST_DATABASE_URL to an explicit PostgreSQL test database.'); process.exit(1) }
@@ -159,6 +160,143 @@ async function sharedDiscussions (pool, store, loadSource) {
   assert.equal((await pool.query('SELECT 1 FROM spec_board_review_threads WHERE id=$1', [first.threadId])).rowCount, 0)
 }
 
+async function amendmentDiscussions (pool, review, loadSource) {
+  const noteId = 'amend-target', namespace = 'team/specs', repo = 'team/code'
+  const actor = identity('33', 'amendment-reviewer')
+  await pool.query(`INSERT INTO "Notes" VALUES ($1,$2,'editable','33','Requirements.'),('amend-hidden',$2,'private','33','Other.')`, [noteId, namespace])
+  const legacy = createFeedbackStore(pool)
+  await legacy.migrate()
+  const feedback = createFeedbackStore(pool, (db, p) => review.recordAmendment(db, p, async () => {
+    const target = await loadSource(p.targetNote, db, { lock: true })
+    if (target?.permission !== 'editable' || target.namespace !== p.targetNamespace) throw new Error('target unavailable')
+  }))
+  let onPrepare, resolveGate
+  const discussions = createReviewService({ store: review, loadSource,
+    authorize: async ({ action, source, recovery, actor }) => {
+      if (action === 'resolve' && resolveGate) { resolveGate.entered.resolve(); await resolveGate.release.promise }
+      return !source.unavailable || (recovery && actor.subject === '99')
+    },
+    prepareAuthorize: async () => onPrepare?.() })
+  const act = (action, thread, extra) => discussions.act(noteId, actor, action, {
+    requestId: crypto.randomUUID(), threadId: thread.id, version: thread.version, ...extra
+  })
+  const evidence = { hash: 'source', mergedAt: new Date().toISOString(), body: 'raw review fixture' }
+  const job = await feedback.saveEvidence(await feedback.enqueue(namespace, repo, 7), evidence)
+  const proposal = { targetNamespace: namespace, targetNote: noteId, groupId: 'group', sourceHash: evidence.hash,
+    anchor: 'anchor', quote: 'old wording', amendment: 'updated wording', rationale: 'Because the contract changed.',
+    canonical: { body: 'full spec fixture' }, finalEvidence: { quote: 'raw code fixture' } }
+  const run = (store, runHash, proposals, botName) => store.recordAnalysis(job, { runHash, evidence, proposals, settingsGeneration: 0, botName })
+  const waiting = () => feedback.queued(20, { withEvidence: false, visibleTargets: [noteId], sources: [{ namespace, repo }] })
+  await run(legacy, 'legacy', [proposal, { ...proposal, groupId: 'declined' }])
+  const [old, declined] = await waiting()
+  await pool.query("UPDATE spec_board_feedback_proposals SET status='dismissed', version=version+1 WHERE id=$1", [declined.id])
+  assert.equal(await feedback.linkPending({ ...declined, version: declined.version + 1 }), null)
+  assert.deepEqual((await waiting()).map(p => p.id), [old.id])
+  assert.equal(old.discussionId, null)
+  assert.equal((await feedback.queued(20, { sources: [], visibleTargets: [noteId] })).length, 0)
+  assert.equal((await feedback.queued(20, { sources: [{ namespace, repo }], visibleTargets: [] })).length, 0)
+  await pool.query('UPDATE spec_board_feedback_jobs SET available=false WHERE id=$1', [job.id])
+  assert.equal(await feedback.linkPending(old), null)
+  await pool.query('UPDATE spec_board_feedback_jobs SET available=true WHERE id=$1', [job.id])
+  await review.withPublicationLock(noteId, () => assert.rejects(feedback.linkPending(old), { code: 'review-busy' }))
+  const backfilled = await feedback.linkPending(old)
+  assert.equal((await feedback.linkPending(old)).id, backfilled.id)
+  let page = await discussions.read(noteId)
+  const first = page.threads[0]
+  assert.equal(page.openDiscussions, 1)
+  assert.equal(page.openAmendments, 1)
+  assert.equal(page.firstAmendment, first.id)
+  assert.equal(first.starter.login, 'Implementation review')
+  assert.deepEqual(first.amendment, { repo, number: 7 })
+  assert.deepEqual(first.associations.map(a => a.noteId), [noteId])
+  assert.deepEqual(first.occurrenceKinds, [])
+  assert.equal(page.activity.length, 1)
+  assert.doesNotMatch(JSON.stringify(first.messages), /team\/code|raw review fixture|raw code fixture|full spec fixture/)
+  assert.equal((await discussions.read(noteId, { after: first.id, visibleThreads: first.id })).visibleThreadStates[0].amendment.repo, repo)
+  await pool.query("UPDATE spec_board_feedback_jobs SET current_hash='other' WHERE id=$1", [job.id])
+  page = await discussions.read(noteId, { visibleThreads: first.id })
+  assert.deepEqual(page.threads[0].amendment, {})
+  assert.deepEqual(page.visibleThreadStates[0].amendment, {})
+  await pool.query('UPDATE spec_board_feedback_jobs SET current_hash=$2 WHERE id=$1', [job.id, evidence.hash])
+  await pool.query('UPDATE "Notes" SET namespace=$2 WHERE shortid=$1', [noteId, 'other/specs'])
+  page = await discussions.read(noteId, { visibleThreads: first.id })
+  assert.equal(page.threads[0].restricted, true)
+  assert.deepEqual(page.threads[0].messages, [])
+  assert.deepEqual(page.activity, [])
+  assert.equal(Object.hasOwn(page.visibleThreadStates[0], 'amendment'), false)
+  assert.equal(page.visibleThreadStates[0].restricted, true)
+  assert.deepEqual((await discussions.context(noteId)).threads, [])
+  await assert.rejects(act('resolve', first), { code: 'review-context-restricted' })
+  await pool.query('UPDATE "Notes" SET namespace=$2 WHERE shortid=$1', [noteId, namespace])
+  await act('reply', first, { body: 'Please retain the recovery note.' })
+  const amended = { ...proposal, amendment: 'x'.repeat(8000) }
+  await run(feedback, 'changed', [amended], 'Review bot')
+  page = await discussions.read(noteId)
+  assert.equal(page.threads.length, 1)
+  assert.equal(page.threads[0].id, first.id)
+  assert.deepEqual(page.threads[0].messages.slice(1).map(m => [m.actor.kind || 'human', m.body]), [
+    ['human', 'Please retain the recovery note.'],
+    ['automation', 'Updated code-review amendment\n\nBecause the contract changed.\n\nCurrent wording at anchor\nold wording\n\nProposed wording'],
+    ['automation', amended.amendment]
+  ])
+  assert.equal(await feedback.linkPending(old), null, 'a superseded queued version cannot backfill')
+  assert.equal(await feedback.markPlaced([old], 'unplaced'), 0)
+  await run(feedback, 'same text', [amended], 'Review bot')
+  assert.equal((await discussions.read(noteId)).threads[0].version, page.threads[0].version)
+  const [pending] = await waiting()
+  resolveGate = { entered: deferred(), release: deferred() }
+  const deciding = act('resolve', page.threads[0])
+  await resolveGate.entered.promise
+  const timeout = setTimeout(resolveGate.release.resolve, 2500)
+  try {
+    assert.equal(await feedback.placePending(noteId, [pending], () => assert.fail('a reviewer already holds this thread')), false)
+  } finally { clearTimeout(timeout); resolveGate.release.resolve() }
+  const decision = await deciding
+  resolveGate = null
+  assert.equal(await review.openCount(noteId), 0)
+  assert.equal((await review.status(noteId)).firstAmendment, null)
+  assert.equal((await review.status(noteId)).openAmendments, 0)
+  assert.equal(await feedback.placePending(noteId, [pending], () => assert.fail('resolved proposals must not be placed')), false)
+  await run(feedback, 'after decision', [proposal], 'Review bot')
+  assert.equal((await discussions.read(noteId)).threads[0].version, decision.version)
+  const reopened = await act('reopen', { id: first.id, version: decision.version })
+  assert.equal((await waiting()).length, 0, 'reopening a discussion does not request another inline edit')
+  assert.equal((await review.status(noteId)).firstAmendment, first.id)
+  await act('resolve', { id: first.id, version: reopened.version })
+
+  const fresh = { ...proposal, groupId: 'another' }
+  await assert.rejects(run(feedback, 'atomic', [fresh, { ...fresh, targetNote: 'amend-hidden' }], 'Review bot'), /target unavailable/)
+  assert.equal(await feedback.analysisExists(job.id, 'atomic'), false)
+  assert.equal((await waiting()).length, 0)
+  assert.equal((await discussions.read(noteId)).threads.length, 1, 'a revoked second target rolls back the first discussion')
+  await run(feedback, 'atomic', [fresh], 'Review bot')
+  const [delivering] = await waiting()
+  const second = (await discussions.read(noteId, { threadId: delivering.discussionId })).threads[0]
+  assert.equal(second.starter.login, 'Review bot')
+  assert.equal(second.starter.kind, 'automation')
+  const started = deferred()
+  let resolving
+  onPrepare = started.resolve
+  assert.equal(await feedback.placePending(noteId, [delivering], async group => {
+    assert.deepEqual(group.map(p => p.id), [delivering.id])
+    await assert.rejects(pool.query('SELECT id FROM spec_board_review_threads WHERE id=$1 FOR UPDATE NOWAIT', [second.id]), { code: '55P03' })
+    resolving = act('resolve', second)
+    await started.promise
+    return { placed: [delivering.id], commented: [] }
+  }), true)
+  assert.equal((await resolving).resolved, true)
+  assert.equal((await pool.query('SELECT status FROM spec_board_feedback_proposals WHERE id=$1', [delivering.id])).rows[0].status, 'placed')
+  assert.equal((await waiting()).length, 0)
+  const reopenedAgain = await act('reopen', (await discussions.read(noteId, { threadId: second.id })).threads[0])
+  await pool.query('UPDATE "Notes" SET namespace=$2 WHERE shortid=$1', [noteId, 'other/specs'])
+  const recovery = { threadId: second.id, version: reopenedAgain.version, recover: true }
+  await assert.rejects(discussions.act(noteId, actor, 'resolve', { ...recovery, requestId: crypto.randomUUID() }), { status: 403 })
+  const recovered = await discussions.act(noteId, identity('99', 'board-admin'), 'resolve', { ...recovery, requestId: crypto.randomUUID() })
+  assert.equal(recovered.resolved, true)
+  assert.equal(recovered.recovery, true)
+  assert.equal((await review.status(noteId)).openAmendments, 0)
+}
+
 async function main () {
   const schema = 'review_test_' + crypto.randomBytes(12).toString('hex')
   const admin = new Pool({ connectionString, max: 1 })
@@ -181,6 +319,7 @@ async function main () {
       return row && { id: row.shortid, namespace: row.namespace, permission: row.permission, ownerSubject: row.owner_subject, content: row.content }
     }
     await sharedDiscussions(pool, store, loadSource)
+    await amendmentDiscussions(pool, store, loadSource)
     const service = createReviewService({ store, loadSource,
       authorize: async ({ actor, action, source, thread }) => !['resolve', 'reopen'].includes(action) ||
         [thread.starter.subject, source.ownerSubject, approver.subject].includes(actor.subject),

@@ -22,11 +22,12 @@ assert.throws(() => reviewIdentity('token', 'note', 'summarize', summaryPayload,
 
 async function main () {
   let generated = 0, acted = 0, actionError = null
+  let openAmendments = 1
   const source = { id: 'note', namespace: 'team/specs', contentHash: 'a'.repeat(64) }
   const http = createReviewHttp({ origin: 'https://notes.example.test', verify: () => who,
     loadSource: async () => source, readBody: async () => JSON.stringify({ token: 'token', action: 'thread', payload }),
-    record: async () => ({ approvedBy: [] }),
-    service: { read: async () => ({ threads: [], activity: [], openDiscussions: 0 }),
+    record: async (_, counts) => ({ approvedBy: [], openAmendments: counts.openAmendments, firstAmendment: counts.firstAmendment }),
+    service: { read: async () => ({ threads: [], activity: [], openDiscussions: 1 + openAmendments, openAmendments, firstAmendment: openAmendments ? '17' : null }),
       act: async () => { acted++; if (actionError) throw actionError; return { replayed: false } } },
     summary: { peek: async () => ({ status: 'missing' }), generate: async () => { generated++; return {} } } })
   const response = () => ({ status: null, body: null, writeHead (status, headers) { this.status = status; this.headers = headers; return this },
@@ -36,11 +37,14 @@ async function main () {
   assert.equal(res.status, 200)
   assert.equal(res.headers['Cache-Control'], 'no-store')
   assert.equal(res.body.sourceHash, source.contentHash)
+  assert.deepEqual([res.body.approvals.openAmendments, res.body.approvals.firstAmendment], [1, '17'])
+  openAmendments = 0
   assert.equal(res.body.discussionRestricted, false)
   source.permission = 'locked'
   const locked = response()
   await http.handle({ method: 'GET' }, locked, 'note', new URL('https://board.example.test/api/note/note/review'))
   assert.equal(locked.body.discussionRestricted, true)
+  assert.deepEqual([locked.body.openDiscussions, locked.body.approvals.openAmendments, locked.body.approvals.firstAmendment], [1, 0, null])
   source.permission = 'editable'
   assert.equal(generated, 0, 'public reads cannot start model work')
   res = response()
