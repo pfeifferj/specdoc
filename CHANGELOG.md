@@ -4,6 +4,8 @@
 
 ### changes
 
+- the spec library has a browsable relationship graph. select a spec to see
+  what it depends on, what needs it and what it supersedes.
 - the board's approval count and **To review** show specs in the selected project
   that still need approval from your account.
 - board administrators can submit locked-spec corrections from the cli with

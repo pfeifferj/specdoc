@@ -444,9 +444,11 @@ no tracked spec is drawn and marked unknown.
 from `depends-on`, `supersedes` and the area each spec declares, the board
 derives a map of the approved and implemented specs. it appears in two places.
 
-- the board's **Spec library** link, grouped by project and area, top-level specs
-  first, with each spec's first paragraph, what it depends on, and what depends
-  on it.
+- the board's **Spec library** shows a relationship graph above the list.
+  select a spec to see its dependencies, the specs that need it, and any
+  verified replacement. follow a connected spec to explore its neighbors or
+  copy the address to share that view. the list below groups specs by project
+  and area, with top-level specs first.
 - `README.md` in the project's specs dir, as a mermaid diagram plus a table.
   github renders it when anyone browses the directory. it lists only specs
   that have a number, since those are the ones with a file in the repo. a project

@@ -11,6 +11,7 @@ const { implementsRefs, validSpecPath, specPathMatches, specRef } = require('./r
 const { parseSpecRelations } = require('./spec-relations')
 const { consistencyCorpus, CONSISTENCY_SYSTEM } = require('./consistency-corpus')
 const { renderConsistency } = require('./consistency-view')
+const { libraryGraph } = require('./library-graph')
 const { esc, wordDiff, requirementMap, requirementDelta, diffHtml, diffText } = require('./prosediff')
 const { createFeedbackStore } = require('./feedback-store')
 const { createFeedbackService } = require('./feedback-service')
@@ -5958,9 +5959,7 @@ function privacyPage (who = null) {
   <p><a href="/">Back to the board</a></p>`, { who })
 }
 
-// Same graph the spec repos get, as an outline: the board is the one surface
-// with no mermaid runtime.
-function mapPage (nodes, ns, tags = new Map(), who = null) {
+function mapPage (nodes, ns, tags = new Map(), who = null, focus = null) {
   // Only nodes on this page can be jumped to; anything else links out to the PR
   // instead of an anchor that goes nowhere.
   const onPage = new Set(nodes.map(n => n.id))
@@ -5995,6 +5994,7 @@ function mapPage (nodes, ns, tags = new Map(), who = null) {
     <div class="page-heading"><div><h1>Spec library</h1><p class="context">Approved and implemented specifications, grouped by area. Browse shared principles, dependencies and replacements.</p></div><span class="badge">${nodes.length} ${nodes.length === 1 ? 'spec' : 'specs'}</span></div>
     ${staleBanner()}
     ${namespaces.length > 1 ? `<form class="filters" method="get" action="/map" data-autosubmit><label>Project<select name="ns"><option value="">All projects</option>${namespaces.map(n => `<option value="${esc(n)}"${n === ns ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label><button data-apply>Show these specs</button></form>` : ''}
+    ${libraryGraph(nodes, ns, focus)}
     ${sections || `<div class="empty-state"><h2>No approved specs yet</h2><p>Specifications appear here once approved.</p><a href="/${ns ? '?ns=' + encodeURIComponent(ns) : ''}">View work on the board</a></div>`}`, { page: 'library', ns, who })
 }
 
@@ -6125,7 +6125,7 @@ function mapGet (req, res, url, snap = snapshot) {
   const ns = url.searchParams.get('ns') || ''
   const nodes = snap.graph.filter(n => !ns || n.ns === ns)
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' })
-  res.end(mapPage(nodes, ns, checkpointCache, session(req)))
+  res.end(mapPage(nodes, ns, checkpointCache, session(req), url.searchParams.get('spec')))
 }
 
 // The map that rides in a spec PR. The spec being opened is not in the poller's
