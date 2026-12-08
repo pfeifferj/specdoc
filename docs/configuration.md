@@ -155,6 +155,10 @@ project consistency reviews, checkpoint checks and summaries use the first
 enabled bot assigned to the project, ordered by name. proposed-change summaries
 use this bot by default. individual spec reviews run each assigned bot.
 
+board administrators can open **Review bots** from the account menu or
+the settings page throughout their board session. after an hour, opening
+it asks them to sign in again and returns them to the selected project.
+
 to review a project now, open **Account → Review bots**, select its project
 under **Review consistency**, and choose **Run review**. this admin action
 includes all active specs, from drafts through implemented work. superseded,

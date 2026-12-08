@@ -6,6 +6,8 @@
 
 - the spec library has a browsable relationship graph. select a spec to see
   what it depends on, what needs it and what it supersedes.
+- administrators can find **Review bots** from the account menu and settings
+  throughout their session, with sign-in returning to the selected project.
 - the board's approval count and **To review** show specs in the selected project
   that still need approval from your account.
 - board administrators can submit locked-spec corrections from the cli with

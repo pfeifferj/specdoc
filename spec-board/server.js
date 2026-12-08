@@ -196,9 +196,10 @@ if ((OAUTH_CLIENT_ID || OAUTH_CLIENT_SECRET) && !SETTINGS_ENABLED) console.warn(
 // Administrator authority follows immutable GitHub account IDs.
 const BOARD_ADMINS = principals(process.env.BOARD_ADMIN_IDS) || []
 const BOTS_ENABLED = SETTINGS_ENABLED && BOARD_ADMINS.length > 0
-const isAdmin = s => !!(s && s.provider === 'github' && githubSubject(s.subject) &&
-  BOARD_ADMINS.some(admin => admin.subject === s.subject) && Number.isFinite(s.authenticatedAt) &&
-  s.authenticatedAt > 0 && s.authenticatedAt <= Date.now() && Date.now() - s.authenticatedAt < 60 * 60 * 1000)
+const isConfiguredAdmin = s => !!(s && s.provider === 'github' && githubSubject(s.subject) &&
+  BOARD_ADMINS.some(admin => admin.subject === s.subject))
+const isAdmin = s => isConfiguredAdmin(s) && Number.isFinite(s.authenticatedAt) &&
+  s.authenticatedAt > 0 && s.authenticatedAt <= Date.now() && Date.now() - s.authenticatedAt < 60 * 60 * 1000
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000
 // Unsubscribe links must keep working on old mail, so the capability token is
 // long-lived; its only power is opting an address out of digests.
@@ -5679,8 +5680,12 @@ async function listBotsForForm () {
 
 async function botsGet (req, res, url) {
   const s = session(req)
-  if (!s) { startLogin(req, res, '/bots'); return }
-  if (!isAdmin(s)) { res.writeHead(403).end('not a board admin'); return }
+  if (s && !isConfiguredAdmin(s)) { res.writeHead(403).end('not a board admin'); return }
+  if (!isAdmin(s)) {
+    const project = url.searchParams.get('ns')
+    startLogin(req, res, NAMESPACES.includes(project) ? '/bots?ns=' + encodeURIComponent(project) : '/bots')
+    return
+  }
   const ns = url.searchParams.get('ns') || NAMESPACES[0] || ''
   if (ns && !NAMESPACES.includes(ns)) { res.writeHead(400).end('unknown project'); return }
   const consistency = await consistencyView(ns).catch(() => ({ namespace: ns, namespaces: NAMESPACES.map(namespace => ({ namespace, count: null })),
@@ -5826,7 +5831,8 @@ function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '
     ? `<a class="pill" href="/?chips=review${ns ? '&amp;ns=' + encodeURIComponent(ns) : ''}" aria-label="${counts.board} ${counts.board === 1 ? 'spec' : 'specs'} waiting for your approval" title="${counts.board} ${counts.board === 1 ? 'spec is' : 'specs are'} waiting for your approval">${counts.board}</a>`
     : ''
   const signin = SETTINGS_ENABLED && !who ? '<a class="button signin" data-signin href="/login">Sign in</a>' : ''
-  const adminLinks = (isAdmin(who) ? navLink('bots', '/bots', 'Review bots') + navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
+  const adminLinks = (isConfiguredAdmin(who) ? navLink('bots', '/bots' + context, 'Review bots') : '') +
+    (isAdmin(who) ? navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
     (moderationService.canModerate(who) ? navLink('moderation', '/moderation', 'Moderation') : '')
   const avatarId = who?.provider === 'github' && githubSubject(who.subject)
   const account = SETTINGS_ENABLED ? `<details class="account-menu"><summary class="button" aria-label="Account and settings${who ? ' for @' + esc(who.login) : ''}">
