@@ -238,9 +238,11 @@ function createFeedbackGitHub (gh, options = {}) {
     const pr = await get(path)
     if (pr?.merged_at === null && ['open', 'closed'].includes(pr.state) && sha(pr.head?.sha)) throw failure('unmerged', 'Feedback requires a merged pull request')
     if (!pr || !date(pr.merged_at) || !sha(pr.merge_commit_sha) || !sha(pr.head?.sha)) throw failure('ineligible', 'Feedback requires a merged pull request')
-    if (pr.number !== number || pr.base?.repo?.full_name?.toLowerCase() !== repo.toLowerCase() || !date(pr.updated_at)) {
+    const baseRepo = pr.base?.repo?.full_name
+    if (!Number.isSafeInteger(pr.number) || typeof baseRepo !== 'string' || !date(pr.updated_at)) {
       throw failure('incomplete', 'Pull request identity or update time could not be confirmed', true)
     }
+    if (pr.number !== number || baseRepo.toLowerCase() !== repo.toLowerCase()) throw failure('ineligible', 'GitHub returned a different pull request')
     if (skipExpired && feedbackWindowEnd(pr.merged_at) <= now()) {
       throw Object.assign(failure('feedback-expired', 'The automatic feedback window has ended'), { mergedAt: pr.merged_at })
     }

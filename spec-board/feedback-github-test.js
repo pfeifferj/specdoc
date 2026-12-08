@@ -175,7 +175,7 @@ async function main () {
     assert.strictEqual((await createFeedbackGitHub(fixture().gh, { now: () => deadline }).evidence(repo, 7)).hash, last.hash)
     for (const invalid of [{ ...pr, number: 8 }, { ...pr, base: { repo: { full_name: 'owner/elsewhere' } } }]) {
       const other = fixture({ [`/repos/${repo}/pulls/7`]: invalid })
-      await assert.rejects(createFeedbackGitHub(other.gh, { now: () => deadline }).evidence(repo, 7, { skipExpired: true }), e => e.code !== 'feedback-expired')
+      await assert.rejects(createFeedbackGitHub(other.gh, { now: () => deadline }).evidence(repo, 7, { skipExpired: true }), { code: 'ineligible' })
     }
   }
 
