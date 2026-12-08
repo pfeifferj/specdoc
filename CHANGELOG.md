@@ -44,9 +44,10 @@
   replacement is supplied.
 - checkpoint overlap checks and summaries refresh after bot configuration changes.
   analyses that select one bot now choose consistently by name.
-- implementation feedback stops retrying unchanged prs that exceed its
-  collection limits. complete patches use less model context, and amendment
-  evidence must come from one patch hunk.
+- implementation feedback can review large merged prs across multiple polls.
+  it splits the final patch by file, hunk or line range and proposes amendments
+  after checking the complete review. a pr that still exceeds the evidence
+  limits waits for a source update or an explicit retry.
 - documentation follow-ups count complete file contents and patches against
   the source allowance. json escaping counts toward the combined input limit.
 - projects can enable documentation follow-ups for merged implementation prs.

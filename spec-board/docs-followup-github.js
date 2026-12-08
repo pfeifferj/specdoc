@@ -1,3 +1,4 @@
+const { readGitTree } = require('./git-tree')
 const crypto = require('crypto')
 const { createFeedbackGitHub } = require('./feedback-github')
 const { markdownPath } = require('./docs-followup-config')
@@ -59,31 +60,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     }
     throw fail('incomplete')
   }
-  async function treeReader (repo, commit) {
-    if (!sha(commit)) throw fail('incomplete')
-    const root = await get(repo, `/git/commits/${commit}`)
-    if (root?.sha !== commit || !sha(root.tree?.sha)) throw fail('incomplete')
-    const trees = new Map()
-    return async path => {
-      if (!pathOf(path)) throw fail('incomplete')
-      let tree = root.tree.sha
-      const parts = path.split('/')
-      for (let i = 0; i < parts.length; i++) {
-        if (!trees.has(tree)) {
-          const value = await get(repo, `/git/trees/${tree}`)
-          if (value?.sha !== tree || value.truncated !== false || !Array.isArray(value.tree) ||
-              new Set(value.tree.map(entry => entry.path)).size !== value.tree.length) throw fail('incomplete')
-          trees.set(tree, value.tree)
-        }
-        const entry = trees.get(tree).find(entry => entry.path === parts[i])
-        if (!entry) return null
-        if (!sha(entry.sha)) throw fail('incomplete')
-        if (i === parts.length - 1) return entry
-        if (entry.type !== 'tree' || entry.mode !== '040000') throw fail('incomplete')
-        tree = entry.sha
-      }
-    }
-  }
+  const treeReader = (repo, commit) => readGitTree(get, repo, commit, { sha, pathOf, invalid: () => fail('incomplete') })
   async function content (repo, entry) {
     if (entry?.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) throw fail('docs-evidence-unsupported')
     if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw fail('incomplete')

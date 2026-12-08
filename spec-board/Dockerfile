@@ -22,7 +22,7 @@ COPY publication-candidate.js publication-intent.js security-identities.js datab
 COPY model-client.js model-output.js model-budget.js model-credentials.js request-controls.js sensitive-content.js moderation.js ./
 COPY history-redaction.js maintenance.js ./
 COPY roadmap.js roadmap-store.js roadmap-service.js roadmap-ui.js ./
-COPY feedback.js feedback-github.js feedback-store.js feedback-ui.js feedback-service.js ./
+COPY feedback.js feedback-batches.js feedback-github.js git-tree.js feedback-store.js feedback-ui.js feedback-service.js ./
 COPY critic-markup.js critic-source.js critic-context-block.js critic-context-inline.js frontmatter-review-repair.js ./
 COPY fonts ./fonts
 RUN node -e "require('./server')"

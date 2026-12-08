@@ -165,12 +165,8 @@ function completeInputs (evidence, targets) {
   return true
 }
 
-async function analyzeFeedback (callBotJson, bot, evidence, targets) {
-  const incomplete = message => { const error = new Error(message); error.code = 'incomplete'; throw error }
-  if (Array.isArray(targets) && !targets.length) return []
-  if (!completeInputs(evidence, targets)) return incomplete('Review evidence or target spec context is incomplete')
-  if (!evidence.groups.length) return []
-  const input = {
+function feedbackInput (evidence, targets) {
+  return {
     pullRequest: { repo: evidence.repo, number: evidence.number, headSha: evidence.headSha,
       mergeSha: evidence.mergeSha, mergedAt: evidence.mergedAt, body: evidence.body || '' },
     groups: evidence.groups.map(g => ({ id: g.id, entries: g.entries.map(e => ({
@@ -180,10 +176,25 @@ async function analyzeFeedback (callBotJson, bot, evidence, targets) {
     targets: targets.map(t => ({ id: t.id, namespace: t.namespace, title: t.title,
       topLevel: !!t.topLevel, body: t.canonical.body }))
   }
-  const user = JSON.stringify(input)
+}
+
+function feedbackBot (bot, evidence, targets) {
+  return { ...bot, budgetNamespaces: [...new Set(targets.map(t => t.namespace))],
+    contextIds: targets.map(t => t.id), budgetKey: `${evidence.repo}#${evidence.number}` }
+}
+
+async function analyzeFeedback (callBotJson, bot, evidence, targets, beforeDispatch) {
+  const incomplete = message => { const error = new Error(message); error.code = 'incomplete'; throw error }
+  if (Array.isArray(targets) && !targets.length) return []
+  if (!completeInputs(evidence, targets)) return incomplete('Review evidence or target spec context is incomplete')
+  if (!evidence.groups.length) return []
+  const user = JSON.stringify(feedbackInput(evidence, targets))
   if (user.length > MAX_INPUT_CHARS) return incomplete('Review evidence exceeds the analysis context limit')
-  const response = await callBotJson({ ...bot, budgetNamespaces: [...new Set(targets.map(t => t.namespace))],
-    contextIds: targets.map(t => t.id), budgetKey: `${evidence.repo}#${evidence.number}` }, FEEDBACK_SYSTEM, user, 'spec_amendments', FEEDBACK_MODEL_SCHEMA, 5000)
+  const response = await callBotJson(feedbackBot(bot, evidence, targets), FEEDBACK_SYSTEM, user, 'spec_amendments', FEEDBACK_MODEL_SCHEMA, 5000, { beforeDispatch })
+  return validateProposals(response, evidence, targets)
+}
+
+function validateProposals (response, evidence, targets) {
   const invalid = () => { throw new Error('Feedback model returned unsupported amendment evidence') }
   if (!response || !Array.isArray(response.proposals) || response.proposals.length > MAX_PROPOSALS) return invalid()
   const out = []
@@ -222,4 +233,5 @@ async function analyzeFeedback (callBotJson, bot, evidence, targets) {
   return out
 }
 
-module.exports = { FEEDBACK_SYSTEM, FEEDBACK_SCHEMA, FEEDBACK_MODEL_SCHEMA, analyzeFeedback, feedbackRunHash, canManageFeedback }
+module.exports = { FEEDBACK_SYSTEM, FEEDBACK_SCHEMA, FEEDBACK_MODEL_SCHEMA, analyzeFeedback, feedbackRunHash, canManageFeedback,
+  MAX_INPUT_CHARS, feedbackInput, feedbackBot, completeInputs, containsFinalQuote, validateProposals }

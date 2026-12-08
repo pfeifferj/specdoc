@@ -239,10 +239,19 @@ use the same `implements` reference syntax as commits.
 feedback shares the existing four model calls per poll and takes at most one
 slot. each discovery step reads at most two pages. discovery and source work
 share a 64-request budget. each discussion or file list has a five-page
-limit, and the collected evidence has a 200,000-byte limit. a pr that exceeds
-either collection limit waits for a newer source update or an explicit retry.
-the model receives each complete patch once, within a 160,000-character input
-limit. a proposed amendment must quote final code from a single patch hunk.
+limit. each discussion list and canonical spec is limited to 200,000 bytes.
+the whole implementation review can hold up to 2,000,000 bytes of source
+evidence. each serialized model input can hold 160,000 characters.
+
+small reviews use one model call. for larger reviews the board checks the
+file list against the merged commit, then divides the final patch by file,
+hunk or overlapping line ranges. the model reads the complete discussion
+and target specs with each batch. it checks the same review questions in
+every batch before proposing an amendment. each proposal must quote final
+code from one hunk. saved questions and observations are limited to 128,000
+UTF-8 bytes per review. an unresolved dependency between batches leaves the
+review incomplete. a review that exceeds the limits waits for an update or
+an explicit retry.
 
 a bot can also hold a token, issued, replaced and revoked from its panel at
 `/bots`; the board stores only a sha256 of it. the token authorizes the

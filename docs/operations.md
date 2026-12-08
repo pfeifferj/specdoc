@@ -227,7 +227,7 @@ receipts and permission ownership records are deleted with their note. preserve
 the editor's generated canonical short ids; do not reuse one for a different note.
 
 admin editing requires the editor migration that creates `SpecBoardAdminEdits`
-and board schema version 9. deploy and migrate the editor first, then run the
+and board schema version 9 or later. deploy and migrate the editor first, then run the
 board migration and deploy the board. the board runtime receives read access
 to the audit table, with no write or delete permission.
 
@@ -300,7 +300,7 @@ restoring an image does not restore the database.
 ## implementation feedback
 
 `/statusz` includes aggregate feedback counts for proposals waiting to be
-placed, due jobs, discovery failures and paused projects. task failures appear
+placed, large reviews in progress (`batching`), due jobs, discovery failures and paused projects. task failures appear
 under `subsystems.feedback` and return 503 until a tick succeeds. a proposal waits
 while its note is open or was edited within `REVIEW_IDLE_MINUTES`, and stays
 parked while its source is unavailable or private.
@@ -309,17 +309,32 @@ if proposals do not appear, check the project's `feedback-bot` selection,
 the bot's enabled state and project assignment, and the automatic-proposals
 toggle in settings. the service credential needs issues and pull requests
 read access in each implementation repo, and contents read access in the
-canonical spec repo. implementation-repo access is checked before initial
+canonical spec repo. large reviews also require contents read access in the
+implementation repo to check the merged file tree. implementation-repo access is checked before initial
 discovery and each daily reconciliation. the pr must have merged
 and its description must name a tracked spec with `implements`.
 
 discovery saves partial sweeps and retries failed github requests. if a
-stable pr exceeds the collection byte or page limit, the worker records the
+stable pr exceeds the collection or batch limits, the worker records the
 reason in `spec_board_feedback_jobs.error`. pending proposals for that source
 become stale. a newer github update can wake the job within the 30-day
 review window. automatic work with no usable evidence expires without an
 analysis. an operator can request a fresh collection with the feedback
 store's `enqueue(namespace, repo, number, true)` method.
+
+run the board migration for schema version 10 before deploying the worker.
+it wakes reviews still within their automatic window that the previous byte
+limit had parked. retired jobs keep their existing schedule.
+large reviews checkpoint their claims and observations in
+`spec_board_feedback_batches`. a worker resumes at the next unfinished batch,
+or retries an interrupted step after its ten-minute lease expires. each review
+can use up to 32 patch batches and 32 questions, plus one call to identify
+the questions and one to reconcile the evidence. saved questions and observations
+have a combined limit of 128,000 UTF-8 bytes. large directory trees can take
+several polls to verify before the first model call. the usual per-pr cooldown
+and daily budgets apply across polls. partial results create no suggestions.
+disabling feedback clears the project's saved batch progress. an explicit
+historical review has up to 30 days to finish its batches.
 
 a placed proposal is a suggestion in the note; accepting or rejecting it there
 is the decision, and the board keeps no separate record of it. proposal

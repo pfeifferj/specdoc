@@ -28,7 +28,7 @@ function fixture () {
   f.store = {
     settings: async () => ({ ...f.settings }), scan: async () => f.scan || null, saveScan: async (key, scan) => { f.scan = scan },
     due: async () => !f.dormant && (f.settings.enabled || f.manual) ? [job()] : [],
-    saveEvidence: async () => {}, analysisExists: async () => f.analysisExists,
+    saveEvidence: async () => {}, prepareAnalysis: async () => true, analysisExists: async () => f.analysisExists,
     recordAnalysis: async (j, run) => {
       if (j.manual || (f.settings.enabled && run.settingsGeneration === f.settings.generation)) {
         f.writes.push(run); f.proposals = run.proposals
@@ -48,6 +48,7 @@ function fixture () {
     store: f.store, healthState: f.healthState, namespaces: ['o/specs'], gh: async () => { throw new Error('unexpected network') },
     roles: async (ns, refresh = false) => { f.roleReads.push(refresh); return f.permissions }, getBots: async () => [{ name: 'reviewer', namespaces: ['o/specs'], model: 'model', url: 'https://model' }],
     getSpecs: async () => [f.spec], getState: async () => f.state, hashBody: s => hash(s.content), getBody: s => s.content, publicSpec: s => !s.private,
+    permittedTargets: async ids => new Set(f.suspended ? [] : ids),
     session: req => req.user, csrfToken: who => 'csrf:' + who.login, isAdmin: s => s.login === 'admin',
     readBody: async req => req.body, startLogin: (req, res) => res.writeHead(302).end(),
     redirect: (res, location) => res.writeHead(302, { Location: location }).end(), basicPage: (title, html) => html,
@@ -58,6 +59,7 @@ function fixture () {
       evidence: async (repo, number, options) => { f.providers++; if (f.onEvidence) f.onEvidence(options); return f.source },
       publicRepo: async repo => { f.providers++; return !(repo === 'o/specs' ? f.privateTarget : f.privateSource) },
       baseline: async () => { f.providers++; return canonical },
+      verifyFiles: async source => { f.verifications = (f.verifications || 0) + 1; return source.files.length },
       mergedRevision: async (ns, number, path) => ns === 'o/specs' && number === 25 && path === canonical.path
     })
   }
@@ -75,6 +77,76 @@ function fixture () {
 }
 
 async function main () {
+  for (const change of ['complete', 'private source', 'target edit', 'new discussion', 'credential', 'suspended', 'invalid output']) {
+    const f = fixture()
+    f.budget = 1000
+    f.source.files[0].patch = '@@ -0,0 +1,3 @@\n+recoverJournal()\n+acceptWrites()\n+' + 'x'.repeat(90000)
+    f.source.files.push({ path: 'other.js', patch: '@@ -0,0 +1 @@\n+' + 'y'.repeat(90000) })
+    let saved = { phase: 'claims' }
+    let stored = 0
+    let dispatched = 0
+    let withdrawn = false
+    f.store.takeBatch = async () => ({ state: saved })
+    f.store.advanceBatch = async (j, lease, next) => { saved = next }
+    f.store.batchCurrent = async () => true
+    f.store.cancelBatch = f.store.unavailable = async () => { withdrawn = true }
+    f.store.saveEvidence = async () => { stored++ }
+    if (change === 'invalid output') f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, attempts: 2 }]
+    const modelCall = async (bot, system, text, name, schema, tokens, { beforeDispatch }) => {
+      if (saved.phase === 'batch' && change === 'private source') f.privateSource = true
+      if (saved.phase === 'batch' && change === 'target edit') f.spec.content += '\nMore context.'
+      if (saved.phase === 'batch' && change === 'new discussion') f.source = { ...f.source, hash: 'edited' }
+      await beforeDispatch()
+      dispatched++
+      if (change === 'invalid output') throw Object.assign(new Error('Model response did not complete'), { code: 'model-output-invalid' })
+      if (saved.phase === 'batch' && change === 'suspended') f.suspended = true
+      const data = JSON.parse(text)
+      if (saved.phase === 'claims') return { claims: [{ groupId: 'thread:1', sourceId: 'inline:1',
+        quote: 'Recover the journal', question: 'Must recovery finish first?' }] }
+      if (saved.phase === 'batch') {
+        const supported = data.files.some(f => f.path === 'state.js')
+        return { observations: [{ claimId: 'c1', status: supported ? 'supported' : 'irrelevant',
+          path: supported ? 'state.js' : '', quote: supported ? output.proposals[0].finalEvidence.quote : '', reason: supported ? 'Recovery precedes writes.' : '' }] }
+      }
+      return { proposals: [{ ...output.proposals[0], claimId: 'c1' }] }
+    }
+    if (change === 'credential') f.source.files[1].patch += '\n+' + 'ghp_' + 'z'.repeat(36)
+    const tick = () => f.service.tick({ specs: [f.spec], state: f.state, bots: [{ name: 'reviewer', namespaces: ['o/specs'], model: 'model', url: 'https://model' }], modelCall })
+    await tick()
+    assert.equal(f.writes.length, 0)
+    if (change === 'credential') {
+      assert.equal(dispatched, 0)
+      assert.equal(stored, 0)
+      assert.match(f.parked.reason, /credentials/)
+      continue
+    }
+    assert.equal(dispatched, 0)
+    assert.equal(saved.verified, 2)
+    await tick()
+    if (change === 'invalid output') {
+      assert.equal(f.parked.reason, 'Model response did not complete')
+      continue
+    }
+    assert.equal(dispatched, 1)
+    assert.equal(f.verifications, 1)
+    await tick()
+    if (change !== 'complete') {
+      assert.equal(dispatched, change === 'suspended' ? 2 : 1)
+      assert.equal(withdrawn, true)
+      assert.equal(f.writes.length, 0)
+      continue
+    }
+    assert.equal(dispatched, 2)
+    assert.equal(f.writes.length, 0)
+    await tick()
+    assert.equal(dispatched, 3)
+    assert.equal(f.writes.length, 0)
+    await tick()
+    assert.equal(dispatched, 4)
+    assert.equal(f.verifications, 1)
+    assert.equal(f.writes.length, 1)
+    assert.equal(f.writes[0].proposals.length, 1)
+  }
   {
     const f = fixture()
     f.settings.enabled = false

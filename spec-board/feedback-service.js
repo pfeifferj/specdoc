@@ -1,5 +1,6 @@
 const { createFeedbackGitHub, feedbackWindowEnd } = require('./feedback-github')
 const { analyzeFeedback, feedbackRunHash, canManageFeedback } = require('./feedback')
+const { batchContext, batchRunHash, batchStep, screenFeedback } = require('./feedback-batches')
 const { feedbackSettings } = require('./feedback-ui')
 const { implementsRefs } = require('./refs')
 
@@ -21,9 +22,9 @@ function createFeedbackService (deps) {
   }, { maxCalls: 64 })
   const repos = (ns, r) => list(r['implementation-repos']).length ? list(r['implementation-repos']).filter(repoName) : [ns]
 
-  async function configuration (ns, bots, force = false) {
+  async function configuration (ns, bots, force = false, knownRoles) {
     if (!namespaces.includes(ns)) return null
-    const r = await roles(ns, force)
+    const r = knownRoles === undefined ? await roles(ns, force) : knownRoles
     if (!r || typeof r['feedback-bot'] !== 'string') return null
     const bot = bots.find(b => b.name === r['feedback-bot'] && b.namespaces.includes(ns))
     if (!bot) return null
@@ -69,8 +70,11 @@ function createFeedbackService (deps) {
   async function runTick ({ specs, state, bots, modelCall }) {
     const api = provider(true)
     const configs = new Map()
+    const unknownProjects = []
     for (const ns of namespaces) {
-      const config = await configuration(ns, bots)
+      const r = await roles(ns)
+      if (!r) unknownProjects.push(ns)
+      const config = await configuration(ns, bots, false, r || null)
       if (config) configs.set(ns, config)
       if (deps.progress) deps.progress()
     }
@@ -102,63 +106,106 @@ function createFeedbackService (deps) {
     const job = due.find(j => configs.has(j.namespace))
     async function processJob (job) {
       if (!job) return
+      let lease
+      let mergedAt
       try {
         const config = configs.get(job.namespace)
         if (!config.repos.includes(job.repo) || isSpecPr(job.repo, job.number, state)) throw Object.assign(new Error('source is no longer eligible'), { code: 'ineligible' })
         if (!job.manual && !config.settings.enabled) return
+        if (job.manual && job.manualUntil && job.manualUntil <= new Date()) return
         const beforeEvidence = api.calls
         const evidence = await api.evidence(job.repo, job.number, { skipExpired: !job.manual && !job.available })
+        mergedAt = evidence.mergedAt
+        screenFeedback(evidence)
         const evidenceCalls = api.calls - beforeEvidence
         if (await store.saveEvidence(job, evidence) === null) throw new Error('source changed while collecting review evidence')
         if (!job.manual && feedbackWindowEnd(evidence.mergedAt) <= Date.now()) {
           await store.finish(job, evidence.mergedAt)
         } else {
           const targets = await targetsWithBodies(api, evidence, job.namespace, specs, state)
-          const runHash = feedbackRunHash(evidence, targets, config.bot)
+          screenFeedback(targets)
+          const context = batchContext(evidence, targets)
+          const baseHash = feedbackRunHash(evidence, targets, config.bot)
+          const runHash = context ? batchRunHash(baseHash, evidence) : baseHash
+          if (!await store.prepareAnalysis(job, runHash)) return
           if (await store.analysisExists(job.id, runHash)) {
-            await store.finish(job, evidence.mergedAt)
-          } else {
-            const enabled = await store.settings(job.namespace)
-            if (!job.manual && (!enabled.enabled || enabled.generation !== config.settings.generation)) {
-              config.settings = enabled
-              return
+            await store.finish(job, mergedAt)
+            return
+          }
+          const generation = config.settings.generation
+          const enabled = await store.settings(job.namespace)
+          if (!job.manual && (!enabled.enabled || enabled.generation !== generation)) {
+            config.settings = enabled
+            return
+          }
+          const changed = message => Object.assign(new Error(message), { code: 'feedback-changed' })
+          async function verifyCurrent (full = true) {
+            const current = await configuration(job.namespace, await getBots(), true)
+            if (!current) throw Object.assign(new Error('Feedback bot configuration cannot be confirmed'), { code: 'budget' })
+            if (!current.repos.includes(job.repo) || feedbackRunHash(evidence, targets, current.bot) !== baseHash ||
+                current.settings.generation !== generation || (!job.manual && !current.settings.enabled)) throw changed('Feedback configuration changed during analysis')
+            if (!job.manual && feedbackWindowEnd(mergedAt) <= Date.now()) throw Object.assign(new Error('Automatic review window ended'), { code: 'feedback-expired', mergedAt })
+            for (const repo of new Set([job.repo, job.namespace])) {
+              if (!await api.publicRepo(repo, true)) throw Object.assign(new Error('Feedback repository is no longer public'), { code: 'ineligible' })
             }
-            if (Number.isFinite(api.remaining) && api.remaining < evidenceCalls + 3 + targets.length) {
-              throw Object.assign(new Error('too many review pages or target specs to validate within the feedback request budget'), { code: 'incomplete' })
+            if (full) {
+              const latest = await api.evidence(job.repo, job.number)
+              if (latest.hash !== evidence.hash || (context && batchRunHash(baseHash, latest) !== runHash)) {
+                screenFeedback(latest)
+                if (await store.saveEvidence(job, latest) === null) throw changed('Source changed while validating review evidence')
+                throw changed('Review discussion changed during analysis')
+              }
             }
-            const proposals = targets.length ? await analyzeFeedback(modelCall, config.bot, evidence, targets) : []
-            const currentConfig = await configuration(job.namespace, await getBots(), true)
-            if (!currentConfig || feedbackRunHash(evidence, targets, currentConfig.bot) !== runHash || !currentConfig.repos.includes(job.repo)) throw new Error('feedback configuration changed during analysis')
-            if (!await api.publicRepo(job.repo, true)) throw Object.assign(new Error('source is no longer public'), { code: 'ineligible' })
-            if (!await api.publicRepo(job.namespace, true)) throw Object.assign(new Error('spec repository is no longer public'), { code: 'ineligible' })
             const currentSpecs = await getSpecs()
             const currentState = await getState()
-            const eligible = new Set(targetsFor(evidence, job.namespace, currentSpecs, currentState).map(s => s.id))
-            if (proposals.some(p => !eligible.has(p.targetNote))) throw new Error('target is no longer eligible')
-            const latest = await api.evidence(job.repo, job.number)
-            if (latest.hash !== evidence.hash) {
-              if (await store.saveEvidence(job, latest) === null) throw new Error('source changed while validating review evidence')
-              throw new Error('review discussion changed during analysis')
+            const eligible = targetsFor(evidence, job.namespace, currentSpecs, currentState)
+            if (eligible.length !== targets.length || isSpecPr(job.repo, job.number, currentState) ||
+                targets.some(t => !eligible.some(s => s.id === t.id && hashBody(s) === t.editorHash && currentState.get(s.id)?.spec_path === t.canonical.path))) throw changed('Target spec changed during analysis')
+            if (full) {
+              const currentTargets = await targetsWithBodies(api, evidence, job.namespace, currentSpecs, currentState)
+              if (feedbackRunHash(evidence, currentTargets, current.bot) !== baseHash) throw changed('Target spec changed during analysis')
             }
-            let commit
-            for (const target of targets) {
-              const spec = currentSpecs.find(s => s.id === target.id)
-              const canonical = await api.baseline(job.namespace, target.canonical.path, commit)
-              commit = canonical.commit
-              if (!spec || !publicSpec(spec) || canonical.hash !== target.canonical.hash || hashBody(spec) !== target.editorHash) throw new Error('spec changed during analysis')
-            }
-            await store.recordAnalysis(job, { runHash, evidence, proposals, settingsGeneration: config.settings.generation })
+            const visible = await deps.permittedTargets(targets.map(t => t.id))
+            if (targets.some(t => !visible.has(t.id))) throw Object.assign(new Error('Feedback target is no longer public'), { code: 'ineligible' })
+            if (lease && !await store.batchCurrent(job, lease)) throw changed('Review batch lease changed during analysis')
           }
+
+          const reads = evidenceCalls + 3 + targets.length
+          if (context) {
+            lease = await store.takeBatch(job, runHash, targets, generation, mergedAt)
+            if (!lease) return
+            if (lease.state.phase === 'claims' && lease.state.verified !== evidence.files.length) {
+              const start = lease.state.verified || 0
+              const verified = await api.verifyFiles(evidence, start)
+              const rounds = (lease.state.treeRounds || 0) + 1
+              if (rounds > 32 || (verified === start && lease.state.stalled)) {
+                throw Object.assign(new Error('The merge tree exceeds the review verification budget'), { code: 'batch-incomplete' })
+              }
+              await store.advanceBatch(job, lease, { phase: 'claims', verified, treeRounds: rounds, stalled: verified === start })
+              return
+            }
+          }
+          const reconcile = context && lease.state.phase === 'reconcile'
+          const required = reconcile ? 2 * reads : reads + (targets.length && evidence.groups.length ? 2 : 0)
+          if (Number.isFinite(api.remaining) && api.remaining < required) {
+            throw Object.assign(new Error('Too many review pages or target specs to validate within the feedback request budget'), { code: context ? 'batch-incomplete' : 'incomplete' })
+          }
+          const step = context ? await batchStep(modelCall, config.bot, evidence, targets, context, lease.state, verifyCurrent)
+            : { proposals: targets.length ? await analyzeFeedback(modelCall, config.bot, evidence, targets, () => verifyCurrent(false)) : [] }
+          await verifyCurrent(!step.next)
+          if (step.next) await store.advanceBatch(job, lease, step.next)
+          else await store.recordAnalysis(job, { runHash, evidence, proposals: step.proposals, settingsGeneration: generation, lease })
         }
       } catch (e) {
         if (e.code === 'feedback-expired') await store.finish(job, e.mergedAt)
-        else if (e.code === 'feedback-evidence-limit') await store.parkOversized(job, e.message, e.mergedAt)
-        else if (e.code === 'unmerged') await store.waitForMerge(job)
-        else if (e.code === 'budget') await store.defer(job, 60000)
-        else {
-          if (['ineligible', 'inaccessible'].includes(e.code)) await store.unavailable(job, e.message)
-          await store.fail(job, e)
-        }
+        else if (e.code === 'feedback-evidence-limit' || (mergedAt && ['batch-incomplete', 'SENSITIVE_CONTENT'].includes(e.code)) ||
+            (lease && job.attempts >= 2 && ['batch-output', 'model-output-invalid'].includes(e.code))) {
+          await store.parkOversized(job, e.message, e.mergedAt || mergedAt, lease)
+        } else if (e.code === 'unmerged') await store.waitForMerge(job)
+        else if (e.code === 'budget') await store.defer(job, Math.max(60000, (e.retryAt || 0) - Date.now()), lease)
+        else if (e.code === 'feedback-changed' && lease) await store.cancelBatch(job, lease)
+        else if (['ineligible', 'inaccessible'].includes(e.code) || (lease && e.status === 403)) await store.unavailable(job, e.message, lease)
+        else await store.fail(job, e, lease)
       }
     }
     await processJob(job)
@@ -166,7 +213,7 @@ function createFeedbackService (deps) {
     // quiet and closed; a busy note waits for a later tick.
     if (deps.applyProposals) {
       const byNote = new Map()
-      for (const p of await store.queued()) byNote.set(p.targetNote, [...(byNote.get(p.targetNote) || []), p])
+      for (const p of await store.queued(20, { withEvidence: false })) byNote.set(p.targetNote, [...(byNote.get(p.targetNote) || []), p])
       let budget = 3
       for (const [noteId, group] of byNote) {
         if (budget <= 0) break
@@ -189,7 +236,8 @@ function createFeedbackService (deps) {
         }
       }
     }
-    await store.cleanup()
+    const visible = await deps.permittedTargets(specs.filter(s => s.admitted && publicSpec(s)).map(s => s.id))
+    await store.cleanup([...configs].flatMap(([namespace, c]) => c.repos.map(repo => ({ namespace, repo }))), [...visible], unknownProjects)
     health = { ...health, ...await store.status() }
   }
 

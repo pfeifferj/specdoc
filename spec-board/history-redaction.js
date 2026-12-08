@@ -37,7 +37,8 @@ async function planRedaction (db, requested) {
     (SELECT count(*)::int FROM spec_board_reviews WHERE delivery IS NOT NULL
       AND (note_id=ANY($2) OR delivery->'noteIds' ?| $2)) AS review_deliveries,
     (SELECT count(*)::int FROM spec_board_feedback_proposals WHERE target_note=ANY($2)) AS feedback_proposals`, [notes.map(n => n.id), ids])
-  const { rows: jobs } = await db.query('SELECT DISTINCT job_id FROM spec_board_feedback_proposals WHERE target_note=ANY($1) ORDER BY job_id', [ids])
+  const { rows: jobs } = await db.query(`SELECT job_id FROM spec_board_feedback_proposals WHERE target_note=ANY($1)
+    UNION SELECT job_id FROM spec_board_feedback_batches WHERE target_ids && $1::text[] ORDER BY job_id`, [ids])
   const { rows: threads } = await db.query('SELECT DISTINCT thread_id FROM spec_board_review_thread_notes WHERE note_id=ANY($1) ORDER BY thread_id', [ids])
   return {
     notes: notes.map(note => ({ id: note.shortid, uuid: note.id, currentContentHash: hash(note.content) })),
@@ -101,6 +102,7 @@ async function redactHistory (pool, options) {
     await client.query(`UPDATE spec_board_feedback_proposals SET payload=NULL,stale=true,status='stale',version=version+1,changed_at=now()
       WHERE target_note=ANY($1)`, [ids])
     await client.query('UPDATE spec_board_feedback_runs SET payload=NULL WHERE job_id=ANY($1::bigint[])', [plan.feedbackJobs])
+    await client.query('DELETE FROM spec_board_feedback_batches WHERE job_id=ANY($1::bigint[])', [plan.feedbackJobs])
     const editorReceipts = (await client.query('SELECT to_regclass(\'"PublicOperations"\') IS NOT NULL AS present')).rows[0].present
     if (editorReceipts) await client.query('UPDATE "PublicOperations" SET result=NULL WHERE "noteId"=ANY($1::uuid[])', [uuids])
     for (const note of plan.notes) {

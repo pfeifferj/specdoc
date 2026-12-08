@@ -237,6 +237,10 @@ async function main () {
     await migration.query('ALTER TABLE spec_board_reviews RENAME COLUMN delivery TO withheld_delivery')
     try { await assert.rejects(verifyRuntime(service), /missing spec_board_reviews\.delivery/) }
     finally { await migration.query('ALTER TABLE spec_board_reviews RENAME COLUMN withheld_delivery TO delivery') }
+    await migration.query('ALTER TABLE spec_board_feedback_batches RENAME TO withheld_batches')
+    try { await assert.rejects(verifyRuntime(service), /missing spec_board_feedback_batches/) }
+    finally { await migration.query('ALTER TABLE withheld_batches RENAME TO spec_board_feedback_batches') }
+    await service.query('DELETE FROM spec_board_feedback_batches WHERE false')
     for (const name of ['spec_board_docs_sources', 'spec_board_docs_jobs', 'spec_board_docs_intents']) {
       await migration.query(`ALTER TABLE ${name} RENAME TO ${name}_missing`)
       try { await assert.rejects(verifyRuntime(service), new RegExp('missing ' + name)) } finally {

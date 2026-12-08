@@ -2129,7 +2129,7 @@ const ghPausedUntil = () => [...ghPaused.values()].filter(t => t > Date.now()).m
 let ghQuota = { remaining: null, resetAt: null }
 const tickStats = { gh: 0, bots: 0 }
 
-async function gh (method, path, body, token, { redirect = 'follow', signal, apiVersion } = {}) {
+async function gh (method, path, body, token, { redirect = 'follow', signal, apiVersion, maxResponseBytes } = {}) {
   signal?.throwIfAborted()
   const tok = token || await serviceTokenForPath(path)
   // A half-configured deploy (app id without key, no PAT) would otherwise
@@ -2169,12 +2169,14 @@ async function gh (method, path, body, token, { redirect = 'follow', signal, api
     // Cap the echoed body: it reaches logs and the /bots failure banner, and
     // an oversized or credential-bearing upstream response should not ride
     // along in full.
-    const err = new Error(`${method} ${path}: ${resp.status} ${(await resp.text()).slice(0, 300)}`)
+    if (maxResponseBytes) await resp.body?.cancel()
+    const detail = maxResponseBytes ? '' : (await resp.text()).slice(0, 300)
+    const err = new Error(`${method} ${path}: ${resp.status} ${detail}`)
     err.status = resp.status
     if (retryAt > time) err.retryAt = retryAt
     throw err
   }
-  return resp.json()
+  return maxResponseBytes ? boundedJson(resp, maxResponseBytes) : resp.json()
 }
 
 // Paged GET: path must already carry per_page=100. Capped so one busy repo
@@ -3570,8 +3572,8 @@ async function callBotJson (bot, system, user, name, schema, maxTokens, { signal
   let dispatched = false
   let result
   try {
-    await assertAutomationContext(pool, bot.contextIds || [])
     if (beforeDispatch) await beforeDispatch()
+    await assertAutomationContext(pool, bot.contextIds || [])
     signal?.throwIfAborted()
     const options = { apiKey, endpointMode: request.options.endpoint_mode,
       signal: signal ? AbortSignal.any([signal, outboundSignal(REVIEW_TIMEOUT_MS)]) : outboundSignal(REVIEW_TIMEOUT_MS),
@@ -3581,6 +3583,7 @@ async function callBotJson (bot, system, user, name, schema, maxTokens, { signal
     result = await modelRequest(bot.url, request.payload, options)
   } catch (error) {
     if (!dispatched || requestNotSent(error)) {
+      if (!dispatched) error.beforeDispatch = true
       try { await reservation.releaseTokens() } catch (_) { console.error('Could not release unused model token reservation') }
     }
     throw error
@@ -4508,6 +4511,8 @@ async function pollTick () {
   if (githubEnabled && SETTINGS_ENABLED) {
     await feedback.tick({ specs, state, bots, modelCall: feedbackModelCall }).catch(e => console.error('feedback:', e.message))
     beat()
+  } else {
+    await feedbackStore.cleanup([], [])
   }
   // Index PRs only for namespaces that have (or could adopt) a spec PR, and
   // fetch them in parallel rather than serially.
@@ -5851,7 +5856,7 @@ function privacyPage (who = null) {
   <p>When an authorized reviewer requests a proposed-change summary, SpecDoc sends the confirmed merged specification, when one exists, the current proposed text, and available public inline and general discussion text to the project's configured model endpoint. Unavailable shared threads are excluded. Discussion sources carry nonidentifying role labels; account emails and profiles are excluded. The advisory result and supporting quotations stay in the short-lived process cache. They are not inserted into notes or publication pull requests. Reading a discussion or comparison does not request a model summary.</p>
   <p>When a spec enters review, the board can send its text, approved top-level rules, and up to three related approved specs to configured language-model endpoints. Only public spec text is sent; account profiles and emails are not attached. Endpoints may be operated by third parties. Ordinary findings become inline comments. A conflict supported by exact quotes from both specs becomes one shared discussion, with frozen source text, on both specs. The discussion and its resolution history remain stored after later reviews. An open discussion blocks publication of either spec until someone with permission on both resolves it.</p>
   <p>A board admin can run a consistency review from Review bots. It compares a project's public, admitted, active specs, including drafts and implemented specs; hidden and retired specs are excluded. The checkpoint page continues to compare approved specs and send added spec text and excerpts of revisions for an advisory checkpoint summary. Both reviews use the configured size limit and record supported findings in shared discussions. Opening either page does not call a model. Shared discussions and evidence remain readable only while both sources are publicly available in the same project. Open discussions touching a checkpoint spec block the cut; a model cannot resolve them.</p>
-  <p>When a project selects a feedback bot, the board sends the merged implementation PR discussion, reviewer logins, complete patches and canonical spec text to the configured endpoint to propose amendments. Each patch appears once per request. Sources and target specs must be public. Each proposal is written into the note as a suggestion under the bot's name, with a comment naming the pull request it came from, so it is as public as the note and appears in the spec API like any other note text. Nobody's login is written into the note. An approved spec returns to review until the suggestion is accepted or rejected. A project approver or board admin can turn automatic proposals off in settings.</p>
+  <p>When a project selects a feedback bot, the board sends the merged implementation PR discussion, reviewer logins, final code changes and canonical spec text to the configured endpoint to propose amendments. Large reviews send the full discussion, spec text and file inventory with each batch. Adjacent batches may repeat lines of code. The board saves review questions and observations until it reconciles all batches or withdraws the review. Sources and target specs must be public. Each proposal is written into the note as a suggestion under the bot's name, with a comment naming the pull request it came from, so it is as public as the note and appears in the spec API like any other note text. Nobody's login is written into the note. An approved spec returns to review until the suggestion is accepted or rejected. A project approver or board admin can turn automatic proposals off in settings.</p>
   <p>When documentation follow-ups are enabled, SpecDoc sends complete patches, final public file contents and the selected documentation to the configured model endpoint. Changes that exceed the evidence limits stop before that request. SpecDoc may open a documentation pull request, request the author's review and comment its link on the source pull request. It does not merge the proposed update. Unfinished work stops after 30 days. Stored source text, documentation and proposals are cleared 90 days after the job finishes or stops; repository, commit, pull-request and comment identifiers remain to prevent duplicate delivery.</p>
   <p>A board admin can issue a bot a token instead of, or as well as, an endpoint. Whoever holds the token can read the raw text of public notes in that bot's projects, including review threads, and write comments, replies and suggestions into them under the bot's name, the same way the review bots do. The model behind a token runs wherever its holder runs it, typically on their own machine, and the board does not see where the text goes. The board stores only a hash of the token; revoking it on the bots page ends access.</p>
   <h2>Browser preferences</h2>
@@ -6470,7 +6475,7 @@ async function feedbackModelCall (bot, ...args) {
     botHealth.delete(bot.name)
     return result
   } catch (e) {
-    await botFailed(bot, e)
+    if (e.code !== 'budget' && !e.beforeDispatch) await botFailed(bot, e)
     throw e
   } finally { beat() }
 }
@@ -6489,6 +6494,7 @@ async function documentationModelCall (bot, ...args) {
 
 const feedback = createFeedbackService({
   store: feedbackStore, healthState: health, gh, namespaces: NAMESPACES, roles: feedbackRoles,
+  permittedTargets: ids => permittedContext(pool, ids),
   getSpecs: async () => currentVisibleSpecs(await rolesForSpecs(specsFromRows(await queryNotes(), await loadState()))), getState: loadState, getBots: loadBots,
   hashBody: spec => publishedHash(publishedBody(spec)), publicSpec: spec => publicSpecs([spec]).length > 0,
   getBody: publishedBody,

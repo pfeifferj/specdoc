@@ -1,5 +1,6 @@
 const crypto = require('crypto')
 const { implementsRefs } = require('./refs')
+const { readGitTree } = require('./git-tree')
 
 const DAY = 86400000
 const WINDOW = 30 * DAY
@@ -40,8 +41,9 @@ function createFeedbackGitHub (gh, options = {}) {
   const maxCalls = options.maxCalls ?? 24
   const maxPages = options.maxPages ?? 5
   const maxBytes = options.maxBytes ?? 200000
+  const maxSourceBytes = options.maxSourceBytes ?? 2000000
   const now = options.now || Date.now
-  if (typeof gh !== 'function' || !Number.isInteger(maxCalls) || maxCalls < 0 || !Number.isInteger(maxPages) || maxPages < 1 || !Number.isInteger(maxBytes) || maxBytes < 1) {
+  if (typeof gh !== 'function' || !Number.isInteger(maxCalls) || maxCalls < 0 || !Number.isInteger(maxPages) || maxPages < 1 || !Number.isInteger(maxBytes) || maxBytes < 1 || !Number.isSafeInteger(maxSourceBytes) || maxSourceBytes < 1) {
     throw failure('invalid', 'Invalid feedback provider configuration')
   }
   let calls = 0
@@ -51,9 +53,13 @@ function createFeedbackGitHub (gh, options = {}) {
     if (calls >= maxCalls) throw failure('budget', 'Feedback GitHub call budget exhausted', true)
     calls++
     try {
-      return await gh('GET', path)
+      return await gh('GET', path, undefined, undefined, { maxResponseBytes: 8000000 })
     } catch (error) {
+      if (error.code === 'response-limit') throw collectionLimit('GitHub response exceeds the feedback byte limit')
       const status = Number(error.status) || null
+      if ([403, 429].includes(status) && Number.isSafeInteger(error.retryAt) && error.retryAt > now()) {
+        throw Object.assign(failure('budget', 'GitHub feedback requests are rate limited', true), { retryAt: error.retryAt })
+      }
       const inaccessible = [401, 403, 404, 410].includes(status)
       const out = failure(inaccessible ? 'inaccessible' : 'provider', `GitHub feedback request failed${status ? ` (${status})` : ''}`, !inaccessible || status === 403)
       if (status) out.status = status
@@ -61,26 +67,26 @@ function createFeedbackGitHub (gh, options = {}) {
     }
   }
 
-  function bounded (value, label) {
-    if (Buffer.byteLength(JSON.stringify(value), 'utf8') > maxBytes) throw collectionLimit(`${label} exceeds the feedback evidence byte limit`)
+  function bounded (value, label, limit = maxBytes) {
+    if (Buffer.byteLength(JSON.stringify(value), 'utf8') > limit) throw collectionLimit(`${label} exceeds the feedback evidence byte limit`)
     return value
   }
 
-  function textLimit (value, label) {
-    if (typeof value === 'string' && (value.length > maxBytes || Buffer.byteLength(value, 'utf8') > maxBytes)) {
+  function textLimit (value, label, limit = maxBytes) {
+    if (typeof value === 'string' && (value.length > limit || Buffer.byteLength(value, 'utf8') > limit)) {
       throw collectionLimit(`${label} exceeds the feedback evidence byte limit`)
     }
     return value
   }
 
-  function selectFields (item, fields) {
+  function selectFields (item, fields, limit = maxBytes) {
     if (!item || typeof item !== 'object') throw failure('incomplete', 'Invalid GitHub feedback item', true)
     const out = {}
     for (const field of fields) {
       const value = item[field]
       if (value == null) continue
       if (!['string', 'number', 'boolean'].includes(typeof value)) throw failure('incomplete', 'Invalid GitHub feedback field', true)
-      out[field] = textLimit(value, 'GitHub feedback text')
+      out[field] = textLimit(value, 'GitHub feedback text', limit)
     }
     return out
   }
@@ -122,13 +128,13 @@ function createFeedbackGitHub (gh, options = {}) {
     return { ok: true }
   }
 
-  async function paged (path, label, select) {
+  async function paged (path, label, select, limit = maxBytes) {
     const items = []
     for (let page = 1; page <= maxPages; page++) {
       const batch = await get(`${path}?per_page=100&page=${page}`)
       if (!Array.isArray(batch) || batch.length > 100) throw failure('incomplete', `Invalid GitHub ${label} page`, true)
       items.push(...batch.map(select))
-      bounded(items, label)
+      bounded(items, label, limit)
       if (batch.length < 100) return items
     }
     throw collectionLimit(`${label} exceeds the feedback pagination limit`)
@@ -257,11 +263,13 @@ function createFeedbackGitHub (gh, options = {}) {
     const after = await get(path)
     if (after?.number !== number || after.base?.repo?.full_name?.toLowerCase() !== repo.toLowerCase() ||
         after.head?.sha !== pr.head.sha || after.merge_commit_sha !== pr.merge_commit_sha ||
-        after.merged_at !== pr.merged_at || (after.body || '') !== (pr.body || '') || after.updated_at !== pr.updated_at) {
+        after.merged_at !== pr.merged_at || (after.body || '') !== (pr.body || '') || after.updated_at !== pr.updated_at ||
+        ['changed_files', 'comments', 'review_comments'].some(key => after[key] !== pr[key])) {
       throw failure('incomplete', 'Pull request changed while collecting review evidence', true)
     }
     if (limit) throw Object.assign(failure('feedback-evidence-limit', limit.message), { mergedAt: pr.merged_at })
-    return { ...result, hash: hash(JSON.stringify(result)) }
+    const { inventory, ...source } = result
+    return { ...source, inventory, hash: hash(JSON.stringify(source)) }
   }
 
   async function collectEvidence (repo, number, path, pr) {
@@ -276,7 +284,14 @@ function createFeedbackGitHub (gh, options = {}) {
     const inline = uniqueEntries(await paged(`${path}/comments`, 'Inline review comments', item => commentFields(item,
       ['path', 'diff_hunk', 'commit_id', 'original_commit_id', 'line', 'original_line', 'side', 'pull_request_review_id', 'in_reply_to_id'])), 'Inline review comments')
     const discussion = uniqueEntries(await paged(`/repos/${repo}/issues/${number}/comments`, 'Pull request discussion', item => commentFields(item, [])), 'Pull request discussion')
-    const changed = await paged(`${path}/files`, 'Changed files', item => selectFields(item, ['filename', 'patch', 'previous_filename', 'status', 'additions', 'deletions']))
+    if ((pr.comments != null && pr.comments !== discussion.length) || (pr.review_comments != null && pr.review_comments !== inline.length)) {
+      throw failure('incomplete', 'The review discussion is missing comments declared by the pull request', true)
+    }
+    const changed = await paged(`${path}/files`, 'Changed files', item => selectFields(item,
+      ['filename', 'patch', 'previous_filename', 'status', 'additions', 'deletions', 'sha'], maxSourceBytes), maxSourceBytes)
+    if ((pr.changed_files != null && pr.changed_files !== changed.length) || new Set(changed.map(f => f.filename)).size !== changed.length) {
+      throw failure('incomplete', 'The final changed-file inventory is incomplete or contains duplicate paths', true)
+    }
     const groups = new Map()
     for (const review of reviews) {
       if (review.state === 'PENDING' || review.body == null || review.body === '') continue
@@ -321,7 +336,43 @@ function createFeedbackGitHub (gh, options = {}) {
       return { path, patch: file.patch, ...(file.previous_filename ? { previousPath: filePath(file.previous_filename) } : {}) }
     }).sort((a, b) => a.path.localeCompare(b.path))
     for (const group of groups.values()) group.entries.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || a.id.localeCompare(b.id))
-    return bounded({ repo, number, headSha: pr.head.sha, mergeSha: pr.merge_commit_sha, mergedAt: pr.merged_at, body, links, groups: [...groups.values()].sort((a, b) => a.id.localeCompare(b.id)), files }, 'Review evidence')
+    const inventory = { count: pr.changed_files, entries: changed.map(({ filename: path, sha, status, additions, deletions }) =>
+      ({ path, sha, status, additions, deletions })).sort((a, b) => a.path.localeCompare(b.path)) }
+    return bounded({ repo, number, headSha: pr.head.sha, mergeSha: pr.merge_commit_sha, mergedAt: pr.merged_at, body, links, groups: [...groups.values()].sort((a, b) => a.id.localeCompare(b.id)), files, inventory }, 'Review evidence', maxSourceBytes)
+  }
+
+  async function verifyFiles (evidence, start = 0) {
+    const { repo, mergeSha, files, inventory } = evidence
+    const incomplete = () => failure('batch-incomplete', 'The final file patches could not be verified against the merge tree')
+    if (inventory?.count !== files.length || inventory.entries?.length !== files.length) throw incomplete()
+    if (!Number.isInteger(start) || start < 0 || start > files.length) throw incomplete()
+    const end = Math.min(maxCalls, calls + 32)
+    const treeGet = async (repo, path) => {
+      if (calls >= end) throw failure('tree-budget', 'Merge tree verification reached its poll budget')
+      try { return await get(`/repos/${repo}${path}`) } catch (error) {
+        if (error.collectionLimit) throw incomplete()
+        throw error
+      }
+    }
+    let i = start
+    try {
+      const lookup = await readGitTree(treeGet, repo, mergeSha, { sha, pathOf: filePath, invalid: incomplete })
+      for (; i < files.length; i++) await verifyFile(files[i], inventory.entries[i], lookup)
+    } catch (error) {
+      if (error.code !== 'tree-budget') throw error
+    }
+    return i
+
+    async function verifyFile (file, item, lookup) {
+      if (item.path !== file.path || !sha(item.sha) || !['added', 'modified', 'removed', 'renamed'].includes(item.status) ||
+          !Number.isSafeInteger(item.additions) || item.additions < 0 || !Number.isSafeInteger(item.deletions) || item.deletions < 0) throw incomplete()
+      const entry = await lookup(file.path)
+      if (item.status === 'removed') {
+        if (entry || item.additions !== 0) throw incomplete()
+      } else if (entry?.sha !== item.sha || entry.type !== 'blob' || !['100644', '100755'].includes(entry.mode) ||
+          (item.status === 'added' && item.deletions !== 0)) throw incomplete()
+      if (item.status === 'renamed' && (!file.previousPath || await lookup(file.previousPath))) throw incomplete()
+    }
   }
 
   async function baseline (namespace, path, commit = null) {
@@ -341,11 +392,12 @@ function createFeedbackGitHub (gh, options = {}) {
     if (!file || file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' || !sha(file.sha)) {
       throw failure('incomplete', 'Canonical spec content is unavailable', true)
     }
-    if (file.size > maxBytes || file.content.length > maxBytes * 2) throw failure('incomplete', 'Canonical spec exceeds the feedback byte limit')
+    if (file.size > maxBytes || file.content.length > maxBytes * 2) throw failure('batch-incomplete', 'Canonical spec exceeds the feedback byte limit')
     const encoded = file.content.replace(/\s/g, '')
     if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(encoded)) throw failure('incomplete', 'Invalid canonical spec encoding')
     const bytes = Buffer.from(encoded, 'base64')
-    if (bytes.length > maxBytes || (Number.isInteger(file.size) && file.size !== bytes.length)) throw failure('incomplete', 'Canonical spec content is incomplete')
+    if (bytes.length > maxBytes) throw failure('batch-incomplete', 'Canonical spec exceeds the feedback byte limit')
+    if (Number.isInteger(file.size) && file.size !== bytes.length) throw failure('incomplete', 'Canonical spec content is incomplete')
     let body
     try { body = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes) } catch { throw failure('incomplete', 'Canonical spec is not UTF-8 Markdown') }
     if (body.includes('\0')) throw failure('incomplete', 'Canonical spec is not plain Markdown')
@@ -364,7 +416,7 @@ function createFeedbackGitHub (gh, options = {}) {
     return files.some(file => file.filename === path && file.status !== 'removed')
   }
 
-  return { discover, evidence, baseline, publicRepo, preflight, mergedRevision, get calls () { return calls }, get remaining () { return maxCalls - calls } }
+  return { discover, evidence, verifyFiles, baseline, publicRepo, preflight, mergedRevision, get calls () { return calls }, get remaining () { return maxCalls - calls } }
 }
 
 module.exports = { createFeedbackGitHub, feedbackWindowEnd }

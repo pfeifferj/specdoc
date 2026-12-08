@@ -47,10 +47,11 @@ function load (environment = {}) {
     if (name === './docs-followup-github') return { createDocumentationGitHub: options => options }
     if (name === './model-budget') return { ...real(name), reserveModelBudget: async (db, scopes) => {
       state.budgetCalls++
+      if (state.budgetError) throw state.budgetError
       state.budgetScopes = scopes
       return { releaseTokens: async () => {} }
     } }
-    if (name === './moderation') return { ...real(name), assertAutomationContext: async () => {} }
+    if (name === './moderation') return { ...real(name), assertAutomationContext: async () => { if (state.hidden) throw new Error('Target was hidden') } }
     if (name === './model-client') return { ...real(name), endpoint: () => {}, modelRequest: async (url, payload, options) => {
       state.modelCalls++; state.modelSignal = options.signal
       if (state.modelError) throw state.modelError
@@ -257,4 +258,19 @@ test('docs model failures consume shared budgets without changing review-bot hea
     await assert.rejects(fixture.state.deps.modelCall(...args), { code: 'budget' })
     assert.equal(fixture.state.modelCalls, calls)
   }
+})
+
+test('cooldown and withdrawn feedback batches leave the bot available for other reviews', async () => {
+  const fixture = load()
+  fixture.setBudget(4)
+  const args = [{ name: 'feedback', model: 'fixture', url: 'https://model.invalid', namespaces: ['team/specs'] },
+    'Review.', 'Public text.', 'spec_amendments', { type: 'object' }, 50]
+  fixture.state.budgetError = Object.assign(new Error('Model trigger is cooling down'), { code: 'budget' })
+  await assert.rejects(fixture.feedbackModelCall(...args), { code: 'budget' })
+  fixture.state.budgetError = null
+  await assert.rejects(fixture.feedbackModelCall(...args, { beforeDispatch () { throw new Error('Review withdrawn') } }), /withdrawn/)
+  await assert.rejects(fixture.feedbackModelCall(...args, { beforeDispatch () { fixture.state.hidden = true } }), /Target was hidden/)
+  assert.equal(fixture.state.modelCalls, 0)
+  assert.equal(fixture.botHealth.size, 0)
+  assert.equal(fixture.reviewFailedBots.size, 0)
 })

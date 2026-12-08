@@ -101,7 +101,7 @@ function modelRequest (base, payload, { apiKey, signal, origins = [], allowLoopb
           try { result = JSON.parse(text) } catch (_) { throw new Error('Model message content is not valid JSON') }
           if (!result || typeof result !== 'object' || Array.isArray(result)) throw new Error('Model result must be a JSON object')
           resolve(result)
-        } catch (error) { rejectRequest(error) }
+        } catch (error) { rejectRequest(Object.assign(error, { code: 'model-output-invalid' })) }
       })
     })
     req.on('socket', socket => {

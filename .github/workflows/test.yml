@@ -137,6 +137,7 @@ jobs:
           AUDIT_TEST_DATABASE_URL: postgresql://postgres:feedback-test@127.0.0.1:5432/feedback_test
       - run: node spec-board/feedback-github-test.js
       - run: node spec-board/feedback-test.js
+      - run: node spec-board/feedback-batches-test.js
       - run: node spec-board/feedback-service-test.js
       - run: node spec-board/feedback-db-test.js
         env:
