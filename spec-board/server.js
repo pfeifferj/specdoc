@@ -57,10 +57,10 @@ const { normalizeFinding } = require('./generated-findings')
 const { prepareDelivery, deliverReview, MAX_ATTEMPTS, MAX_DELIVERY_BYTES } = require('./review-delivery')
 const { createReviewDeliveryStore } = require('./review-delivery-store')
 const { createReviewHttp } = require('./review-http')
-const { createRevisionSummary } = require('./revision-summary')
+const { createRevisionSummary, revisionSummaryBot } = require('./revision-summary')
 const { createReviewReminders } = require('./review-reminders')
 const { createReviewedPublication } = require('./review-publication')
-const { endpoint: modelEndpoint, modelRequest, requestNotSent } = require('./model-client')
+const { endpoint: modelEndpoint, modelRequest, shortRevisionConnection, requestNotSent } = require('./model-client')
 const { RESPONSE_FORMATS, REASONING_EFFORTS, ENDPOINT_MODES, TOKEN_LIMIT_PARAMETERS, modelOptions, modelOptionOverrides, jsonRequest } = require('./model-output')
 const { migrateModelBudget, reserveModelBudget, checkModelBudget, modelReservationTokens } = require('./model-budget')
 const { encryptSecret, decryptSecret, migrateSecrets, verifySecrets } = require('./model-credentials')
@@ -69,6 +69,10 @@ const { assertNoCredentials } = require('./sensitive-content')
 const { migrateModeration, assertModerationAllowed, assertAutomationContext, permittedContext, expireReports, createModerationService } = require('./moderation')
 
 const MODEL_ALLOWED_ORIGINS = (process.env.MODEL_ALLOWED_ORIGINS || '').split(',').map(s => s.trim()).filter(Boolean)
+let shortSummaryConnection
+try { shortSummaryConnection = shortRevisionConnection(process.env) } catch (error) {
+  console.warn('Dedicated revision summary model disabled:', error.message)
+}
 const MODEL_ALLOW_LOOPBACK = process.env.MODEL_ALLOW_LOOPBACK === 'true'
 
 const BASE_URL = process.env.HEDGEDOC_BASE_URL || 'http://localhost:3000'
@@ -3566,8 +3570,9 @@ async function callBotJson (bot, system, user, name, schema, maxTokens, { signal
   signal?.throwIfAborted()
   assertNoCredentials(system + '\n' + user)
   const request = jsonRequest(bot, system, user, name, schema, maxTokens, { responseSchema })
-  modelEndpoint(bot.url, { origins: MODEL_ALLOWED_ORIGINS, allowLoopback: MODEL_ALLOW_LOOPBACK })
-  const apiKey = decryptSecret(bot.api_key, bot.name)
+  const dedicated = name === 'revision_summary' && shortSummaryConnection && bot.connection === shortSummaryConnection
+  if (!dedicated) modelEndpoint(bot.url, { origins: MODEL_ALLOWED_ORIGINS, allowLoopback: MODEL_ALLOW_LOOPBACK })
+  const apiKey = dedicated ? null : decryptSecret(bot.api_key, bot.name)
   const reservedTokens = modelReservationTokens(request.payload, maxTokens)
   const reservation = await reserveModelBudget(pool, bot.budgetNamespaces || bot.namespaces || [], reservedTokens,
     { key: modelTriggerKey(bot.name, name, bot.budgetKey || (bot.budgetNamespaces || bot.namespaces || []).join(',')) })
@@ -3582,7 +3587,9 @@ async function callBotJson (bot, system, user, name, schema, maxTokens, { signal
       origins: MODEL_ALLOWED_ORIGINS, allowLoopback: MODEL_ALLOW_LOOPBACK }
     tickStats.bots++
     dispatched = true
-    result = await modelRequest(bot.url, request.payload, options)
+    result = dedicated
+      ? await shortSummaryConnection.request(request.payload, options.signal)
+      : await modelRequest(bot.url, request.payload, options)
   } catch (error) {
     if (!dispatched || requestNotSent(error)) {
       if (!dispatched) error.beforeDispatch = true
@@ -6889,9 +6896,9 @@ async function authorizeSummary (actor, source) {
 
 const revisionSummary = createRevisionSummary({ loadSource: summarySource, loadBaseline: summaryBaseline,
   authorize: authorizeSummary,
-  loadBot: async source => {
+  loadBot: async (source, baselineBytes) => {
     const bot = (await loadBots()).find(bot => bot.model && bot.namespaces.includes(source.namespace))
-    return bot && { ...bot, namespaces: [source.namespace], contextIds: [source.id], budgetKey: `summary:${source.id}` }
+    return revisionSummaryBot(bot, shortSummaryConnection, source, baselineBytes)
   },
   callModel: (bot, system, user, schema, tokens) => callBotJson(bot, system, user, 'revision_summary', schema, tokens) })
 

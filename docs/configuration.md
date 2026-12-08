@@ -116,7 +116,7 @@ neutralizes `@` mentions.
 | `EDITOR_SECRET` | unset | shared with the editor's `CMD_SPEC_BOARD_SECRET`; verifies saved-version approval assertions and signs editor mutations. required for approvals, automatic locks and bot writes |
 | `BOARD_ADMIN_IDS` | empty | comma-separated numeric github ids allowed to manage review bots at `/bots`, cut [checkpoints](spec-checkpoints.md) at `/checkpoints`, moderate and make logged admin edits to public locked specs |
 | `BOARD_MODERATOR_IDS` | empty | comma-separated numeric github ids allowed to handle reports and restrictions at `/moderation`. admin and moderator actions need a sign-in within the last hour |
-| `MODEL_ALLOWED_ORIGINS` | empty | comma-separated https origins, matched exactly, that model requests may go to. empty blocks every model request |
+| `MODEL_ALLOWED_ORIGINS` | empty | comma-separated https origins for the bots configured on the board. empty blocks requests to those endpoints |
 | `MODEL_ALLOW_LOOPBACK` | `false` | `true` admits a numeric loopback origin listed in `MODEL_ALLOWED_ORIGINS`, over http or https, for development. other private and special-use addresses stay blocked |
 | `SPECDOC_SECRET_KEY` | unset | 32 random bytes, base64-encoded, that encrypt bot api keys (AES-256-GCM). migration and startup require it whenever stored credentials exist; retain the same key outside postgres |
 | `MODEL_AUTOMATION_DISABLED` | `false` | `true` refuses every model call, including checkpoint summaries and implementation feedback |
@@ -151,9 +151,9 @@ open threads block publication until resolved. repeated findings reuse the
 shared thread without reopening it or replacing its discussion history.
 troubleshooting is in [operations](operations.md#review-bot-failing).
 
-project consistency reviews, checkpoint checks and summaries, and proposed-change summaries use the
-first enabled bot assigned to the project, ordered by name. individual spec
-reviews run each assigned bot.
+project consistency reviews, checkpoint checks and summaries use the first
+enabled bot assigned to the project, ordered by name. proposed-change summaries
+use this bot by default. individual spec reviews run each assigned bot.
 
 to review a project now, open **Account → Review bots**, select its project
 under **Review consistency**, and choose **Run review**. this admin action
@@ -210,6 +210,25 @@ the input limits are 192,000 bytes of raw note, 28,000 bytes for each resolved
 spec text, 100 discussion messages totaling 16,000 bytes including their source
 ids, 24,000 characters of diff excerpts and 100,000 bytes for the complete model
 input. exceeding a limit refuses generation without omitting messages or edits.
+
+an operator can assign a separate model to short proposed-change summaries.
+the published and proposed text together must fit in 4,096 UTF-8 bytes and
+the spec must have no discussion messages. larger comparisons and any spec
+with discussion use the project bot. both paths require an enabled project bot.
+
+set all four variables on the board to enable this connection.
+
+| variable | value |
+| --- | --- |
+| `REVISION_SUMMARY_MODEL` | model ID to request from the private provider |
+| `REVISION_SUMMARY_MODEL_URL` | fixed HTTP base URL ending in `/v1`, with a hostname resolvable by the proxy |
+| `REVISION_SUMMARY_PROXY_PORT` | TCP port of an HTTP forward proxy listening on `127.0.0.1` in the board's network namespace |
+| `REVISION_SUMMARY_API_KEY` | bearer credential for that model, supplied through the deployment's secret store |
+
+the proxy must carry the request over an encrypted private connection to the
+provider. restrict its network identity to the provider's host and port. an
+unreachable provider produces a summary error. reviewers can retry after the
+cooldown. leave all four variables unset to use the project bot for every summary.
 
 each board process allows two summary generations at once, with a 30-second
 cooldown per github account and 10 seconds per project. failed model attempts

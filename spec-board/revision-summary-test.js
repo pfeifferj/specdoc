@@ -1,6 +1,6 @@
 const assert = require('assert/strict')
 const crypto = require('crypto')
-const { createRevisionSummary, SUMMARY_SYSTEM, SUMMARY_SCHEMA, LIMITS } = require('./revision-summary')
+const { createRevisionSummary, revisionSummaryBot, SUMMARY_SYSTEM, SUMMARY_SCHEMA, LIMITS } = require('./revision-summary')
 
 const digest = text => crypto.createHash('sha256').update(text).digest('hex')
 const before = '# Recovery\n\nRecover state after a restart.\n'
@@ -31,7 +31,10 @@ function fixture () {
       return f.allowed && (who.exp == null || who.exp > f.time)
     },
     loadBaseline: async () => { f.baselineReads++; if (f.baselineError) throw f.baselineError; if (f.onBaseline) f.onBaseline(); return f.baseline },
-    loadBot: async () => { if (f.onBot) f.onBot(); return f.bot },
+    loadBot: async (source, baselineBytes) => {
+      if (f.onBot) f.onBot()
+      return revisionSummaryBot(f.bot, f.connection, source, baselineBytes)
+    },
     callModel: async (...args) => {
       f.calls.push(args)
       if (f.onModel) return f.onModel()
@@ -43,6 +46,45 @@ function fixture () {
 }
 
 async function main () {
+  {
+    const f = fixture()
+    f.connection = { bot: { name: 'small', model: 'small', url: 'http://inference.example/v1' } }
+    f.source.discussion = []
+    f.result.reason = null
+    f.result.reasonQuotes = []
+    f.baseline.body = 'é'.repeat(100)
+    f.baseline.hash = digest(f.baseline.body)
+    f.source.body = after.padEnd(LIMITS.shortBodyBytes - Buffer.byteLength(f.baseline.body))
+    f.source.content = f.source.body
+    await f.generate()
+    const chosen = f.calls[0][0]
+    assert.equal(chosen.connection, f.connection)
+    assert.deepEqual(chosen.namespaces, [f.source.namespace])
+    assert.deepEqual(chosen.contextIds, [f.source.id])
+    assert.equal(chosen.budgetKey, 'summary:note')
+    const reads = f.baselineReads
+    assert.equal((await f.service.peek('note')).status, 'ready')
+    assert.equal(f.baselineReads, reads)
+    f.time += LIMITS.actorCooldownMs
+    f.baseline.body += 'é'
+    f.baseline.hash = digest(f.baseline.body)
+    await f.generate()
+    assert.equal(f.calls[1][0].name, f.bot.name)
+    assert.equal((await f.service.peek('note')).status, 'ready', 'cached model selection includes the merged text size')
+    f.bot = null
+    assert.equal(await f.service.peek('note'), null)
+    await assert.rejects(f.generate(), e => e.code === 'model-unavailable')
+    assert.equal(f.calls.length, 2)
+  }
+  {
+    const f = fixture()
+    f.connection = { bot: { name: 'small', model: 'small', url: 'http://inference.example/v1' } }
+    await f.generate()
+    assert.equal(f.calls[0][0].name, f.bot.name, 'a discussion always uses the project reviewer')
+    f.source.discussion = []
+    f.bot = null
+    await assert.rejects(f.generate(), e => e.code === 'model-unavailable', 'short summaries also require an enabled project reviewer')
+  }
   {
     const f = fixture()
     await f.generate()

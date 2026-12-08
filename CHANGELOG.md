@@ -77,6 +77,8 @@
   discussion drafts survive panel switches and failed requests.
 - contributors can generate a proposed-change summary from the diff and
   discussion. summaries remain advisory and use only recorded reasons.
+- deployments can use a dedicated model for short proposed-change summaries
+  on specs without discussion.
 - pending approvers receive a reminder after 24 hours, once per review version.
   `REVIEW_REMINDER_HOURS=0` disables reminders.
 - upgrade the editor and board together, and run the board database migration
