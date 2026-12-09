@@ -1,5 +1,6 @@
 const crypto = require('crypto')
 const { modelOptions } = require('./model-output')
+const { checkInputSize } = require('./docs-followup')
 
 const repoName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(value)
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -80,6 +81,7 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
       const baseline = await api.target(target, { signal })
       progress()
       if (!baseline || baseline.complete !== true || baseline.repo?.toLowerCase() !== target.targetRepo.toLowerCase() || !baseline.files?.length) throw fail('incomplete')
+      checkInputSize(source, baseline)
       await assertActive()
       await store.saveInputs(job, { source, baseline, botFingerprint: config.botHash })
     } else if (job.phase === 'assess') {
@@ -188,8 +190,8 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
     const config = await configuration(target, AbortSignal.timeout(stepMs))
     if (!config.repos.includes(sourceRepo.toLowerCase())) throw fail('docs-scope-unavailable')
     const scopes = await store.syncSources({ namespace, targetRepo, repos: config.repos, configHash: config.configHash })
-    await store.enqueue(scopes.find(item => item.sourceRepo === sourceRepo.toLowerCase()), number)
-    return { queued: true }
+    const queued = await store.enqueue(scopes.find(item => item.sourceRepo === sourceRepo.toLowerCase()), number)
+    return { queued }
   }
 
   return { tick, backfill, get status () { return { ...health } } }

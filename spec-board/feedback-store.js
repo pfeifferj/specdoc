@@ -1,4 +1,6 @@
 const { installFeedbackRetention } = require('./database-admin')
+const { feedbackWindowEnd } = require('./feedback-github')
+const { randomUUID } = require('node:crypto')
 
 function createFeedbackStore (pool) {
   const tx = async fn => {
@@ -24,10 +26,15 @@ function createFeedbackStore (pool) {
     id: String(row.id), namespace: row.namespace, repo: row.repo, number: row.number,
     manual: row.manual, updatedAt: row.provider_updated_at, nextAt: row.next_at,
     attempts: row.attempts, error: row.error, currentHash: row.current_hash,
-    analysisGeneration: row.analysis_generation, available: row.available
+    analysisGeneration: row.analysis_generation, available: row.available, manualUntil: row.manual_until,
+    batchTokens: Number.isSafeInteger(row.batch_tokens) && row.batch_tokens > 0 ? row.batch_tokens : null
   })
+  const jobVersion = job => [job.id, job.analysisGeneration, job.currentHash, job.updatedAt, job.available]
+  const sameVersion = `id = $1 AND analysis_generation = $2 AND current_hash IS NOT DISTINCT FROM $3
+    AND provider_updated_at IS NOT DISTINCT FROM $4 AND available = $5`
   const ensureSettings = async (db, namespace) => db.query(
     'INSERT INTO spec_board_feedback_settings (namespace) VALUES ($1) ON CONFLICT DO NOTHING', [namespace])
+  const clearBatch = (db, id) => db.query('DELETE FROM spec_board_feedback_batches WHERE job_id=$1', [id])
 
   async function migrate () {
     await tx(async db => {
@@ -47,6 +54,22 @@ function createFeedbackStore (pool) {
         UNIQUE (namespace, repo, number), CHECK (number > 0)
       )`)
       await db.query('CREATE INDEX IF NOT EXISTS spec_board_feedback_due ON spec_board_feedback_jobs (next_at)')
+      const { rows: [prior] } = await db.query("SELECT to_regclass('spec_board_feedback_batches') IS NOT NULL AS batching")
+      await db.query(`ALTER TABLE spec_board_feedback_jobs ADD COLUMN IF NOT EXISTS manual_until timestamptz,
+        ADD COLUMN IF NOT EXISTS current_run text`)
+      if (!prior.batching) {
+        await db.query("UPDATE spec_board_feedback_jobs SET manual_until=now()+interval '30 days' WHERE manual")
+        await db.query(`UPDATE spec_board_feedback_jobs SET next_at=now() WHERE NOT available AND next_at>now()
+          AND error IN ('Changed files exceeds the feedback evidence byte limit','Review evidence exceeds the feedback evidence byte limit',
+            'GitHub feedback text exceeds the feedback evidence byte limit')`)
+      }
+      await db.query(`CREATE TABLE IF NOT EXISTS spec_board_feedback_batches (
+        job_id bigint PRIMARY KEY REFERENCES spec_board_feedback_jobs(id) ON DELETE CASCADE,
+        run_hash text NOT NULL, source_hash text NOT NULL, generation integer NOT NULL,
+        provider_updated_at timestamptz, settings_generation integer NOT NULL, target_ids text[] NOT NULL,
+        state jsonb NOT NULL, ordinal integer NOT NULL DEFAULT 0, expires_at timestamptz NOT NULL,
+        lease uuid, lease_until timestamptz, CHECK ((lease IS NULL) = (lease_until IS NULL))
+      )`)
       await db.query(`CREATE TABLE IF NOT EXISTS spec_board_feedback_evidence (
         job_id bigint NOT NULL REFERENCES spec_board_feedback_jobs(id), hash text NOT NULL,
         payload jsonb, created_at timestamptz NOT NULL DEFAULT now(), PRIMARY KEY (job_id, hash)
@@ -57,6 +80,9 @@ function createFeedbackStore (pool) {
         proposal_count integer NOT NULL, payload jsonb, created_at timestamptz NOT NULL DEFAULT now(),
         PRIMARY KEY (job_id, hash, generation)
       )`)
+      if (!prior.batching) await db.query(`UPDATE spec_board_feedback_jobs j SET current_run=(
+        SELECT r.hash FROM spec_board_feedback_runs r WHERE r.job_id=j.id AND r.generation=j.analysis_generation
+          AND r.source_hash=j.current_hash ORDER BY r.created_at DESC,r.hash LIMIT 1) WHERE j.current_hash IS NOT NULL`)
       await db.query(`CREATE TABLE IF NOT EXISTS spec_board_feedback_proposals (
         id bigserial PRIMARY KEY, job_id bigint NOT NULL REFERENCES spec_board_feedback_jobs(id),
         target_note text NOT NULL, target_namespace text NOT NULL, group_id text NOT NULL,
@@ -93,6 +119,8 @@ function createFeedbackStore (pool) {
         WHERE namespace = $1 RETURNING enabled, generation`, [namespace, !!enabled])
       await db.query(`INSERT INTO spec_board_feedback_decisions (namespace, action, actor, extra)
         VALUES ($1, 'toggle', $2, $3)`, [namespace, JSON.stringify(actor), JSON.stringify(rows[0])])
+      await db.query(`DELETE FROM spec_board_feedback_batches b USING spec_board_feedback_jobs j
+        WHERE b.job_id=j.id AND j.namespace=$1`, [namespace])
       return rows[0]
     })
   }
@@ -106,9 +134,11 @@ function createFeedbackStore (pool) {
     const { namespace, repo, number, manual = false, updatedAt = null } = candidate
     await ensureSettings(db, namespace)
     const { rows } = await db.query(`INSERT INTO spec_board_feedback_jobs
-      (namespace, repo, number, manual, provider_updated_at) VALUES ($1, $2, $3, $4, $5)
+      (namespace, repo, number, manual, provider_updated_at,manual_until)
+      VALUES ($1, $2, $3, $4, $5,CASE WHEN $4 THEN now()+interval '30 days' END)
       ON CONFLICT (namespace, repo, number) DO UPDATE SET
         manual = spec_board_feedback_jobs.manual OR EXCLUDED.manual,
+        manual_until = CASE WHEN EXCLUDED.manual THEN EXCLUDED.manual_until ELSE spec_board_feedback_jobs.manual_until END,
         analysis_generation = spec_board_feedback_jobs.analysis_generation + CASE WHEN EXCLUDED.manual THEN 1 ELSE 0 END,
         provider_updated_at = GREATEST(spec_board_feedback_jobs.provider_updated_at, EXCLUDED.provider_updated_at),
         next_at = CASE WHEN EXCLUDED.manual OR EXCLUDED.provider_updated_at IS NULL
@@ -116,7 +146,11 @@ function createFeedbackStore (pool) {
           OR EXCLUDED.provider_updated_at > spec_board_feedback_jobs.provider_updated_at
           THEN LEAST(spec_board_feedback_jobs.next_at, now()) ELSE spec_board_feedback_jobs.next_at END
       RETURNING *`, [namespace, repo, number, manual, updatedAt])
-    return jobOf(rows[0])
+    const job = jobOf(rows[0])
+    if (manual) await clearBatch(db, job.id)
+    else await db.query(`UPDATE spec_board_feedback_batches SET lease=NULL,lease_until=NULL
+      WHERE job_id=$1 AND lease IS NOT NULL AND provider_updated_at IS DISTINCT FROM $2`, [job.id, job.updatedAt])
+    return job
   }
 
   async function saveScan (key, value, jobs = []) {
@@ -133,68 +167,113 @@ function createFeedbackStore (pool) {
 
   async function due (limit = 10, namespaces = null) {
     const { rows } = await pool.query(`SELECT * FROM (
-      SELECT j.*, row_number() OVER (PARTITION BY j.namespace ORDER BY j.next_at, j.id) AS namespace_rank
+      SELECT j.*, CASE WHEN b.state->>'phase' IN ('claims','batch','reconcile') THEN b.state->'nextTokens' END AS batch_tokens,
+        row_number() OVER (PARTITION BY j.namespace ORDER BY j.next_at, j.id) AS namespace_rank
       FROM spec_board_feedback_jobs j JOIN spec_board_feedback_settings s USING (namespace)
+      LEFT JOIN spec_board_feedback_batches b ON b.job_id=j.id AND b.expires_at>now()
+        AND b.generation=j.analysis_generation AND b.source_hash=j.current_hash AND b.settings_generation=s.generation
+        AND b.provider_updated_at IS NOT DISTINCT FROM j.provider_updated_at
       WHERE j.next_at <= now() AND (j.manual OR s.enabled)
+        AND (b.lease_until IS NULL OR b.lease_until<=now())
         AND ($2::text[] IS NULL OR j.namespace = ANY($2))
       ) due ORDER BY CASE WHEN $2::text[] IS NOT NULL THEN array_position($2, namespace)
         ELSE namespace_rank END, next_at, id LIMIT $1`, [Math.max(1, Math.min(100, limit)), namespaces])
     return rows.map(jobOf)
   }
 
-  async function defer (job, ms = 86400000) {
-    await pool.query(`UPDATE spec_board_feedback_jobs SET next_at = now() + $2 * interval '1 millisecond'
-      WHERE id = $1 AND analysis_generation = $3`, [job.id, Math.max(0, ms), job.analysisGeneration || 0])
+  async function currentJob (db, job, lease) {
+    const current = await db.query(`SELECT 1 FROM spec_board_feedback_jobs WHERE ${sameVersion} FOR UPDATE`, jobVersion(job))
+    if (!current.rowCount || !lease) return !!current.rowCount
+    return ownsLease(db, job, lease)
+  }
+
+  async function ownsLease (db, job, lease) {
+    const result = await db.query(`SELECT 1 FROM spec_board_feedback_batches WHERE job_id=$1
+      AND lease=$2 AND ordinal=$3 AND run_hash=$4 AND lease_until>clock_timestamp() AND expires_at>clock_timestamp() FOR UPDATE`,
+    [job.id, lease.token, lease.ordinal, lease.runHash])
+    return !!result.rowCount
+  }
+
+  async function reschedule (job, lease, sql, args) {
+    await tx(async db => {
+      if (!await currentJob(db, job, lease)) return
+      await db.query(sql, [...jobVersion(job), ...args])
+      if (lease) await db.query('UPDATE spec_board_feedback_batches SET lease=NULL,lease_until=NULL WHERE job_id=$1', [job.id])
+    })
+  }
+
+  async function defer (job, ms = 86400000, lease) {
+    await reschedule(job, lease, `UPDATE spec_board_feedback_jobs SET next_at = now() + $6 * interval '1 millisecond'
+      WHERE ${sameVersion}`, [Math.max(0, ms)])
   }
 
   async function finishWith (db, job, mergedAt) {
-    const refresh = !mergedAt || Date.parse(mergedAt) + 30 * 86400000 > Date.now()
-    await db.query(`UPDATE spec_board_feedback_jobs SET attempts = 0, error = NULL,
-      manual = false, next_at = CASE WHEN $2 THEN now() + interval '1 day' ELSE NULL END
-      WHERE id = $1 AND analysis_generation = $3`, [job.id, refresh, job.analysisGeneration || 0])
+    const refresh = !mergedAt || feedbackWindowEnd(mergedAt) > Date.now()
+    const { rowCount } = await db.query(`UPDATE spec_board_feedback_jobs SET attempts = 0, error = NULL,
+      manual = false, manual_until=NULL, next_at = CASE WHEN $6 THEN now() + interval '1 day' ELSE NULL END
+      WHERE ${sameVersion}`, [...jobVersion(job), refresh])
+    if (rowCount) await clearBatch(db, job.id)
   }
 
   async function finish (job, mergedAt) {
-    await finishWith(pool, job, mergedAt)
+    await tx(db => finishWith(db, job, mergedAt))
   }
 
   async function waitForMerge (job) {
     await pool.query(`UPDATE spec_board_feedback_jobs SET attempts = 0, error = NULL,
-      manual = false, next_at = NULL WHERE id = $1 AND analysis_generation = $2`,
-    [job.id, job.analysisGeneration || 0])
+      manual = false, next_at = NULL WHERE ${sameVersion}`, jobVersion(job))
   }
 
-  async function fail (job, error) {
-    await pool.query(`UPDATE spec_board_feedback_jobs SET attempts = attempts + 1, error = $2,
+  async function fail (job, error, lease) {
+    await reschedule(job, lease, `UPDATE spec_board_feedback_jobs SET attempts = attempts + 1, error = $6,
       next_at = now() + LEAST(86400, 60 * power(2, LEAST(attempts, 10))) * interval '1 second'
-      WHERE id = $1 AND analysis_generation = $3`,
-    [job.id, String(error && error.message ? error.message : error).slice(0, 1000), job.analysisGeneration || 0])
+      WHERE ${sameVersion}`,
+    [String(error && error.message ? error.message : error).slice(0, 1000)])
   }
 
-  async function unavailable (job, reason) {
+  async function staleProposals (db, jobId) {
+    await db.query(`UPDATE spec_board_feedback_proposals SET stale = true,
+      status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END,
+      version = version + 1, changed_at = now() WHERE job_id = $1 AND NOT stale`, [jobId])
+  }
+
+  async function parkOversized (job, reason, mergedAt, lease) {
+    const deadline = new Date(feedbackWindowEnd(mergedAt))
     await tx(async db => {
-      const { rows } = await db.query('SELECT available, analysis_generation FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
-      if (!rows.length || rows[0].analysis_generation !== (job.analysisGeneration || 0)) return
-      await db.query(`UPDATE spec_board_feedback_jobs SET available = false, error = $2,
+      if (!await currentJob(db, job, lease)) return
+      const { rowCount } = await db.query(`UPDATE spec_board_feedback_jobs SET available = false,
+        analysis_generation = analysis_generation + 1, attempts = 0, error = $6, manual = false,
+        next_at = CASE WHEN manual AND $7::timestamptz <= now() THEN NULL ELSE $7 END
+        WHERE ${sameVersion}`, [...jobVersion(job), reason.slice(0, 1000), deadline])
+      if (rowCount) { await staleProposals(db, job.id); await clearBatch(db, job.id) }
+    })
+  }
+
+  async function unavailable (job, reason, lease) {
+    await tx(async db => {
+      if (!await currentJob(db, job, lease)) return
+      const { rowCount } = await db.query(`UPDATE spec_board_feedback_jobs SET available = false, error = $6,
         analysis_generation = analysis_generation + CASE WHEN available THEN 1 ELSE 0 END,
-        next_at = now() + interval '1 day' WHERE id = $1`, [job.id, String(reason).slice(0, 1000)])
-      await db.query(`UPDATE spec_board_feedback_proposals SET stale = true,
-        status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END,
-        version = version + 1, changed_at = now() WHERE job_id = $1 AND NOT stale`, [job.id])
+        next_at = now() + interval '1 day' WHERE ${sameVersion}`, [...jobVersion(job), String(reason).slice(0, 1000)])
+      if (rowCount) { await staleProposals(db, job.id); await clearBatch(db, job.id) }
     })
   }
 
   async function saveEvidence (job, evidence) {
     const hash = hashOf(evidence)
     const result = await tx(async db => {
-      const { rows: locked } = await db.query('SELECT * FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
+      const { rows: locked } = await db.query(`SELECT * FROM spec_board_feedback_jobs
+        WHERE id = $1 AND provider_updated_at IS NOT DISTINCT FROM $2 FOR UPDATE`, [job.id, job.updatedAt])
       if (!locked.length) return null
       if (locked[0].analysis_generation !== (job.analysisGeneration || 0) ||
           (locked[0].current_hash !== (job.currentHash || null) && locked[0].current_hash !== hash)) return null
       await db.query(`INSERT INTO spec_board_feedback_evidence (job_id, hash, payload) VALUES ($1, $2, $3)
-        ON CONFLICT (job_id, hash) DO UPDATE SET payload = EXCLUDED.payload
-        WHERE spec_board_feedback_evidence.payload IS NULL`, [job.id, hash, JSON.stringify(evidence)])
+        ON CONFLICT (job_id, hash) DO UPDATE SET payload = CASE WHEN spec_board_feedback_evidence.payload IS NULL THEN EXCLUDED.payload
+          ELSE spec_board_feedback_evidence.payload || jsonb_build_object('inventory',EXCLUDED.payload->'inventory') END
+        WHERE spec_board_feedback_evidence.payload IS NULL OR
+          (EXCLUDED.payload ? 'inventory' AND NOT (spec_board_feedback_evidence.payload ? 'inventory'))`, [job.id, hash, JSON.stringify(evidence)])
       if (locked[0].current_hash !== hash) {
+        await clearBatch(db, job.id)
         await db.query(`UPDATE spec_board_feedback_proposals SET stale = true,
           status = CASE WHEN status = 'pending' THEN 'stale' ELSE status END,
           version = version + 1, changed_at = now()
@@ -204,7 +283,10 @@ function createFeedbackStore (pool) {
         SET current_hash = $2, available = true, error = NULL WHERE id = $1 RETURNING *`, [job.id, hash])
       return jobOf(rows[0])
     })
-    if (result) job.currentHash = hash
+    if (result) {
+      job.currentHash = hash
+      job.available = true
+    }
     return result
   }
 
@@ -215,7 +297,68 @@ function createFeedbackStore (pool) {
     return !!rows.length
   }
 
-  async function recordAnalysis (job, { runHash, evidence, proposals, settingsGeneration }) {
+  async function prepareAnalysis (job, runHash) {
+    const generation = await tx(async db => {
+      const { rows: [current] } = await db.query(`SELECT current_run FROM spec_board_feedback_jobs WHERE ${sameVersion} FOR UPDATE`, jobVersion(job))
+      if (!current) return null
+      if (current.current_run === runHash) return job.analysisGeneration
+      const replacing = current.current_run !== null
+      if (replacing) {
+        await clearBatch(db, job.id)
+        await db.query(`UPDATE spec_board_feedback_proposals SET status='stale',stale=true,version=version+1,changed_at=now()
+          WHERE job_id=$1 AND status='pending'`, [job.id])
+      }
+      const { rows: [updated] } = await db.query(`UPDATE spec_board_feedback_jobs SET current_run=$2,
+        analysis_generation=analysis_generation+$3 WHERE id=$1 RETURNING analysis_generation`, [job.id, runHash, Number(replacing)])
+      return updated.analysis_generation
+    })
+    if (generation === null) return false
+    job.analysisGeneration = generation
+    return true
+  }
+
+  async function takeBatch (job, runHash, targets, settingsGeneration, mergedAt, completedHash = runHash) {
+    return tx(async db => {
+      const { rows: [settings] } = await db.query('SELECT * FROM spec_board_feedback_settings WHERE namespace=$1 FOR SHARE', [job.namespace])
+      if (!settings || settings.generation !== settingsGeneration || (!job.manual && !settings.enabled) || !await currentJob(db, job)) return null
+      if ((await db.query('SELECT 1 FROM spec_board_feedback_runs WHERE job_id=$1 AND hash=$2 AND generation=$3',
+        [job.id, completedHash, job.analysisGeneration])).rowCount) return null
+      await db.query(`DELETE FROM spec_board_feedback_batches WHERE job_id=$1 AND
+        (run_hash<>$2 OR generation<>$3 OR settings_generation<>$4 OR source_hash<>$5)`,
+      [job.id, runHash, job.analysisGeneration, settingsGeneration, job.currentHash])
+      await db.query(`INSERT INTO spec_board_feedback_batches
+        (job_id,run_hash,source_hash,generation,provider_updated_at,settings_generation,target_ids,state,expires_at)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'{"phase":"claims"}', $8) ON CONFLICT DO NOTHING`,
+      [job.id, runHash, job.currentHash, job.analysisGeneration, job.updatedAt, settingsGeneration, targets.map(t => t.id),
+        job.manual ? job.manualUntil : new Date(feedbackWindowEnd(mergedAt))])
+      const { rows: [batch] } = await db.query(`UPDATE spec_board_feedback_batches
+        SET lease=$2,lease_until=now()+interval '10 minutes',provider_updated_at=$3
+        WHERE job_id=$1 AND (lease IS NULL OR lease_until<=now()) AND expires_at>now() RETURNING state,ordinal,lease`, [job.id, randomUUID(), job.updatedAt])
+      return batch ? { state: batch.state, ordinal: batch.ordinal, token: batch.lease, runHash, completedHash } : null
+    })
+  }
+
+  async function batchCurrent (job, lease) {
+    return tx(db => currentJob(db, job, lease))
+  }
+
+  async function cancelBatch (job, lease) {
+    await tx(async db => {
+      if (await currentJob(db, job, lease)) await clearBatch(db, job.id)
+    })
+  }
+
+  async function advanceBatch (job, lease, state) {
+    return tx(async db => {
+      if (!await currentJob(db, job, lease)) return false
+      await db.query(`UPDATE spec_board_feedback_batches SET state=$2,ordinal=ordinal+1,lease=NULL,lease_until=NULL WHERE job_id=$1`,
+        [job.id, JSON.stringify(state)])
+      await db.query('UPDATE spec_board_feedback_jobs SET attempts=0,error=NULL,next_at=now() WHERE id=$1', [job.id])
+      return true
+    })
+  }
+
+  async function recordAnalysis (job, { runHash, evidence, proposals, settingsGeneration, lease }) {
     const hash = hashOf(evidence)
     return tx(async db => {
       const { rows: options } = await db.query('SELECT * FROM spec_board_feedback_settings WHERE namespace = $1 FOR UPDATE', [job.namespace])
@@ -223,10 +366,16 @@ function createFeedbackStore (pool) {
       if (!job.manual && (!option || !option.enabled || option.generation !== settingsGeneration)) {
         return { stored: false, reason: 'settings changed' }
       }
-      const { rows: jobs } = await db.query('SELECT * FROM spec_board_feedback_jobs WHERE id = $1 FOR UPDATE', [job.id])
+      const { rows: jobs } = await db.query(`SELECT * FROM spec_board_feedback_jobs
+        WHERE id = $1 AND provider_updated_at IS NOT DISTINCT FROM $2 FOR UPDATE`, [job.id, job.updatedAt])
       const current = jobs[0]
-      if (!current || !current.available || current.current_hash !== hash || current.analysis_generation !== (job.analysisGeneration || 0)) {
+      if (!current || !current.available || current.current_hash !== hash || current.analysis_generation !== (job.analysisGeneration || 0) ||
+          (current.manual && current.manual_until && current.manual_until <= new Date())) {
         return { stored: false, reason: 'source or analysis generation changed' }
+      }
+      if (lease && (lease.state.phase !== 'reconcile' || lease.completedHash !== runHash || current.current_run !== runHash ||
+          option?.generation !== settingsGeneration || !await ownsLease(db, job, lease))) {
+        return { stored: false, reason: 'batch lease changed' }
       }
       const { rows: inserted } = await db.query(`INSERT INTO spec_board_feedback_runs
         (job_id, hash, generation, source_hash, proposal_count) VALUES ($1, $2, $3, $4, $5)
@@ -258,12 +407,12 @@ function createFeedbackStore (pool) {
     })
   }
 
-  const select = `SELECT p.*, row_to_json(j) AS job, e.payload AS evidence,
+  const select = withEvidence => `SELECT p.*, row_to_json(j) AS job, ${withEvidence ? 'e.payload' : 'NULL'} AS evidence,
     COALESCE((SELECT jsonb_agg(jsonb_build_object('action', d.action, 'actor', d.actor,
       'extra', d.extra, 'at', d.created_at) ORDER BY d.id)
       FROM spec_board_feedback_decisions d WHERE d.proposal_id = p.id), '[]'::jsonb) AS audit
     FROM spec_board_feedback_proposals p JOIN spec_board_feedback_jobs j ON j.id = p.job_id
-    LEFT JOIN spec_board_feedback_evidence e ON e.job_id = p.job_id AND e.hash = p.source_hash`
+    ${withEvidence ? 'LEFT JOIN spec_board_feedback_evidence e ON e.job_id = p.job_id AND e.hash = p.source_hash' : ''}`
   const proposalOf = row => row && ({
     ...(row.payload || {}), id: row.id, version: row.version, status: row.status,
     stale: row.stale, targetNote: row.target_note, targetNamespace: row.target_namespace,
@@ -276,8 +425,8 @@ function createFeedbackStore (pool) {
 
   // Proposals wait here until the note is quiet and closed; the tick places
   // them as suggestions. A job that lost its source keeps its rows parked.
-  async function queued (limit = 20) {
-    const { rows } = await pool.query(`${select}
+  async function queued (limit = 20, { withEvidence = true } = {}) {
+    const { rows } = await pool.query(`${select(withEvidence)}
       WHERE p.status = 'pending' AND p.payload IS NOT NULL AND j.available
       ORDER BY p.id LIMIT $1`, [Math.max(1, Math.min(200, limit))])
     return rows.map(proposalOf)
@@ -297,6 +446,7 @@ function createFeedbackStore (pool) {
       (SELECT count(*)::integer FROM spec_board_feedback_jobs WHERE next_at <= now()) AS due,
       (SELECT count(*)::integer FROM spec_board_feedback_jobs WHERE error IS NOT NULL) AS failing,
       (SELECT count(*)::integer FROM spec_board_feedback_proposals WHERE status = 'pending') AS pending,
+      (SELECT count(*)::integer FROM spec_board_feedback_batches WHERE expires_at>now()) AS batching,
       (SELECT count(*)::integer FROM spec_board_feedback_proposals WHERE stale) AS stale,
       (SELECT count(*)::integer FROM spec_board_feedback_settings WHERE NOT enabled) AS paused`)
     return rows[0]
@@ -309,8 +459,16 @@ function createFeedbackStore (pool) {
     return rows.map(row => ({ namespace: row.namespace, repo: row.repo, number: row.number, error: row.error, nextAt: row.next_at }))
   }
 
-  async function cleanup () {
+  async function cleanup (sources, visibleTargets, unknownProjects = []) {
     return tx(async db => {
+      await db.query(`UPDATE spec_board_feedback_jobs j SET next_at=NULL,manual=false,attempts=0,
+        error='The review expired before analysis finished'
+        WHERE (j.manual AND j.manual_until<=now()) OR EXISTS (SELECT 1 FROM spec_board_feedback_batches b WHERE b.job_id=j.id
+          AND b.generation=j.analysis_generation AND b.provider_updated_at IS NOT DISTINCT FROM j.provider_updated_at AND b.expires_at<=now())`)
+      await db.query(`DELETE FROM spec_board_feedback_batches b USING spec_board_feedback_jobs j WHERE b.job_id=j.id
+        AND (b.expires_at<=now() OR ($2::text[] IS NOT NULL AND NOT (b.target_ids <@ $2)) OR ($1::jsonb IS NOT NULL AND j.namespace<>ALL($3) AND NOT EXISTS
+          (SELECT 1 FROM jsonb_to_recordset($1) AS s(namespace text,repo text) WHERE s.namespace=j.namespace AND s.repo=j.repo)))`,
+      [sources ? JSON.stringify(sources) : null, visibleTargets ?? null, unknownProjects])
       const proposals = await db.query(`UPDATE spec_board_feedback_proposals SET payload = NULL
         WHERE status IN ('placed', 'commented', 'unplaced', 'dismissed', 'incorporated') AND decided_at < now() - interval '90 days' AND payload IS NOT NULL`)
       const evidence = await db.query(`UPDATE spec_board_feedback_evidence e SET payload = NULL
@@ -325,7 +483,7 @@ function createFeedbackStore (pool) {
   }
 
   return { migrate, settings, toggle, scan, saveScan, enqueue, due, defer, finish, waitForMerge, fail, saveEvidence,
-    unavailable, analysisExists, recordAnalysis, queued, markPlaced, status, problems, cleanup }
+    unavailable, parkOversized, prepareAnalysis, analysisExists, takeBatch, batchCurrent, cancelBatch, advanceBatch, recordAnalysis, queued, markPlaced, status, problems, cleanup }
 }
 
 module.exports = { createFeedbackStore }

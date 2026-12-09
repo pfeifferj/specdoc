@@ -145,7 +145,7 @@ function createDocsFollowupStore (pool) {
   }
 
   async function enqueue (scope, number) {
-    await tx(async db => {
+    return tx(async db => {
       await lockScope(db, scope)
       await queue(db, scope, number, true)
       await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,
@@ -157,13 +157,14 @@ function createDocsFollowupStore (pool) {
         AND (lease_until IS NULL OR lease_until<=now())
         AND NOT EXISTS(SELECT 1 FROM spec_board_docs_intents i WHERE i.job_id=j.id)`,
       [scope.namespace, scope.sourceRepo, scope.targetRepo, number, scope.configHash])
-      await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,
+      const runnable = await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,
         bot_fingerprint=NULL,next_at=now(),error_code=NULL,reason=NULL,attempts=0,model_attempts=0,model_attempt_lease=NULL,
         expires_at=now()+interval '30 days',updated_at=now()
         WHERE namespace=$1 AND source_repo=$2 AND target_repo=$3 AND number=$4 AND phase IN ('inspect','assess')
         AND (lease_until IS NULL OR lease_until<=now())
         AND NOT EXISTS(SELECT 1 FROM spec_board_docs_intents i WHERE i.job_id=j.id)`,
       [scope.namespace, scope.sourceRepo, scope.targetRepo, number, scope.configHash])
+      return runnable.rowCount === 1
     })
   }
 

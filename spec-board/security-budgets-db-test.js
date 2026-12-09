@@ -1,7 +1,7 @@
 const assert = require('assert/strict')
 const crypto = require('crypto')
 const { Pool } = require('pg')
-const { migrateModelBudget, reserveModelBudget } = require('./model-budget')
+const { migrateModelBudget, checkModelBudget, reserveModelBudget } = require('./model-budget')
 const { migrateNotifications, insertNotifications } = require('./notification-store')
 
 const connectionString = process.env.AUDIT_TEST_DATABASE_URL
@@ -16,12 +16,24 @@ async function main () {
     db = new Pool({ connectionString, options: `-c search_path=${schema}`, max: 12 })
     await migrateModelBudget(db)
     const config = { globalCalls: 10, projectCalls: 5, globalTokens: 10000, projectTokens: 5000, cooldownSeconds: 60 }
+    await checkModelBudget(db, ['team/specs'], 5000, { key: 'note:0', config })
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM spec_board_model_budget')).rows[0].n, 0)
+    assert.equal((await db.query('SELECT count(*)::int AS n FROM spec_board_model_cooldown')).rows[0].n, 0)
     const attempts = await Promise.allSettled(Array.from({ length: 12 }, (_, i) => reserveModelBudget(db, ['team/specs'], 100, { key: `note:${i}`, config })))
     assert.equal(attempts.filter(a => a.status === 'fulfilled').length, 5, 'concurrent requests cannot overrun the durable quota')
     const usage = (await db.query('SELECT scope,calls,tokens FROM spec_board_model_budget ORDER BY scope')).rows
     assert.deepEqual(usage.map(r => [r.calls, Number(r.tokens)]), [[5, 500], [5, 500]])
     await reserveModelBudget(db, ['other/specs'], 100, { key: 'other-note', config })
-    await assert.rejects(reserveModelBudget(db, ['other/specs'], 100, { key: 'other-note', config }), /cooling down/)
+    const { rows: [clock] } = await db.query(`SELECT (CURRENT_DATE+1)::timestamptz AS midnight,
+      reserved_at + interval '60 seconds' AS cooled FROM spec_board_model_cooldown WHERE scope='other-note'`)
+    for (const check of [checkModelBudget, reserveModelBudget]) {
+      await assert.rejects(check(db, ['other/specs'], 100, { key: 'other-note', config }),
+        { message: 'Model trigger is cooling down', code: 'budget', retryAt: clock.cooled.getTime() })
+      await assert.rejects(check(db, ['team/specs'], 100, { config }),
+        { message: 'Daily model budget exhausted', code: 'budget', retryAt: clock.midnight.getTime() })
+      await assert.rejects(check(db, ['other/specs'], 5000, { config }),
+        { message: 'Daily model budget exhausted', code: 'budget', retryAt: clock.midnight.getTime() })
+    }
     await assert.rejects(reserveModelBudget(db, ['other/specs'], 5001, { config }), /budget exhausted/)
     await assert.rejects(reserveModelBudget(db, [], 100, { config }), /project scope/)
     await assert.rejects(reserveModelBudget(db, ['other/specs'], 100, { config: { ...config, disabled: true } }), /disabled/)

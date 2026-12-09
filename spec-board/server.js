@@ -62,7 +62,7 @@ const { createReviewReminders } = require('./review-reminders')
 const { createReviewedPublication } = require('./review-publication')
 const { endpoint: modelEndpoint, modelRequest, requestNotSent } = require('./model-client')
 const { RESPONSE_FORMATS, REASONING_EFFORTS, ENDPOINT_MODES, TOKEN_LIMIT_PARAMETERS, modelOptions, modelOptionOverrides, jsonRequest } = require('./model-output')
-const { migrateModelBudget, reserveModelBudget } = require('./model-budget')
+const { migrateModelBudget, reserveModelBudget, checkModelBudget, modelReservationTokens } = require('./model-budget')
 const { encryptSecret, decryptSecret, migrateSecrets, verifySecrets } = require('./model-credentials')
 const { WindowLimiter, BoundedCache, concurrencyLimit, boundedJson, monitoringAccess, webhookText } = require('./request-controls')
 const { assertNoCredentials } = require('./sensitive-content')
@@ -2129,7 +2129,7 @@ const ghPausedUntil = () => [...ghPaused.values()].filter(t => t > Date.now()).m
 let ghQuota = { remaining: null, resetAt: null }
 const tickStats = { gh: 0, bots: 0 }
 
-async function gh (method, path, body, token, { redirect = 'follow', signal, apiVersion } = {}) {
+async function gh (method, path, body, token, { redirect = 'follow', signal, apiVersion, maxResponseBytes } = {}) {
   signal?.throwIfAborted()
   const tok = token || await serviceTokenForPath(path)
   // A half-configured deploy (app id without key, no PAT) would otherwise
@@ -2169,12 +2169,14 @@ async function gh (method, path, body, token, { redirect = 'follow', signal, api
     // Cap the echoed body: it reaches logs and the /bots failure banner, and
     // an oversized or credential-bearing upstream response should not ride
     // along in full.
-    const err = new Error(`${method} ${path}: ${resp.status} ${(await resp.text()).slice(0, 300)}`)
+    if (maxResponseBytes) await resp.body?.cancel()
+    const detail = maxResponseBytes ? '' : (await resp.text()).slice(0, 300)
+    const err = new Error(`${method} ${path}: ${resp.status} ${detail}`)
     err.status = resp.status
     if (retryAt > time) err.retryAt = retryAt
     throw err
   }
-  return resp.json()
+  return maxResponseBytes ? boundedJson(resp, maxResponseBytes) : resp.json()
 }
 
 // Paged GET: path must already carry per_page=100. Capped so one busy repo
@@ -3558,20 +3560,22 @@ const REVIEW_RESPONSE_SCHEMA = {
   type: 'object', properties: { comments: { type: 'array' } }, required: ['comments']
 }
 
+const modelTriggerKey = (botName, task, subject) => `${botName}:${task}:${subject}`
+
 async function callBotJson (bot, system, user, name, schema, maxTokens, { signal, responseSchema = schema, beforeDispatch } = {}) {
   signal?.throwIfAborted()
   assertNoCredentials(system + '\n' + user)
   const request = jsonRequest(bot, system, user, name, schema, maxTokens, { responseSchema })
   modelEndpoint(bot.url, { origins: MODEL_ALLOWED_ORIGINS, allowLoopback: MODEL_ALLOW_LOOPBACK })
   const apiKey = decryptSecret(bot.api_key, bot.name)
-  const reservedTokens = Buffer.byteLength(JSON.stringify(request.payload)) + maxTokens + 1024
+  const reservedTokens = modelReservationTokens(request.payload, maxTokens)
   const reservation = await reserveModelBudget(pool, bot.budgetNamespaces || bot.namespaces || [], reservedTokens,
-    { key: `${bot.name}:${name}:${bot.budgetKey || (bot.budgetNamespaces || bot.namespaces || []).join(',')}` })
+    { key: modelTriggerKey(bot.name, name, bot.budgetKey || (bot.budgetNamespaces || bot.namespaces || []).join(',')) })
   let dispatched = false
   let result
   try {
-    await assertAutomationContext(pool, bot.contextIds || [])
     if (beforeDispatch) await beforeDispatch()
+    await assertAutomationContext(pool, bot.contextIds || [])
     signal?.throwIfAborted()
     const options = { apiKey, endpointMode: request.options.endpoint_mode,
       signal: signal ? AbortSignal.any([signal, outboundSignal(REVIEW_TIMEOUT_MS)]) : outboundSignal(REVIEW_TIMEOUT_MS),
@@ -3581,6 +3585,7 @@ async function callBotJson (bot, system, user, name, schema, maxTokens, { signal
     result = await modelRequest(bot.url, request.payload, options)
   } catch (error) {
     if (!dispatched || requestNotSent(error)) {
+      if (!dispatched) error.beforeDispatch = true
       try { await reservation.releaseTokens() } catch (_) { console.error('Could not release unused model token reservation') }
     }
     throw error
@@ -4508,6 +4513,8 @@ async function pollTick () {
   if (githubEnabled && SETTINGS_ENABLED) {
     await feedback.tick({ specs, state, bots, modelCall: feedbackModelCall }).catch(e => console.error('feedback:', e.message))
     beat()
+  } else {
+    await feedbackStore.cleanup([], [])
   }
   // Index PRs only for namespaces that have (or could adopt) a spec PR, and
   // fetch them in parallel rather than serially.
@@ -5851,8 +5858,8 @@ function privacyPage (who = null) {
   <p>When an authorized reviewer requests a proposed-change summary, SpecDoc sends the confirmed merged specification, when one exists, the current proposed text, and available public inline and general discussion text to the project's configured model endpoint. Unavailable shared threads are excluded. Discussion sources carry nonidentifying role labels; account emails and profiles are excluded. The advisory result and supporting quotations stay in the short-lived process cache. They are not inserted into notes or publication pull requests. Reading a discussion or comparison does not request a model summary.</p>
   <p>When a spec enters review, the board can send its text, approved top-level rules, and up to three related approved specs to configured language-model endpoints. Only public spec text is sent; account profiles and emails are not attached. Endpoints may be operated by third parties. Ordinary findings become inline comments. A conflict supported by exact quotes from both specs becomes one shared discussion, with frozen source text, on both specs. The discussion and its resolution history remain stored after later reviews. An open discussion blocks publication of either spec until someone with permission on both resolves it.</p>
   <p>A board admin can run a consistency review from Review bots. It compares a project's public, admitted, active specs, including drafts and implemented specs; hidden and retired specs are excluded. The checkpoint page continues to compare approved specs and send added spec text and excerpts of revisions for an advisory checkpoint summary. Both reviews use the configured size limit and record supported findings in shared discussions. Opening either page does not call a model. Shared discussions and evidence remain readable only while both sources are publicly available in the same project. Open discussions touching a checkpoint spec block the cut; a model cannot resolve them.</p>
-  <p>When a project selects a feedback bot, merged implementation PR discussions, reviewer logins, relevant code patches and canonical spec text are sent to that configured endpoint to propose amendments. Sources and target specs must be public. Each proposal is written into the note as a suggestion under the bot's name, with a comment naming the pull request it came from, so it is as public as the note and appears in the spec API like any other note text. Nobody's login is written into the note. An approved spec returns to review until the suggestion is accepted or rejected. A project approver or board admin can turn automatic proposals off in settings.</p>
-  <p>When documentation follow-ups are enabled, SpecDoc sends public merged code changes and selected documentation to the configured model endpoint. It may open a documentation pull request, request the author's review and comment its link on the source pull request. It does not merge the proposed update. Unfinished work stops after 30 days. Stored source text, documentation and proposals are cleared 90 days after the job finishes or stops; repository, commit, pull-request and comment identifiers remain to prevent duplicate delivery.</p>
+  <p>When a project selects a feedback bot, the board sends the merged implementation PR discussion, reviewer logins, final code changes and canonical spec text to the configured endpoint to propose amendments. Large reviews send the full discussion, spec text and file inventory with each batch. Adjacent batches may repeat lines of code. The board saves review questions and observations until it reconciles all batches or withdraws the review. Sources and target specs must be public. Each proposal is written into the note as a suggestion under the bot's name, with a comment naming the pull request it came from, so it is as public as the note and appears in the spec API like any other note text. Nobody's login is written into the note. An approved spec returns to review until the suggestion is accepted or rejected. A project approver or board admin can turn automatic proposals off in settings.</p>
+  <p>When documentation follow-ups are enabled, SpecDoc sends complete patches, final public file contents and the selected documentation to the configured model endpoint. Changes that exceed the evidence limits stop before that request. SpecDoc may open a documentation pull request, request the author's review and comment its link on the source pull request. It does not merge the proposed update. Unfinished work stops after 30 days. Stored source text, documentation and proposals are cleared 90 days after the job finishes or stops; repository, commit, pull-request and comment identifiers remain to prevent duplicate delivery.</p>
   <p>A board admin can issue a bot a token instead of, or as well as, an endpoint. Whoever holds the token can read the raw text of public notes in that bot's projects, including review threads, and write comments, replies and suggestions into them under the bot's name, the same way the review bots do. The model behind a token runs wherever its holder runs it, typically on their own machine, and the board does not see where the text goes. The board stores only a hash of the token; revoking it on the bots page ends access.</p>
   <h2>Browser preferences</h2>
   <p>My specs and To review use the GitHub login of your signed-in board account. If you are signed out of the board, your browser can read your editor account's username to apply these filters.</p>
@@ -6470,7 +6477,7 @@ async function feedbackModelCall (bot, ...args) {
     botHealth.delete(bot.name)
     return result
   } catch (e) {
-    await botFailed(bot, e)
+    if (e.code !== 'budget' && !e.beforeDispatch) await botFailed(bot, e)
     throw e
   } finally { beat() }
 }
@@ -6489,6 +6496,9 @@ async function documentationModelCall (bot, ...args) {
 
 const feedback = createFeedbackService({
   store: feedbackStore, healthState: health, gh, namespaces: NAMESPACES, roles: feedbackRoles,
+  checkBudget: (bot, job, tokens) => checkModelBudget(pool, [job.namespace], tokens,
+    { key: modelTriggerKey(bot.name, 'spec_amendments', `${job.repo}#${job.number}`) }),
+  permittedTargets: ids => permittedContext(pool, ids),
   getSpecs: async () => currentVisibleSpecs(await rolesForSpecs(specsFromRows(await queryNotes(), await loadState()))), getState: loadState, getBots: loadBots,
   hashBody: spec => publishedHash(publishedBody(spec)), publicSpec: spec => publicSpecs([spec]).length > 0,
   getBody: publishedBody,
@@ -7342,13 +7352,41 @@ const server = http.createServer({ requestTimeout: 15000, headersTimeout: 10000 
   }))
 server.maxRequestsPerSocket = 100
 
+function reviewRetry (args) {
+  const [flag, namespace, sourceRepo, rawNumber, targetRepo] = args
+  const documentation = flag === '--retry-documentation'
+  if (!documentation && flag !== '--retry-feedback') return null
+  const validRepo = value => typeof value === 'string' && value.length <= 200 && /^[A-Za-z0-9][\w.-]*\/[A-Za-z0-9][\w.-]*$/.test(value)
+  const number = Number(rawNumber)
+  if (args.length !== (documentation ? 5 : 4) || !validRepo(namespace) || !validRepo(sourceRepo) ||
+      (documentation && !validRepo(targetRepo)) || !/^[1-9]\d*$/.test(rawNumber) || !Number.isSafeInteger(number) || number > 2147483647) {
+    throw new Error(`Usage: node server.js ${flag} <spec-project> <source-repo> <pr-number>${documentation ? ' <docs-repo>' : ''}`)
+  }
+  return { namespace, sourceRepo, number, ...(documentation ? { targetRepo } : {}) }
+}
+
 if (require.main === module) {
   const timers = []
   const database = require('./database-admin')
-  const migrateOnly = process.argv.includes('--migrate')
+  const args = process.argv.slice(2)
+  const migrateOnly = args.length === 1 && args[0] === '--migrate'
+  const retryOnly = args[0] === '--retry-feedback' || args[0] === '--retry-documentation'
   const developmentMigration = process.env.SPECDOC_AUTO_MIGRATE === 'true'
   const initialize = async () => {
+    const retry = reviewRetry(args)
+    if (args.length && !migrateOnly && !retry) throw new Error('Unknown board command. Use --migrate, --retry-feedback or --retry-documentation.')
     if (developmentMigration && process.env.NODE_ENV !== 'development') throw new Error('SPECDOC_AUTO_MIGRATE requires NODE_ENV=development')
+    if (retry) {
+      try {
+        if (!retry.targetRepo && (!githubEnabled || !SETTINGS_ENABLED)) throw new Error('Implementation feedback requires GitHub and board sign-in to be configured.')
+        await database.verifyRuntime(pool, { allowMigrationRole: developmentMigration })
+        const service = retry.targetRepo ? documentation : feedback
+        const result = await service.backfill(retry)
+        if (!result.queued) throw new Error('This job is already running, has a publication intent, or has no retryable assessment.')
+        console.log(`Queued ${retry.sourceRepo}#${retry.number} for ${retry.targetRepo || retry.namespace}.`)
+      } finally { await pool.end() }
+      return
+    }
     if (migrateOnly || developmentMigration) {
       await withAdvisoryLock(true, async () => {
         await database.assertMigrationTarget(pool)
@@ -7369,7 +7407,7 @@ if (require.main === module) {
     await refreshSnapshot()
   }
   lifecycle.track(initialize().then(() => {
-    if (migrateOnly) return
+    if (migrateOnly || retryOnly) return
     if (lifecycle.stopping) return
     server.listen(PORT, () => console.log(`spec-board on :${PORT}`))
     const preflight = () => lifecycle.track(runPreflight()).catch(error => console.error('preflight:', error.message))
@@ -7379,7 +7417,8 @@ if (require.main === module) {
     tick()
   })).catch(error => {
     if (!lifecycle.stopping) {
-      console.error('startup:', error)
+      if (retryOnly) console.error('Review retry:', error.message)
+      else console.error('startup:', error)
       process.exit(1)
     }
   })
@@ -7399,6 +7438,7 @@ if (require.main === module) {
 } else {
   module.exports = { appendReply, botEdit, tokenHash, placeProposals, retagInReview, recoverPublication, takeSnapshot, applySnapshotPlan, loadNoteSnapshots, snapshotBody, migrateSnapshotIntegrity, currentPublicNote, withTx, upsertState, enqueueEmails, basicPage, settingsPage, botsPage, privacyPage, unsubGet, roadmapCheckpoint, render, frontmatter, metaTags, recordedApprovals, countApprovals, snapshotPlan, voidedApprovals, revisionNote, resolveSnapshotRef, defaultFrom, changesPage, resolveCritic, fenceRanges, countCommentThreads, countSuggestions, commentAnchorHash, threadAnchors, reviewHash, injectComments, callBot, botFailed, REVIEW_SYSTEM, validateBot, specsFromRows, applyRoles, quorumMet, canApprove, canPublish, relationsValid, supersessionTarget, parseSpecRelations, commitPrefix, buildBoard, slug, numberedSlug, normSpecsDir, stripFrontmatter, specAbstract, implementsRefs, specRef, dependsOnRefs, specGraph, specRefTarget, noteRecord, mermaidMap, mapPage, namespaceMapDoc, clientIp, rateLimited, specPage, encodeCursor, specsGet, specGet, revisionsGet, revisionGet, specSummary, specList, revisionList, checkpointTags, checkpointBlockers, checkpointChanges, parseSummary, CHANGELOG_SYSTEM, checkpointMessage, checkpointsPage, inBatches, overlapCorpus, openSpecPr, revisionPlan, lockPlan, publishedBody, publishedHash, publicSpecs, shiftAuthorship, commentReviewers, reviewContext, reviewPeers, reviewLookup, refResolver, splitFindings, mergePr, renderDigest, emailFooter, profileEmail, resolveRecipients, signToken, verifyToken }
   module.exports.publishedDeltas = publishedDeltas
+  module.exports.reviewRetry = reviewRetry
   Object.assign(module.exports, { reviewCurrentSource, reviewPolicy, authorizeReview, prepareReviewAuthorization, reviewRecord,
     pendingReviewSource, pendingReviewRecipients, retractApprovalRecord, endApprovalRound, proposalMatches, proposalSummaryHtml,
     reviewStore, authorizePublication, publishReviewedSpec, summaryBaseline })

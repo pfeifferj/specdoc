@@ -247,7 +247,7 @@ test('model transport rejects incomplete output even when its JSON is parseable'
     await assert.rejects(modelRequest('https://model.example', {}, {
       origins: ['https://model.example'],
       request: transport(200, { 'content-type': 'application/json' }, body)
-    }), /did not complete/)
+    }), { code: 'model-output-invalid', message: 'Model response did not complete' })
   }
   for (const [content, expected] of [
     ['   \n ', /empty message content/],
@@ -259,6 +259,7 @@ test('model transport rejects incomplete output even when its JSON is parseable'
       origins: ['https://model.example'], request: transport(200, { 'content-type': 'application/json' }, body)
     }), error => {
       assert.match(error.message, expected)
+      assert.equal(error.code, 'model-output-invalid')
       assert.ok(!String(error.stack).includes('private-model-output'))
       assert.ok(!String(error.stack).includes('Private scratch text'))
       return true

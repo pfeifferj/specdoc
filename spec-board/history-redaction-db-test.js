@@ -88,12 +88,16 @@ async function main () {
     await db.query(`INSERT INTO spec_board_operations(actor,key,fingerprint,note_id,note_uuid,endpoint,prepared,result,expires_at)
       VALUES('github:42',$1,'hash','first',$2,'reply',$3,$3,now()+interval '1 day')`, [crypto.randomUUID(), first, JSON.stringify({ content: sensitive })])
     const job = (await db.query("INSERT INTO spec_board_feedback_jobs(namespace,repo,number) VALUES('team/specs','team/code',1) RETURNING id")).rows[0].id
+    const partial = (await db.query("INSERT INTO spec_board_feedback_jobs(namespace,repo,number) VALUES('team/specs','team/code',2) RETURNING id")).rows[0].id
+    await db.query(`INSERT INTO spec_board_feedback_batches(job_id,run_hash,source_hash,generation,settings_generation,target_ids,state,expires_at)
+      VALUES($1,'active','source',0,0,ARRAY['first'],$2,now()+interval '1 day')`, [partial, JSON.stringify({ quote: sensitive })])
     await db.query(`INSERT INTO spec_board_feedback_proposals(job_id,target_note,target_namespace,group_id,source_hash,payload)
       VALUES($1,'first','team/specs','group','hash',$2)`, [job, JSON.stringify({ quote: sensitive })])
     await db.query(`INSERT INTO spec_board_feedback_runs(job_id,hash,generation,source_hash,proposal_count,payload) VALUES($1,'hash',1,'source',1,$2)`, [job, JSON.stringify({ quote: sensitive })])
     const originalReceipt = (await db.query('SELECT * FROM spec_board_governance_events ORDER BY id')).rows[0]
     const dry = await planRedaction(db, ['first'])
     assert.equal(dry.discussion_messages, 2)
+    assert.deepEqual(dry.feedbackJobs, [job, partial])
     assert.equal(dry.review_deliveries, 2)
     assert.deepEqual(dry.discussionThreads, [thread, sharedThread])
     assert.deepEqual(dry.sharedWith, ['other'])
@@ -163,6 +167,7 @@ async function main () {
     assert.deepEqual((await db.query('SELECT prepared,result,expired FROM spec_board_operations')).rows[0], { prepared: null, result: null, expired: true })
     assert.equal((await db.query('SELECT payload FROM spec_board_feedback_proposals')).rows[0].payload, null)
     assert.equal((await db.query('SELECT payload FROM spec_board_feedback_runs')).rows[0].payload, null)
+    assert.equal((await db.query('SELECT 1 FROM spec_board_feedback_batches')).rowCount, 0)
     assert.deepEqual((await db.query('SELECT note_id,bot_name,reviewed_hash,delivery FROM spec_board_reviews ORDER BY note_id,bot_name')).rows,
       [{ note_id: 'first', bot_name: 'owner-bot', reviewed_hash: 'owner-hash',
         delivery: { id: ownedDelivery.id, state: 'failed', reason: 'redacted' } },

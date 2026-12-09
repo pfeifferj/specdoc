@@ -137,6 +137,7 @@ jobs:
           AUDIT_TEST_DATABASE_URL: postgresql://postgres:feedback-test@127.0.0.1:5432/feedback_test
       - run: node spec-board/feedback-github-test.js
       - run: node spec-board/feedback-test.js
+      - run: node spec-board/feedback-batches-test.js
       - run: node spec-board/feedback-service-test.js
       - run: node spec-board/feedback-db-test.js
         env:
@@ -212,6 +213,11 @@ jobs:
       - name: install editor dependencies
         working-directory: ${{ runner.temp }}/critic
         run: corepack yarn install --immutable
+      - name: build the SQLite binding from source
+        working-directory: ${{ runner.temp }}/critic
+        run: |
+          node_prefix=$(node -p 'require("node:path").resolve(process.execPath, "../..")')
+          node node_modules/node-gyp/bin/node-gyp.js rebuild --directory=node_modules/sqlite3 --nodedir="$node_prefix" --jobs=2
       - name: verify dependency audit gate
         run: node --test hack/check-editor-audit-test.cjs
       - name: audit all editor dependencies

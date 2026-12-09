@@ -71,13 +71,14 @@ function concurrencyLimit (limit) {
 
 async function boundedJson (response, maxBytes = 512 * 1024) {
   const length = Number(response.headers?.get('content-length'))
-  if (length > maxBytes) { await response.body?.cancel(); throw new Error('Response exceeds byte limit') }
+  const oversized = () => Object.assign(new Error('Response exceeds byte limit'), { code: 'response-limit' })
+  if (length > maxBytes) { await response.body?.cancel(); throw oversized() }
   if (!response.body) throw new Error('Empty response')
   const chunks = []
   let bytes = 0
   for await (const chunk of response.body) {
     bytes += chunk.length
-    if (bytes > maxBytes) throw new Error('Response exceeds byte limit')
+    if (bytes > maxBytes) throw oversized()
     chunks.push(chunk)
   }
   return JSON.parse(Buffer.concat(chunks).toString('utf8'))

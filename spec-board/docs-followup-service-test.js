@@ -37,7 +37,7 @@ function fixture () {
     async refundBudgetAttempt () { f.events.push('refund'); return --f.modelAttempts },
     async replan (job, configHash, delayed) { f.replanned = true; f.delayed = delayed; f.configHash = configHash; f.phase = 'inspect' },
     async defer (job, error) { f.deferred = error.code || 'unavailable'; f.retryAt = error.retryAt },
-    async enqueue (scope, number) { f.enqueued = { scope, number } },
+    async enqueue (scope, number) { f.enqueued = { scope, number }; return true },
     async status () { return { pending: 1 } }
   }
   f.service = createDocsFollowupService({ store, targets: f.targets, roles: async (namespace, fresh) => {
@@ -106,6 +106,17 @@ async function main () {
     assert.equal(f.assessments, 0, 'cached public text is rechecked before sending it to the model')
     assert.equal(f.deferred, 'inaccessible')
     assert.ok(!f.calls.includes('assessed'))
+  }
+  {
+    const f = fixture()
+    f.source.files = [{ content: '"'.repeat(90000), patch: '+'.concat('x'.repeat(60000)) }]
+    f.baseline.files[0].content = 'x'.repeat(60000)
+    await f.service.tick()
+    await f.service.tick()
+    assert.equal(f.stopped, 'docs-evidence-limit')
+    assert.equal(f.modelAttempts, 0)
+    assert.equal(f.modelCalls, 0)
+    assert.equal(f.phase, 'inspect')
   }
   for (const code of ['docs-source-changed', 'docs-source-branch', 'docs-generated-source', 'docs-proposal-changed', 'docs-proposal-removed',
     'docs-branch-changed', 'docs-branch-collision', 'docs-comment-changed']) {
@@ -319,7 +330,7 @@ async function main () {
   {
     const f = fixture()
     await assert.rejects(f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'unrelated/repo', number: 4 }), { code: 'docs-scope-unavailable' })
-    await f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'team/app', number: 4 })
+    assert.deepEqual(await f.service.backfill({ namespace: 'team/specs', targetRepo: 'team/docs', sourceRepo: 'team/app', number: 4 }), { queued: true })
     assert.equal(f.enqueued.number, 4)
     assert.equal(f.enqueued.scope.sourceRepo, 'team/app')
   }

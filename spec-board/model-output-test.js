@@ -88,7 +88,7 @@ function serverFixture () {
   let result = { comments: [] }
   fixture.require = id => id === './model-client'
     ? { endpoint () {}, requestNotSent: () => false, modelRequest: async (url, payload, options) => { calls.push({ url, payload, options }); return result } }
-    : id === './model-budget' ? { reserveModelBudget: async (...args) => {
+    : id === './model-budget' ? { ...actualRequire(id), reserveModelBudget: async (...args) => {
       reservations.push(args)
       await onReservation()
       return { releaseTokens: async () => { refunds.push(args) } }
@@ -208,10 +208,10 @@ test('effective model settings change review and feedback identities and round-t
     'v5:1bb36a71e5c8aef01f96efdac9dc47fdf5c5d747216f0d629184f8141f7ea36d')
   const feedback = feedbackRunHash(evidence, [], bot)
   assert.match(base, /^v5:[a-f0-9]{64}$/)
-  assert.equal(feedback, 'af69f61e22e86f8601fa6d4b1579405cab7394af606bb79891acea69dabc028b')
+  assert.equal(feedback, '7a7fc65944fc3ba252a3b61ab8968a857dd13bc51291ea94209b4a746b614177')
   const existingOptions = { ...bot, response_format: 'json_object', reasoning_effort: 'none' }
   assert.notEqual(f.reviewFingerprint(existingOptions, 'Source text.', 'context'), base)
-  assert.equal(feedbackRunHash(evidence, [], existingOptions), '2360ab57a50e6b2539f650f35174bcdaf4fbd8c47e2771ef78909cce0393a9ab')
+  assert.equal(feedbackRunHash(evidence, [], existingOptions), '935dd4c265e83e1b8e4729d57807a48b4b6f03f2eb508f109377c5145ac0da1b')
   for (const options of [{ response_format: 'json_object' }, { reasoning_effort: 'none' },
     { endpoint_mode: 'full' }, { temperature: null }, { temperature: 0 }, { token_limit_parameter: 'max_completion_tokens' }]) {
     assert.notEqual(f.reviewFingerprint({ ...bot, ...options }, 'Source text.', 'context'), base)

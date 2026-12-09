@@ -227,8 +227,8 @@ receipts and permission ownership records are deleted with their note. preserve
 the editor's generated canonical short ids; do not reuse one for a different note.
 
 admin editing requires the editor migration that creates `SpecBoardAdminEdits`
-and board schema version 9. deploy and migrate the editor first, then run the
-board migration and deploy the board. the board runtime receives read access
+and board schema version 9 or later. deploy and migrate the editor first,
+then run the board migration and deploy the board. the runtime receives read access
 to the audit table, with no write or delete permission.
 
 cli admin edits also use `spec_board_admin_cli_grants` in the board schema.
@@ -300,27 +300,95 @@ restoring an image does not restore the database.
 ## implementation feedback
 
 `/statusz` includes aggregate feedback counts for proposals waiting to be
-placed, due jobs, discovery failures and paused projects. task failures appear
-under `subsystems.feedback` and return 503 until a tick succeeds. a proposal waits
-while its note is open or was edited within `REVIEW_IDLE_MINUTES`, and stays
-parked while its source is unavailable or private.
+placed, large reviews in progress (`batching`), due jobs, discovery failures
+and paused projects. task failures appear under `subsystems.feedback` and
+return 503 until a tick succeeds. a proposal waits while its note is open or
+was edited within `REVIEW_IDLE_MINUTES`, and stays parked while its source
+is unavailable or private.
 
 if proposals do not appear, check the project's `feedback-bot` selection,
 the bot's enabled state and project assignment, and the automatic-proposals
 toggle in settings. the service credential needs issues and pull requests
 read access in each implementation repo, and contents read access in the
-canonical spec repo. implementation-repo access is checked before initial
-discovery and each daily reconciliation. the pr must have merged
-and its description must name a tracked spec with `implements`.
+canonical spec repo. large reviews also require contents read access in the
+implementation repo to check the merged file tree. the board checks that
+access before initial discovery and each daily reconciliation. the pr must
+have merged and its description must name a tracked spec with `implements`.
 
-discovery saves partial sweeps and retries failed requests without treating a
-page cap as success. incomplete or oversized evidence does not call the model.
-prs that merged outside the 30-day discovery window are not picked up.
+discovery saves partial sweeps and retries failed github requests. if a
+stable pr exceeds the collection or batch limits, the worker records the
+reason in `spec_board_feedback_jobs.error`. pending proposals for that source
+become stale. a newer github update can wake the job within the 30-day
+review window. automatic work with no usable evidence expires without an
+analysis. to request a fresh collection, run this command in the board
+container with its runtime database role. supply the configured spec project,
+the implementation repository and its pull request number.
+
+```sh
+node server.js --retry-feedback example/specs example/app 42
+```
+
+run the board migration for schema version 10 before deploying the worker.
+it wakes reviews still within their automatic window that the previous byte
+limit had parked. when an active review first reads its source under the new
+format, it replaces the previous analysis and marks its unplaced proposals
+stale. suggestions already delivered stay in the note. retired jobs keep
+their existing schedule.
+large reviews checkpoint their claims and observations in
+`spec_board_feedback_batches`. a worker resumes at the next unfinished batch,
+or retries an interrupted step after its ten-minute lease expires. each review
+can use up to 32 patch batches. there can be at most 32 discussion groups
+and 32 questions. the board also needs one call to identify the questions
+and one to reconcile the evidence. saved questions and observations have a
+combined limit of 128,000 UTF-8 bytes. the final request must also fit with
+the complete discussion and target specs. partial results create no suggestions.
+
+the board verifies the merge tree over at most 32 rounds. two consecutive
+rounds without progress stop verification. symlinks and submodule pointers
+are checked by object ID. the board does not follow them. if GitHub cannot
+supply a complete text patch, or its file list disagrees with the merged
+tree, review the changes manually until the evidence is available. an
+oversized canonical spec retries with backoff, so reducing its size can
+unblock the source PR without changing that PR.
+
+if discovery used requests that a review needs, the worker gives it a fresh
+poll. a saved batch that needs more model budget waits for the database's
+next daily reset, or the end of its per-PR cooldown. the worker checks the
+next reservation before rereading GitHub. budget refusals and failures
+in the checks before dispatch do not count against feedback bot health.
+an update to PR labels alone preserves verified batch progress. edits to
+the target note restart an active review. after it finishes, placing an
+amendment in the note leaves the completed review and its other proposals
+intact.
+
+disabling feedback for a project clears its saved batch progress. removing
+the board's GitHub or settings integration also clears that progress. an
+explicit historical review has up to 30 days to finish its batches.
 
 a placed proposal is a suggestion in the note; accepting or rejecting it there
 is the decision, and the board keeps no separate record of it. proposal
 payloads expire 90 days after placement. feedback tables are covered by the
 ordinary database backup.
+
+## documentation follow-ups
+
+when a documentation job stops with `docs-evidence-limit`, compare its source
+and documentation sizes with the [configured limits](configuration.md#documentation-follow-ups).
+review changes that exceed those limits manually. if the complete evidence
+now fits, run this command in the board container with its runtime database
+role. the last argument is the configured documentation repository.
+
+```sh
+node server.js --retry-documentation example/specs example/app 42 example/docs
+```
+
+the command checks the source and target configuration. it can reopen a
+stopped assessment that has a retryable reason and no active lease or
+publication intent. the worker reads fresh evidence and can open a
+documentation pr.
+
+an incomplete or invalid model response records `docs-model-invalid`.
+check that the configured model can finish the requested structured response.
 
 ## deploying a change
 

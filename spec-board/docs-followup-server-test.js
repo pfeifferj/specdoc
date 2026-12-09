@@ -9,6 +9,20 @@ const { test } = require('node:test')
 const target = { namespace: 'team/specs', targetRepo: 'team/docs', paths: ['guide.md'], exclude: [], bot: 'docs-bot' }
 const keys = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 })
 
+test('operator commands select exactly one project, source PR and optional documentation target', () => {
+  const { reviewRetry } = require('./server')
+  assert.deepEqual(reviewRetry(['--retry-feedback', 'team/specs', 'team/app', '42']),
+    { namespace: 'team/specs', sourceRepo: 'team/app', number: 42 })
+  assert.deepEqual(reviewRetry(['--retry-documentation', 'team/specs', 'team/app', '42', 'team/docs']),
+    { namespace: 'team/specs', sourceRepo: 'team/app', number: 42, targetRepo: 'team/docs' })
+  for (const number of ['0', '-9', '9.5', '', '9x', '2147483648']) {
+    assert.throws(() => reviewRetry(['--retry-feedback', 'team/specs', 'team/app', number]), /Usage:/)
+  }
+  assert.throws(() => reviewRetry(['--retry-documentation', 'team/specs', 'team/app', '7']), /Usage:/)
+  assert.throws(() => reviewRetry(['--retry-feedback', 'team/specs', '../app', '7']), /Usage:/)
+  assert.equal(reviewRetry(['--migrate']), null)
+})
+
 function load (environment = {}) {
   const state = { ticks: 0, locked: false, available: true, modelCalls: 0, budgetCalls: 0 }
   class Pool extends EventEmitter {
@@ -47,10 +61,11 @@ function load (environment = {}) {
     if (name === './docs-followup-github') return { createDocumentationGitHub: options => options }
     if (name === './model-budget') return { ...real(name), reserveModelBudget: async (db, scopes) => {
       state.budgetCalls++
+      if (state.budgetError) throw state.budgetError
       state.budgetScopes = scopes
       return { releaseTokens: async () => {} }
     } }
-    if (name === './moderation') return { ...real(name), assertAutomationContext: async () => {} }
+    if (name === './moderation') return { ...real(name), assertAutomationContext: async () => { if (state.hidden) throw new Error('Target was hidden') } }
     if (name === './model-client') return { ...real(name), endpoint: () => {}, modelRequest: async (url, payload, options) => {
       state.modelCalls++; state.modelSignal = options.signal
       if (state.modelError) throw state.modelError
@@ -257,4 +272,19 @@ test('docs model failures consume shared budgets without changing review-bot hea
     await assert.rejects(fixture.state.deps.modelCall(...args), { code: 'budget' })
     assert.equal(fixture.state.modelCalls, calls)
   }
+})
+
+test('cooldown and withdrawn feedback batches leave the bot available for other reviews', async () => {
+  const fixture = load()
+  fixture.setBudget(4)
+  const args = [{ name: 'feedback', model: 'fixture', url: 'https://model.invalid', namespaces: ['team/specs'] },
+    'Review.', 'Public text.', 'spec_amendments', { type: 'object' }, 50]
+  fixture.state.budgetError = Object.assign(new Error('Model trigger is cooling down'), { code: 'budget' })
+  await assert.rejects(fixture.feedbackModelCall(...args), { code: 'budget' })
+  fixture.state.budgetError = null
+  await assert.rejects(fixture.feedbackModelCall(...args, { beforeDispatch () { throw new Error('Review withdrawn') } }), /withdrawn/)
+  await assert.rejects(fixture.feedbackModelCall(...args, { beforeDispatch () { fixture.state.hidden = true } }), /Target was hidden/)
+  assert.equal(fixture.state.modelCalls, 0)
+  assert.equal(fixture.botHealth.size, 0)
+  assert.equal(fixture.reviewFailedBots.size, 0)
 })

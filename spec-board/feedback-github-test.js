@@ -83,6 +83,11 @@ async function main () {
     assert.strictEqual(f.calls.length, 1)
     const hidden = fixture({ [`/repos/${repo}`]: Object.assign(new Error('secret credential and remote body'), { status: 404 }) })
     await assert.rejects(createFeedbackGitHub(hidden.gh).publicRepo(repo), e => e.code === 'inaccessible' && !e.message.includes('secret'))
+    for (const status of [403, 429]) {
+      const retryAt = at + 120000
+      const limited = fixture({ [`/repos/${repo}`]: Object.assign(new Error('limited'), { status, retryAt }) })
+      await assert.rejects(createFeedbackGitHub(limited.gh, { now: () => at }).publicRepo(repo), { code: 'budget', retryAt })
+    }
     const unknown = fixture({ [`/repos/${repo}`]: {} })
     await assert.rejects(createFeedbackGitHub(unknown.gh).publicRepo(repo), e => e.code === 'incomplete')
     let privateRepo = false
@@ -144,6 +149,10 @@ async function main () {
   {
     const missing = fixture({ [`/repos/${repo}/pulls/7/comments?per_page=100&page=1`]: [reply] })
     await assert.rejects(createFeedbackGitHub(missing.gh).evidence(repo, 7), e => e.code === 'incomplete')
+    for (const counts of [{ comments: 2 }, { review_comments: 3 }]) {
+      const short = fixture({ [`/repos/${repo}/pulls/7`]: { ...pr, ...counts } })
+      await assert.rejects(createFeedbackGitHub(short.gh).evidence(repo, 7), /missing comments/)
+    }
     const noPatch = fixture({ [`/repos/${repo}/pulls/7/files?per_page=100&page=1`]: [{ filename: 'src/retry.js' }] })
     await assert.rejects(createFeedbackGitHub(noPatch.gh).evidence(repo, 7), e => e.code === 'incomplete')
     const shortPatch = fixture({ [`/repos/${repo}/pulls/7/files?per_page=100&page=1`]: [{ filename: 'src/retry.js', patch: '@@ -1 +1 @@\n+retry()', additions: 20, deletions: 1 }] })
@@ -154,11 +163,53 @@ async function main () {
     const moving = fixture({ [`/repos/${repo}/pulls/7`]: () => ++reads === 1 ? pr : { ...pr, head: { ...pr.head, sha: c } } })
     await assert.rejects(createFeedbackGitHub(moving.gh).evidence(repo, 7), e => e.code === 'incomplete' && e.retryable)
     const capped = fixture({ [`/repos/${repo}/pulls/7/reviews?per_page=100&page=1`]: Array.from({ length: 100 }, (_, i) => ({ id: i + 1, body: 'review', state: 'APPROVED' })) })
-    await assert.rejects(createFeedbackGitHub(capped.gh, { maxPages: 1 }).evidence(repo, 7), e => e.code === 'incomplete' && /pagination/.test(e.message))
-    await assert.rejects(createFeedbackGitHub(fixture().gh, { maxBytes: 100 }).evidence(repo, 7), e => e.code === 'incomplete')
+    await assert.rejects(createFeedbackGitHub(capped.gh, { maxPages: 1 }).evidence(repo, 7), e => e.code === 'feedback-evidence-limit' && /pagination/.test(e.message))
+    await assert.rejects(createFeedbackGitHub(fixture().gh, { maxBytes: 100 }).evidence(repo, 7), { code: 'feedback-evidence-limit', mergedAt: pr.merged_at })
+    let versions = 0
+    const unstable = fixture({ [`/repos/${repo}/pulls/7`]: () => ++versions === 1 ? pr : { ...pr, updated_at: '2026-09-18T00:00:00Z' } })
+    await assert.rejects(createFeedbackGitHub(unstable.gh, { maxBytes: 100 }).evidence(repo, 7), error => error.code === 'incomplete' && error.retryable)
     const limited = createFeedbackGitHub(fixture().gh, { maxCalls: 2 })
     await assert.rejects(limited.evidence(repo, 7), e => e.code === 'budget' && e.retryable)
     assert.strictEqual(limited.remaining, 0)
+  }
+
+  {
+    const deadline = Date.parse(pr.merged_at) + 30 * day
+    const f = fixture()
+    const api = createFeedbackGitHub(f.gh, { now: () => deadline, maxBytes: 100 })
+    await assert.rejects(api.evidence(repo, 7, { skipExpired: true }), { code: 'feedback-expired', mergedAt: pr.merged_at })
+    assert.deepStrictEqual(f.calls.map(request => request.path), [`/repos/${repo}`, `/repos/${repo}/pulls/7`])
+    const last = await createFeedbackGitHub(fixture().gh, { now: () => deadline - 1 }).evidence(repo, 7, { skipExpired: true })
+    assert.strictEqual(last.files.length, 1)
+    assert.strictEqual((await createFeedbackGitHub(fixture().gh, { now: () => deadline }).evidence(repo, 7)).hash, last.hash)
+    for (const invalid of [{ ...pr, number: 8 }, { ...pr, base: { repo: { full_name: 'owner/elsewhere' } } }]) {
+      const other = fixture({ [`/repos/${repo}/pulls/7`]: invalid })
+      await assert.rejects(createFeedbackGitHub(other.gh, { now: () => deadline }).evidence(repo, 7, { skipExpired: true }), { code: 'ineligible' })
+    }
+  }
+
+  {
+    const timestamp = '2026-09-17T10:00:00Z'
+    const patch = '@@ -0,0 +1 @@\n+' + 'z'.repeat(210000)
+    const changed = [{ filename: 'new', previous_filename: 'old', status: 'renamed', sha: a, patch, additions: 1, deletions: 0 },
+      { filename: 'gone', status: 'removed', sha: b, patch: '@@ -1 +0,0 @@\n-gone', additions: 0, deletions: 1 }]
+    const route = `/repos/${repo}/pulls/7/files?per_page=100&page=1`
+    const entries = [{ type: 'blob', mode: '100644', path: 'new', sha: a }]
+    const tree = `/repos/${repo}/git/trees/${c}`
+    const source = fixture({ [`/repos/${repo}/pulls/7`]: { ...pr, changed_files: 2, updated_at: timestamp },
+      [route]: changed, [`/repos/${repo}/git/commits/${b}`]: { sha: b, tree: { sha: c } }, [tree]: { sha: c, truncated: false, tree: entries } })
+    const api = createFeedbackGitHub(source.gh, { maxCalls: 100 })
+    const evidence = await api.evidence(repo, 7)
+    await api.verifyFiles(evidence)
+    for (const bad of [[{ ...entries[0], sha: b }], [...entries, { ...entries[0], path: 'gone' }], [...entries, { ...entries[0], path: 'old' }]]) {
+      source.routes[tree].tree = bad
+      await assert.rejects(api.verifyFiles(evidence), { code: 'batch-incomplete' })
+    }
+    await assert.rejects(createFeedbackGitHub(source.gh, { maxSourceBytes: 200000 }).evidence(repo, 7), { code: 'feedback-evidence-limit' })
+    for (const incomplete of [[changed[0]], [changed[0], changed[0]]]) {
+      source.routes[route] = incomplete
+      await assert.rejects(api.evidence(repo, 7), /inventory is incomplete/)
+    }
   }
 
   {
@@ -222,7 +273,7 @@ async function main () {
     const evidence = await createFeedbackGitHub(reviews.gh).evidence(repo, 7)
     assert.strictEqual(evidence.groups.filter(g => g.id.startsWith('review:')).length, 100)
     const hugeReview = fixture({ [`/repos/${repo}/pulls/7/reviews?per_page=100&page=1`]: [{ id: 1, body: 'x'.repeat(200001), state: 'APPROVED' }] })
-    await assert.rejects(createFeedbackGitHub(hugeReview.gh).evidence(repo, 7), e => e.code === 'incomplete')
+    await assert.rejects(createFeedbackGitHub(hugeReview.gh).evidence(repo, 7), { code: 'feedback-evidence-limit', mergedAt: pr.merged_at })
   }
 
   {
@@ -267,6 +318,23 @@ async function main () {
   }
 
   {
+    const contentPath = `/repos/${repo}/contents/spec.md?ref=${b}`
+    const f = fixture()
+    const api = createFeedbackGitHub(f.gh, { maxBytes: 100 })
+    for (const value of [
+      { type: 'file', sha: a, size: 110, encoding: 'none', content: '' },
+      { type: 'file', sha: a, encoding: 'base64', content: Buffer.alloc(103).toString('base64') },
+      Object.assign(new Error('Response too large'), { code: 'response-limit' })
+    ]) {
+      f.routes[contentPath] = value
+      await assert.rejects(api.baseline(repo, 'spec.md', b), error =>
+        error.code === 'feedback-target-limit' && error.retryable && error.message.includes('spec.md'))
+    }
+    f.routes[contentPath] = { type: 'file', sha: c, size: 6, encoding: 'base64', content: Buffer.from('# Spec').toString('base64') }
+    assert.equal((await api.baseline(repo, 'spec.md', b)).body, '# Spec')
+  }
+
+  {
     const yes = fixture()
     assert.strictEqual(await createFeedbackGitHub(yes.gh).mergedRevision(repo, 7, 'src/retry.js'), true)
     assert.strictEqual(await createFeedbackGitHub(fixture().gh).mergedRevision(repo, 7, 'specs/missing.md'), false)
@@ -276,6 +344,62 @@ async function main () {
     assert.strictEqual(await createFeedbackGitHub(removed.gh).mergedRevision(repo, 7, 'src/retry.js'), false)
   }
 
+  {
+    const files = [{ path: 'link' }, { path: 'module' }, { path: 'copy', previousPath: 'original' }, { path: 'untouched' }]
+    const entries = [
+      { path: 'link', mode: '120000', type: 'blob', sha: a },
+      { path: 'module', mode: '160000', type: 'commit', sha: a },
+      { path: 'copy', mode: '100755', type: 'blob', sha: a },
+      { path: 'untouched', mode: '100644', type: 'blob', sha: a }
+    ]
+    const statuses = ['changed', 'modified', 'copied', 'unchanged']
+    const inventory = { count: files.length, entries: files.map((file, i) => ({
+      path: file.path, sha: a, status: statuses[i], additions: 0, deletions: 0
+    })) }
+    const tree = `/repos/${repo}/git/trees/${c}`
+    const f = fixture({ [`/repos/${repo}/git/commits/${b}`]: { sha: b, tree: { sha: c } },
+      [tree]: { sha: c, tree: entries, truncated: false } })
+    const api = createFeedbackGitHub(f.gh, { maxCalls: 50 })
+    const verify = () => api.verifyFiles({ repo, mergeSha: b, files, inventory })
+    assert.equal(await verify(), 4)
+    assert.equal(f.calls.length, 2, 'symlinks and submodules are verified by tree object ID without following them')
+    for (const wrong of [{ mode: '160000', type: 'blob' }, { mode: '120000', type: 'commit' }, { sha: c }]) {
+      f.routes[tree].tree = [{ ...entries[0], ...wrong }, ...entries.slice(1)]
+      await assert.rejects(verify(), { code: 'batch-incomplete' })
+    }
+    f.routes[tree].tree = entries
+    inventory.entries[3].additions = 1
+    await assert.rejects(verify(), { code: 'batch-incomplete' })
+    const subtree = 'd'.repeat(40)
+    f.routes[tree].tree = [...entries, { path: 'old', mode: '040000', type: 'tree', sha: subtree }]
+    f.routes[`/repos/${repo}/git/trees/${subtree}`] = {
+      sha: subtree, truncated: false, tree: [{ path: 'current', sha: a, type: 'blob', mode: '100644' }]
+    }
+    const reshaped = [{ path: 'old/current', previousPath: 'old' }, { path: 'module/former' }, { path: 'link/former' }]
+    const changes = reshaped.map((file, i) => ({ path: file.path, sha: a, status: i === 0 ? 'renamed' : 'removed', additions: 0, deletions: 0 }))
+    assert.equal(await api.verifyFiles({ repo, mergeSha: b, files: reshaped, inventory: { count: 3, entries: changes } }), 3)
+  }
+
+  {
+    const entries = Array.from({ length: 65 }, (_, i) => ({ path: 'dir' + i, type: 'tree', mode: '040000', sha: (i + 1).toString(16).padStart(40, '0') }))
+    const files = entries.map(e => ({ path: e.path + '/file' }))
+    const inventory = { count: files.length, entries: files.map(f => ({ ...f, sha: a, status: 'modified', additions: 1, deletions: 1 })) }
+    const get = async (method, path) => {
+      if (path.endsWith('/commits/' + b)) return { sha: b, tree: { sha: c } }
+      const sha = path.split('/').pop()
+      return { sha, truncated: false, tree: sha === c ? entries : [{ path: 'file', type: 'blob', mode: '100644', sha: a }] }
+    }
+    let cursor = 0
+    const positions = []
+    while (cursor < files.length) {
+      const api = createFeedbackGitHub(get, { maxCalls: 64 })
+      const next = await api.verifyFiles({ repo, mergeSha: b, files, inventory }, cursor)
+      assert.ok(next > cursor && api.calls <= 32)
+      positions.push(next)
+      cursor = next
+    }
+    assert.deepEqual(positions, [30, 60, 65])
+  }
   console.log('feedback GitHub tests passed')
 }
 

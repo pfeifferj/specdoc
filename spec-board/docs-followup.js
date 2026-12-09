@@ -38,6 +38,12 @@ summary and reason are single-line plain text describing the resulting user-faci
 Do not include mentions, issue references or closing directives, test reports, validation results, commands, checklists or implementation process notes in those fields.
 For needed=false, return empty summary, edits and evidence. Output only the requested JSON object.`
 
+function checkInputSize (source, baseline) {
+  if (bytes(JSON.stringify({ source, baseline })) > 300000) {
+    throw Object.assign(new Error('Combined documentation evidence exceeds 300000 bytes.'), { code: 'docs-evidence-limit' })
+  }
+}
+
 function validateInputs (source, baseline, config) {
   if (source?.complete !== true || baseline?.complete !== true || !sha(source.mergeSha) || !sha(baseline.commit) ||
       source.repo === undefined || baseline.repo !== config.targetRepo || !Array.isArray(source.files) || !source.files.length ||
@@ -52,7 +58,7 @@ function validateInputs (source, baseline, config) {
     if (typeof file.path !== 'string' || typeof file.patch !== 'string' ||
         (file.status !== 'removed' && (typeof file.content !== 'string' || !sha(file.blob)))) throw incomplete()
   }
-  if (bytes(JSON.stringify({ source, baseline })) > 300000) throw incomplete()
+  checkInputSize(source, baseline)
 }
 
 function processReport (text) {
@@ -170,4 +176,4 @@ async function assessDocumentation ({ modelCall, bot, source, baseline, config, 
   return { needed: true, proposal: validateProposal(result, source, baseline, config) }
 }
 
-module.exports = { assessDocumentation, validateProposal }
+module.exports = { assessDocumentation, validateProposal, checkInputSize }

@@ -1,3 +1,4 @@
+const { readGitTree } = require('./git-tree')
 const crypto = require('crypto')
 const { createFeedbackGitHub } = require('./feedback-github')
 const { markdownPath } = require('./docs-followup-config')
@@ -59,31 +60,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     }
     throw fail('incomplete')
   }
-  async function treeReader (repo, commit) {
-    if (!sha(commit)) throw fail('incomplete')
-    const root = await get(repo, `/git/commits/${commit}`)
-    if (root?.sha !== commit || !sha(root.tree?.sha)) throw fail('incomplete')
-    const trees = new Map()
-    return async path => {
-      if (!pathOf(path)) throw fail('incomplete')
-      let tree = root.tree.sha
-      const parts = path.split('/')
-      for (let i = 0; i < parts.length; i++) {
-        if (!trees.has(tree)) {
-          const value = await get(repo, `/git/trees/${tree}`)
-          if (value?.sha !== tree || value.truncated !== false || !Array.isArray(value.tree) ||
-              new Set(value.tree.map(entry => entry.path)).size !== value.tree.length) throw fail('incomplete')
-          trees.set(tree, value.tree)
-        }
-        const entry = trees.get(tree).find(entry => entry.path === parts[i])
-        if (!entry) return null
-        if (!sha(entry.sha)) throw fail('incomplete')
-        if (i === parts.length - 1) return entry
-        if (entry.type !== 'tree' || entry.mode !== '040000') throw fail('incomplete')
-        tree = entry.sha
-      }
-    }
-  }
+  const treeReader = (repo, commit) => readGitTree(get, repo, commit, { sha, pathOf, invalid: () => fail('incomplete') })
   async function content (repo, entry) {
     if (entry?.type !== 'blob' || !['100644', '100755'].includes(entry.mode)) throw fail('docs-evidence-unsupported')
     if (!Number.isSafeInteger(entry.size) || entry.size < 0) throw fail('incomplete')
@@ -130,10 +107,13 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     if (changes.length !== pr.changed_files || new Set(changes.map(file => file.filename)).size !== changes.length) throw fail('incomplete')
     const lookup = await treeReader(repo, pr.merge_commit_sha)
     const files = []
+    let sourceBytes = 0
     for (const change of changes) {
       if (!pathOf(change.filename) || !['added', 'modified', 'removed', 'renamed'].includes(change.status) ||
           !Number.isInteger(change.additions) || !Number.isInteger(change.deletions)) throw fail('incomplete')
       if (typeof change.patch !== 'string') throw fail('docs-evidence-unsupported')
+      sourceBytes += Buffer.byteLength(change.patch)
+      if (sourceBytes > 200000) throw fail('docs-evidence-limit')
       const lines = change.patch.split('\n')
       if (lines.filter(line => line.startsWith('+')).length !== change.additions || lines.filter(line => line.startsWith('-')).length !== change.deletions) throw fail('docs-evidence-unsupported')
       const entry = await lookup(change.filename)
@@ -144,6 +124,8 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
         // PR patches describe the pre-merge diff; require their final blobs to match the merged tree.
         if (!entry || entry.sha !== change.sha) throw fail('docs-evidence-mismatch')
         if (change.status === 'renamed' && (!pathOf(change.previous_filename) || await lookup(change.previous_filename))) throw fail('incomplete')
+        sourceBytes += entry.size
+        if (sourceBytes > 200000) throw fail('docs-evidence-limit')
         files.push({ path: change.filename, status: change.status, content: await content(repo, entry), blob: entry.sha,
           mode: entry.mode, patch: change.patch, ...(change.status === 'renamed' ? { previousPath: change.previous_filename } : {}) })
       }
@@ -152,7 +134,6 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     if (JSON.stringify(mergedIdentity(again, repo, number)) !== JSON.stringify(identity) || again.changed_files !== pr.changed_files) throw fail('incomplete')
     const result = { repo, number, mergeSha: pr.merge_commit_sha, headSha: pr.head.sha, baseBranch: pr.base.ref, mergedAt: pr.merged_at,
       author: { id: pr.user.id, login: pr.user.login, type: pr.user.type }, url: `https://github.com/${repo}/pull/${number}`, files, complete: true }
-    if (Buffer.byteLength(JSON.stringify(result)) > 200000) throw fail('docs-evidence-limit')
     return { ...result, hash: hash(result) }
   }
   async function target () {

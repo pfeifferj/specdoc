@@ -44,6 +44,14 @@
   replacement is supplied.
 - checkpoint overlap checks and summaries refresh after bot configuration changes.
   analyses that select one bot now choose consistently by name.
+- implementation feedback can review large merged prs across multiple polls.
+  it splits the final patch by file, hunk or line range and proposes amendments
+  after checking the complete review. PR label changes preserve progress,
+  and placing one amendment keeps its siblings queued. operators can retry
+  a review from the board container. upgrading refreshes active analyses
+  and their unplaced proposals.
+- documentation follow-ups count complete file contents and patches against
+  the source allowance. json escaping counts toward the combined input limit.
 - projects can enable documentation follow-ups for merged implementation prs.
   specdoc proposes updates to selected markdown files and links the docs pr
   from the source pr for the author's review.

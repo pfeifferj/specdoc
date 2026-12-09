@@ -3,6 +3,7 @@ const crypto = require('crypto')
 const { createFeedbackService } = require('./feedback-service')
 const { createFeedbackGitHub } = require('./feedback-github')
 const { createHealthState } = require('./health-state')
+const { jsonRequest } = require('./model-output')
 
 const hash = body => crypto.createHash('sha256').update(body).digest('hex')
 const body = '# Recovery\nRecover state after a restart.\n'
@@ -24,11 +25,11 @@ function fixture () {
   f.healthState = createHealthState({ now: () => f.now })
   f.spec = { id: 'note', admitted: true, namespace: 'o/specs', title: 'Recovery', ownerId: 'owner', statusIdx: 3, content: body, url: 'https://editor/note' }
   f.state = new Map([['note', { namespace: 'o/specs', pr_number: 12, pr_state: 'merged', spec_path: canonical.path }]])
-  const job = () => ({ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, manual: f.manual })
+  const job = () => ({ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, manual: f.manual, available: !!f.available })
   f.store = {
     settings: async () => ({ ...f.settings }), scan: async () => f.scan || null, saveScan: async (key, scan) => { f.scan = scan },
     due: async () => !f.dormant && (f.settings.enabled || f.manual) ? [job()] : [],
-    saveEvidence: async () => {}, analysisExists: async () => f.analysisExists,
+    saveEvidence: async () => {}, prepareAnalysis: async () => true, analysisExists: async () => f.analysisExists,
     recordAnalysis: async (j, run) => {
       if (j.manual || (f.settings.enabled && run.settingsGeneration === f.settings.generation)) {
         f.writes.push(run); f.proposals = run.proposals
@@ -36,6 +37,7 @@ function fixture () {
       return { stored: true }
     },
     finish: async (j, mergedAt) => { f.finished = { job: j, mergedAt } },
+    parkOversized: async (j, reason, mergedAt) => { f.parked = { reason, mergedAt } },
     waitForMerge: async () => { f.dormant = true },
     defer: async () => {}, fail: async (j, e) => f.failures.push(e.message), unavailable: async () => {},
     cleanup: async () => { f.cleanups++ }, status: async () => { f.statusReads++; return { pending: f.proposals.length } },
@@ -47,18 +49,23 @@ function fixture () {
     store: f.store, healthState: f.healthState, namespaces: ['o/specs'], gh: async () => { throw new Error('unexpected network') },
     roles: async (ns, refresh = false) => { f.roleReads.push(refresh); return f.permissions }, getBots: async () => [{ name: 'reviewer', namespaces: ['o/specs'], model: 'model', url: 'https://model' }],
     getSpecs: async () => [f.spec], getState: async () => f.state, hashBody: s => hash(s.content), getBody: s => s.content, publicSpec: s => !s.private,
+    permittedTargets: async ids => new Set(f.suspended ? [] : ids),
     session: req => req.user, csrfToken: who => 'csrf:' + who.login, isAdmin: s => s.login === 'admin',
     readBody: async req => req.body, startLogin: (req, res) => res.writeHead(302).end(),
     redirect: (res, location) => res.writeHead(302, { Location: location }).end(), basicPage: (title, html) => html,
-    createProvider: () => ({
-      get calls () { return f.providers }, get remaining () { return (f.budget || 64) - f.providers },
-      preflight: async () => { f.preflights = (f.preflights || 0) + 1; f.providers++; if (f.preflightError) throw f.preflightError },
-      discover: async () => { f.providers++; return { items: [], scan: { complete: true, reconcileAt: Date.now() + 86400000 }, complete: true } },
-      evidence: async () => { f.providers++; if (f.onEvidence) f.onEvidence(); return f.source },
-      publicRepo: async repo => { f.providers++; return !(repo === 'o/specs' ? f.privateTarget : f.privateSource) },
-      baseline: async () => { f.providers++; return canonical },
-      mergedRevision: async (ns, number, path) => ns === 'o/specs' && number === 25 && path === canonical.path
-    })
+    createProvider: () => {
+      const start = f.providers
+      return {
+        get calls () { return f.providers - start }, get remaining () { return (f.budget || 64) - (f.providers - start) },
+        preflight: async () => { f.preflights = (f.preflights || 0) + 1; f.providers++; if (f.preflightError) throw f.preflightError },
+        discover: async () => { f.providers++; return { items: [], scan: { complete: true, reconcileAt: Date.now() + 86400000 }, complete: true } },
+        evidence: async (repo, number, options) => { f.providers++; if (f.onEvidence) f.onEvidence(options); return f.source },
+        publicRepo: async repo => { f.providers++; return !(repo === 'o/specs' ? f.privateTarget : f.privateSource) },
+        baseline: async () => { f.providers++; return canonical },
+        verifyFiles: async source => { f.verifications = (f.verifications || 0) + 1; return source.files.length },
+        mergedRevision: async (ns, number, path) => ns === 'o/specs' && number === 25 && path === canonical.path
+      }
+    }
   }
   f.deps = deps
   f.service = createFeedbackService(deps)
@@ -73,7 +80,197 @@ function fixture () {
   return f
 }
 
+function largeSource (f) {
+  f.source.files[0].patch = '@@ -0,0 +1,3 @@\n+recoverJournal()\n+acceptWrites()\n+' + 'x'.repeat(90000)
+  f.source.files.push({ path: 'other.js', patch: '@@ -0,0 +1 @@\n+' + 'y'.repeat(90000) })
+}
+
 async function main () {
+  for (const change of ['complete', 'private source', 'target edit', 'new discussion', 'credential', 'suspended', 'invalid output', 'reconcile changed']) {
+    const f = fixture()
+    f.budget = 12
+    largeSource(f)
+    let saved = { phase: 'claims' }
+    let stored = 0
+    let dispatched = 0
+    let withdrawn = false
+    const identities = []
+    f.store.takeBatch = async (job, active, targets, generation, mergedAt, completed) => {
+      identities.push({ active, completed })
+      return { state: saved }
+    }
+    f.store.advanceBatch = async (j, lease, next) => { saved = next }
+    f.store.batchCurrent = async () => true
+    f.store.cancelBatch = f.store.unavailable = async () => { withdrawn = true }
+    f.store.saveEvidence = async () => { stored++ }
+    if (change === 'invalid output') f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, attempts: 2 }]
+    const modelCall = async (bot, system, text, name, schema, tokens, { beforeDispatch }) => {
+      const payload = jsonRequest(bot, system, text, name, schema, tokens).payload
+      assert.equal(saved.nextTokens, Buffer.byteLength(JSON.stringify(payload)) + tokens + 1024)
+      if (saved.phase === 'batch' && change === 'private source') f.privateSource = true
+      if (saved.phase === 'batch' && change === 'target edit') f.spec.content += '\nMore context.'
+      if (saved.phase === 'batch' && change === 'new discussion') f.source = { ...f.source, hash: 'edited' }
+      await beforeDispatch()
+      dispatched++
+      if (change === 'invalid output') throw Object.assign(new Error('Model response did not complete'), { code: 'model-output-invalid' })
+      if (saved.phase === 'batch' && change === 'suspended') f.suspended = true
+      if (saved.phase === 'reconcile' && change === 'reconcile changed') f.source = { ...f.source, hash: 'edited-during-reconcile' }
+      const data = JSON.parse(text)
+      if (saved.phase === 'claims') return { claims: [{ groupId: 'thread:1', sourceId: 'inline:1',
+        quote: 'Recover the journal', question: 'Must recovery finish first?' }] }
+      if (saved.phase === 'batch') {
+        const supported = data.files.some(f => f.path === 'state.js')
+        return { observations: [{ claimId: 'c1', status: supported ? 'supported' : 'irrelevant',
+          path: supported ? 'state.js' : '', quote: supported ? output.proposals[0].finalEvidence.quote : '', reason: supported ? 'Recovery precedes writes.' : '' }] }
+      }
+      return { proposals: [{ ...output.proposals[0], claimId: 'c1' }] }
+    }
+    if (change === 'credential') f.source.files[1].patch += '\n+' + 'ghp_' + 'z'.repeat(36)
+    const tick = () => f.service.tick({ specs: [f.spec], state: f.state, bots: [{ name: 'reviewer', namespaces: ['o/specs'], model: 'model', url: 'https://model' }], modelCall })
+    await tick()
+    assert.equal(f.writes.length, 0)
+    if (change === 'credential') {
+      assert.equal(dispatched, 0)
+      assert.equal(stored, 0)
+      assert.match(f.parked.reason, /credentials/)
+      continue
+    }
+    assert.equal(dispatched, 0)
+    assert.equal(saved.verified, 2)
+    await tick()
+    if (change === 'invalid output') {
+      assert.equal(f.parked.reason, 'Model response did not complete')
+      continue
+    }
+    assert.equal(dispatched, 1)
+    assert.equal(f.verifications, 1)
+    await tick()
+    if (change !== 'complete' && change !== 'reconcile changed') {
+      assert.equal(dispatched, change === 'suspended' ? 2 : 1)
+      assert.equal(withdrawn, true)
+      assert.equal(f.writes.length, 0)
+      continue
+    }
+    assert.equal(dispatched, 2)
+    assert.equal(f.writes.length, 0)
+    await tick()
+    assert.equal(dispatched, 3)
+    assert.equal(f.writes.length, 0)
+    await tick()
+    assert.equal(dispatched, 4)
+    assert.equal(f.verifications, 1)
+    if (change === 'reconcile changed') {
+      assert.equal(withdrawn, true)
+      assert.equal(f.writes.length, 0, 'reconciliation discards a result when its discussion changes during dispatch')
+      continue
+    }
+    assert.equal(f.writes.length, 1)
+    assert.equal(f.writes[0].proposals.length, 1)
+    const completed = f.writes[0].runHash
+    const active = identities[0].active
+    f.store.analysisExists = async (id, key) => key === completed
+    f.spec.content += '\nA suggestion was placed in the editor.'
+    await tick()
+    assert.ok(f.finished)
+    assert.equal(dispatched, 4, 'an editor-only change preserves the completed review')
+    f.store.analysisExists = async () => false
+    saved = { phase: 'claims' }
+    await tick()
+    assert.notEqual(identities.at(-1).active, active, 'an unfinished run still binds the live editor revision')
+    assert.equal(identities.at(-1).completed, completed)
+  }
+  {
+    const f = fixture()
+    largeSource(f)
+    f.suspended = true
+    let reason
+    f.store.unavailable = async (_, message) => { reason = message }
+    f.store.takeBatch = assert.fail
+    f.store.cleanup = async (sources, visible) => assert.deepEqual(visible, [])
+    await f.tick()
+    assert.match(reason, /target is no longer public/i)
+    assert.equal(f.verifications || 0, 0)
+    assert.deepEqual(f.failures, [])
+  }
+  for (const [budget, deferred] of [[11, true], [9, false]]) {
+    const f = fixture()
+    largeSource(f)
+    f.budget = budget
+    let delay, next
+    f.store.defer = async (_, milliseconds) => { delay = milliseconds }
+    f.store.takeBatch = async () => ({ state: { phase: 'claims' } })
+    f.store.advanceBatch = async (_, lease, state) => { next = state }
+    await f.tick()
+    assert.equal(f.verifications || 0, 0)
+    if (deferred) {
+      assert.equal(delay, 0)
+      assert.equal(f.parked, undefined)
+      const scan = f.scan
+      await f.tick()
+      assert.equal(f.scan, scan, 'the retry gets a dedicated provider budget')
+      assert.equal(f.verifications, 1)
+      assert.ok(next.nextTokens > 5000)
+    } else {
+      assert.match(f.parked.reason, /request budget/)
+      assert.equal(delay, undefined)
+    }
+    assert.deepEqual(f.failures, [])
+  }
+  {
+    const f = fixture()
+    f.source.files[0].patch = '@@ -0,0 +1 @@\n+' + 'x'.repeat(160000)
+    f.store.takeBatch = async () => ({ state: { phase: 'claims' } })
+    await f.tick()
+    assert.match(f.parked.reason, /single diff line/)
+    assert.equal(f.verifications || 0, 0)
+    assert.equal(f.models, 0)
+  }
+  {
+    const f = fixture()
+    f.budget = 8
+    const specs = [f.spec]
+    for (let i = 0; i < 12; i++) {
+      const spec = { ...f.spec, id: 'root-' + i, topLevel: true }
+      specs.push(spec)
+      f.state.set(spec.id, { ...f.state.get(f.spec.id), spec_path: 'specs/root-' + i + '.md' })
+    }
+    await f.service.tick({ specs, state: f.state, bots: await f.deps.getBots(), modelCall: assert.fail })
+    assert.deepEqual(f.failures, ['Too many canonical targets to fetch within the feedback request budget'])
+    assert.equal(f.parked, undefined)
+  }
+  {
+    const f = fixture()
+    const retryAt = Date.now() + 5 * 3600000
+    f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, batchTokens: 98543 }]
+    f.deps.checkBudget = async (bot, job, tokens) => {
+      assert.equal(bot.name, 'reviewer')
+      assert.equal(tokens, 98543)
+      throw Object.assign(new Error('Daily model budget exhausted'), { code: 'budget', retryAt })
+    }
+    let wake
+    f.onEvidence = assert.fail
+    f.store.defer = async (_, milliseconds) => { wake = Date.now() + milliseconds }
+    await f.tick()
+    assert.ok(Math.abs(wake - retryAt) < 1000)
+    assert.equal(f.models, 0)
+    assert.deepEqual(f.failures, [])
+  }
+  {
+    const f = fixture()
+    const queued = []
+    f.store.enqueue = async (...args) => { queued.push(args) }
+    f.settings.enabled = false
+    const source = { namespace: 'o/specs', sourceRepo: 'o/app', number: 9 }
+    assert.deepEqual(await f.service.backfill(source), { queued: true })
+    assert.deepEqual(f.roleReads, [true])
+    for (const invalid of [{ number: 0 }, { number: 2147483648 }, { number: '3' }, { namespace: 'other/specs' }]) {
+      await assert.rejects(f.service.backfill({ ...source, ...invalid }), { code: 'invalid' })
+    }
+    await assert.rejects(f.service.backfill({ ...source, sourceRepo: 'other/app' }), { code: 'ineligible' })
+    f.permissions = null
+    await assert.rejects(f.service.backfill(source), { code: 'ineligible' })
+    assert.deepEqual(queued, [['o/specs', 'o/app', 9, true]])
+  }
   {
     const f = fixture()
     f.settings.enabled = false
@@ -185,7 +382,8 @@ async function main () {
       if (path === '/repos/o/app' || path === '/repos/o/specs') return { private: false, default_branch: 'master' }
       if (path.endsWith('per_page=1')) return []
       if (path.startsWith('/repos/o/app/issues?')) return [{ id: 9, number: 9, updated_at: new Date().toISOString(), pull_request: {}, body: completion }]
-      if (path === '/repos/o/app/pulls/9') return { state, body: completion, head: { sha: 'c'.repeat(40) },
+      if (path === '/repos/o/app/pulls/9') return { number: 9, state, body: completion, head: { sha: 'c'.repeat(40) },
+        base: { repo: { full_name: 'o/app' } }, updated_at: evidence.mergedAt,
         merged_at: merged ? evidence.mergedAt : null, merge_commit_sha: merged ? 'd'.repeat(40) : null }
       if (path.includes('/files?')) return [{ filename: 'state.js', patch: '@@ -0,0 +1 @@\n+recoverJournal()' }]
       if (/\/(reviews|comments)\?/.test(path)) return []
@@ -218,6 +416,23 @@ async function main () {
     assert.strictEqual(f.writes.length, 1)
     assert.strictEqual(calls.filter(path => path.endsWith('/commits/master')).length, 2, 'each snapshot pins one HEAD even for thirteen targets')
   }
+  for (const [manual, available] of [[false, false], [false, true], [true, false]]) {
+    const f = fixture()
+    Object.assign(f, { manual, available })
+    const mergedAt = '2020-01-01T00:00:00Z'
+    f.onEvidence = options => {
+      assert.equal(options.skipExpired, !manual && !available)
+      const code = options.skipExpired ? 'feedback-expired' : 'feedback-evidence-limit'
+      throw Object.assign(new Error('Pull request exceeds the evidence byte limit'), { code, mergedAt })
+    }
+    f.store.saveEvidence = assert.fail
+    await f.tick()
+    if (!manual && !available) assert.equal(f.finished.mergedAt, mergedAt)
+    else assert.deepEqual(f.parked, { reason: 'Pull request exceeds the evidence byte limit', mergedAt })
+    assert.deepEqual(f.failures, [])
+    assert.equal(f.models, 0)
+    assert.equal(f.writes.length, 0)
+  }
   {
     const f = fixture()
     f.onModel = () => { f.spec.content += 'Concurrent edit.\n' }
@@ -227,7 +442,7 @@ async function main () {
   }
   {
     const f = fixture()
-    f.budget = 5
+    f.budget = 7
     await f.tick()
     assert.strictEqual(f.models, 0, 'reserve enough requests to validate after the model call')
     assert.match(f.failures[0], /request budget/)
