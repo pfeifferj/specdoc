@@ -77,6 +77,9 @@ main { padding: 24px; min-width: 0; }
 .warn { margin: 0 0 20px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 6px; background: var(--warning-soft); color: var(--warning); }
 .account-menu { position: relative; }
 .account-menu > summary { white-space: nowrap; }
+.account-picture { display: inline-grid; width: 20px; height: 20px; flex: none; overflow: hidden; border-radius: 50%; }
+.account-picture > * { grid-area: 1 / 1; width: 100%; height: 100%; }
+.account-picture img { object-fit: cover; background: var(--surface); }
 .account-name { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 .account-menu .menu { position: absolute; right: 0; top: calc(100% + 8px); z-index: 12; width: 200px; padding: 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); box-shadow: 0 8px 24px #0002; }
 .account-menu .menu a { display: block; padding: 8px 10px; border-radius: 4px; text-decoration: none; }

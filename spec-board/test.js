@@ -357,7 +357,7 @@ assert.strictEqual(shown[3][0].revPr, undefined) // absent until one is publishe
     approvers: ['alice', 'bob'], 'approvals-required': 2
   })
   const col = /<section class="col" data-status="ready-for-review"[\s\S]*?<\/section>/.exec(render(buildBoard([spec], new Map()), '', ''))[0]
-  assert.ok(col.includes('data-review="bob"'), col)
+  assert.ok(col.includes(`data-review="${subjectFor('bob')}"`), col)
   assert.ok(col.includes('title="Waiting on: bob"'), col)
   assert.ok(col.includes('1/2 approved'), col)
 }
@@ -2809,7 +2809,13 @@ assert.notStrictEqual(reviewHash(specDoc.replace('retries', 'attempts')), review
     const { basicPage, mapPage } = require('./server')
     assert.ok(basicPage('x', '', {}).includes('data-signin'))
     assert.ok(!basicPage('x', '', { who: { login: 'alice' } }).includes('data-signin'))
-    const library = mapPage([], '', new Map(), { login: 'alice' })
+    const account = { provider: 'github', subject: '42', login: 'alice' }
+    const library = mapPage([], '', new Map(), account)
+    assert.ok(library.includes('src="https://avatars.githubusercontent.com/u/42?s=48"'), library)
+    assert.ok(library.includes('aria-label="Account and settings for @alice"'), library)
+    for (const who of [null, { ...account, provider: 'other' }, { ...account, subject: 'missing' }]) {
+      assert.ok(!basicPage('x', '', { who }).includes('avatars.githubusercontent.com/u/'))
+    }
     assert.ok(library.includes('<span class="account-name">@alice</span>'), library)
     assert.ok(!library.includes('data-signin'), library)
     assert.ok(mapPage([], '', new Map()).includes('data-signin'))

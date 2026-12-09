@@ -57,6 +57,35 @@ function modelRequest (base, payload, { apiKey, signal, origins = [], allowLoopb
     const basePath = url.pathname.replace(/\/+$/, '')
     url.pathname = basePath + (basePath.endsWith('/v1') ? '/chat/completions' : '/v1/chat/completions')
   } else if (endpointMode !== 'full') throw denied('Unsupported model endpoint mode')
+  return sendCompletion(url, payload, { apiKey, signal, maxBytes, lookup, request })
+}
+
+function shortRevisionConnection (env) {
+  const { REVISION_SUMMARY_MODEL: model, REVISION_SUMMARY_MODEL_URL: base,
+    REVISION_SUMMARY_PROXY_PORT: port, REVISION_SUMMARY_API_KEY: apiKey } = env
+  if (![model, base, port, apiKey].some(Boolean)) return null
+  if (!model || model.length > 200 || /[\s\x00-\x1f]/.test(model) || !apiKey || /[\r\n]/.test(apiKey) ||
+      !/^[1-9]\d{0,4}$/.test(port || '') || Number(port) > 65535) throw Error('Invalid revision summary model, credential or proxy port')
+  let target
+  try { target = new URL(base) } catch { throw Error('Invalid revision summary model URL') }
+  const host = hostname(target).replace(/\.$/, '')
+  if (target.protocol !== 'http:' || target.username || target.password || target.search || target.hash ||
+      !/\/v1\/?$/.test(target.pathname) || net.isIP(host) || /(?:^|\.)localhost$/i.test(host) ||
+      !host.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i.test(label))) {
+    throw Error('The revision summary model requires a named HTTP origin and a v1 base path')
+  }
+  const bot = Object.freeze({ name: model, model, url: target.href, temperature: 0 })
+  target.pathname = target.pathname.replace(/\/$/, '') + '/chat/completions'
+  const proxyRequest = (_url, options, callback) => http.request({
+    ...options, hostname: '127.0.0.1', port: Number(port), path: target.href, headers: { ...options.headers, Host: target.host }
+  }, callback)
+  return Object.freeze({ bot, request (payload, signal) {
+    if (payload.model !== model) throw Error('Unexpected revision summary model')
+    return sendCompletion(target, payload, { apiKey, signal, maxBytes: MAX_RESPONSE_BYTES, request: proxyRequest })
+  } })
+}
+
+function sendCompletion (url, payload, { apiKey, signal, maxBytes, lookup, request }) {
   const body = JSON.stringify(payload)
   const send = request || (url.protocol === 'https:' ? https.request : http.request)
   return new Promise((resolve, reject) => {
@@ -114,4 +143,4 @@ function modelRequest (base, payload, { apiKey, signal, origins = [], allowLoopb
   })
 }
 
-module.exports = { endpoint, publicAddress, validatedLookup, modelRequest, requestNotSent, MAX_RESPONSE_BYTES }
+module.exports = { endpoint, publicAddress, validatedLookup, modelRequest, shortRevisionConnection, requestNotSent, MAX_RESPONSE_BYTES }

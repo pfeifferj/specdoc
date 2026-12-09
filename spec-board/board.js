@@ -2,12 +2,17 @@
   const meUrl = document.currentScript.dataset.meUrl
   // Use the account shown in the board header when the two sessions differ.
   const boardLogin = (document.currentScript.dataset.login || '').toLowerCase()
+  let reviewSubject = document.currentScript.dataset.subject || ''
   const key = 'specBoardFilters'
   const params = new URLSearchParams(location.search)
   const state = { chips: [], person: '', implemented: false, layout: 'board', status: '' }
   try { Object.assign(state, JSON.parse(localStorage.getItem(key)) || {}) } catch (e) {}
   // A key in the query string wins over the stored value, so a shared link shows the sender's board.
-  if (params.has('chips')) state.chips = params.get('chips').split(',')
+  if (params.has('chips')) {
+    state.chips = params.get('chips').split(',')
+    state.person = ''
+    state.status = ''
+  }
   if (params.has('person')) state.person = params.get('person')
   if (params.has('implemented')) state.implemented = params.get('implemented') === '1'
   if (params.has('layout')) state.layout = params.get('layout')
@@ -83,7 +88,7 @@
   }
 
   const login = () => boardLogin || me
-  const usable = () => !!login()
+  const usable = chip => chip === 'review' ? !!reviewSubject : !!login()
   function save () {
     try { localStorage.setItem(key, JSON.stringify(state)) } catch (e) {}
     const next = new URLSearchParams(location.search)
@@ -93,6 +98,20 @@
     put('chips', state.chips.join(','))
     put('layout', state.layout === 'list' ? 'list' : '')
     put('implemented', state.implemented ? '1' : '')
+    if (!checkingIdentity) {
+      const review = state.chips.includes('review') && reviewSubject
+      const mine = review && state.chips.includes('mine') ? login() : ''
+      const key = review ? [reviewSubject, mine, state.person.toLowerCase()].join('|') : ''
+      const serverFilter = board.dataset.reviewFilter || ''
+      const loadedPart = board.hasAttribute('data-paginated') || !!serverFilter
+      put('reviewSubject', !boardLogin && loadedPart && review ? reviewSubject : '')
+      put('mineLogin', !boardLogin && loadedPart ? mine : '')
+      if (loadedPart && key !== serverFilter) {
+        next.delete('page')
+        location.replace(location.pathname + (next.size ? '?' + next : '') + location.hash)
+        return
+      }
+    }
     // The save notice is a one-off: it is on the page already, and keeping its
     // keys would replay it on every reload and hand it to anyone the address
     // reaches. They are dropped once the browser has used them to scroll.
@@ -112,7 +131,7 @@
     if (query && !haystack.get(card).includes(query)) return false
     if (!selected.length && !state.person) return true
     return (selected.includes('mine') && card.dataset.author === login()) ||
-      (selected.includes('review') && card.dataset.review.split(' ').includes(login())) ||
+      (selected.includes('review') && card.dataset.review.split(' ').includes(reviewSubject)) ||
       (state.person && (card.dataset.author === state.person || card.dataset.reviewers.split(' ').includes(state.person)))
   }
   function token (label, remove) {
@@ -266,7 +285,9 @@
     fetch(meUrl, { credentials: 'include', signal: controller.signal })
       .then(response => response.json())
       .then(identity => {
-        if (!identity || identity.status !== 'ok' || !identity.username) return
+        if (!identity || identity.status !== 'ok') return
+        if (identity.provider === 'github' && /^[1-9]\d{0,19}$/.test(identity.subject)) reviewSubject = String(identity.subject)
+        if (!identity.username) return
         me = String(identity.username).toLowerCase()
       })
       .catch(() => {})

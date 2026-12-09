@@ -4,6 +4,12 @@
   // parsed and a rule on it cannot be relied on to beat the first paint.
   document.documentElement.classList.add('js')
 
+  const picture = document.querySelector('.account-picture img')
+  if (picture) {
+    picture.addEventListener('error', () => { picture.hidden = true })
+    if (picture.complete && !picture.naturalWidth) picture.hidden = true
+  }
+
   // Looking at a related thing must not destroy the one being filled. A page
   // can hold one guarded form per row (a milestone each, on planning), so a
   // save clears only the form that was saved and a sibling left half filled

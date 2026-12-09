@@ -1,9 +1,11 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const http = require('node:http')
 const path = require('node:path')
 const Module = require('node:module')
 const { test } = require('node:test')
 const { jsonRequest, modelOptions } = require('./model-output')
+const { endpoint, shortRevisionConnection } = require('./model-client')
 const { feedbackRunHash, FEEDBACK_MODEL_SCHEMA } = require('./feedback')
 const { SUMMARY_SCHEMA } = require('./revision-summary')
 
@@ -75,7 +77,42 @@ test('both output modes reject invalid structures without changing accepted valu
   }
 })
 
-function serverFixture () {
+test('a dedicated summary connection sends only its configured model through the loopback proxy', async t => {
+  const requests = []
+  let status = 200
+  const proxy = http.createServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    requests.push({ method: req.method, url: req.url, host: req.headers.host,
+      auth: req.headers.authorization, payload: JSON.parse(body) })
+    res.writeHead(status, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content: '{"change":"short"}' } }] }))
+  })
+  await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise(resolve => proxy.close(resolve)))
+  const config = { REVISION_SUMMARY_MODEL: 'small', REVISION_SUMMARY_MODEL_URL: 'http://inference.example:8082/v1/',
+    REVISION_SUMMARY_PROXY_PORT: String(proxy.address().port), REVISION_SUMMARY_API_KEY: 'fixture-key' }
+  const connection = shortRevisionConnection(config)
+  const payload = { model: 'small', messages: [] }
+  assert.deepEqual(await connection.request(payload), { change: 'short' })
+  assert.deepEqual(requests[0], { method: 'POST', url: 'http://inference.example:8082/v1/chat/completions',
+    host: 'inference.example:8082', auth: 'Bearer fixture-key', payload })
+  assert.ok(!JSON.stringify(connection.bot).includes('fixture-key'))
+  assert.throws(() => connection.request({ ...payload, model: 'different' }), /Unexpected/)
+  assert.equal(requests.length, 1)
+  status = 302
+  await assert.rejects(connection.request(payload), /HTTP 302/)
+  assert.equal(requests.length, 2)
+  assert.throws(() => endpoint(config.REVISION_SUMMARY_MODEL_URL, { origins: ['http://inference.example:8082'] }), /HTTPS/)
+  assert.equal(shortRevisionConnection({}), null)
+  for (const invalid of [{ REVISION_SUMMARY_API_KEY: '' }, { REVISION_SUMMARY_PROXY_PORT: '65536' },
+    { REVISION_SUMMARY_MODEL_URL: 'http://localhost./v1' }, { REVISION_SUMMARY_MODEL_URL: 'http://127.0.0.1/v1' },
+    { REVISION_SUMMARY_MODEL_URL: 'http://inference.example/v1?q=x' }, { REVISION_SUMMARY_MODEL_URL: 'http://inference.example/other' }]) {
+    assert.throws(() => shortRevisionConnection({ ...config, ...invalid }))
+  }
+})
+
+function serverFixture (connection = null) {
   const file = path.join(__dirname, 'server.js')
   const fixture = new Module(file + '.model-test', module)
   fixture.filename = file
@@ -87,7 +124,8 @@ function serverFixture () {
   let onReservation = () => {}
   let result = { comments: [] }
   fixture.require = id => id === './model-client'
-    ? { endpoint () {}, requestNotSent: () => false, modelRequest: async (url, payload, options) => { calls.push({ url, payload, options }); return result } }
+    ? { endpoint () {}, shortRevisionConnection: () => connection, requestNotSent: () => false,
+      modelRequest: async (url, payload, options) => { calls.push({ url, payload, options }); return result } }
     : id === './model-budget' ? { ...actualRequire(id), reserveModelBudget: async (...args) => {
       reservations.push(args)
       await onReservation()
@@ -105,6 +143,29 @@ function serverFixture () {
   return { ...fixture.exports.modelFixture, calls, reservations, refunds, setResult (value) { result = value },
     onReservation (callback) { onReservation = callback } }
 }
+
+test('only the selected revision summary uses the dedicated transport and its normal budget', async () => {
+  const requests = []
+  const summary = { change: 'Short change.', reason: null, changeQuotes: [{ source: 'after', quote: 'source' }], reasonQuotes: [] }
+  const connection = { request: async (payload, signal) => { requests.push({ payload, signal }); return summary } }
+  const bot = { name: 'small', model: 'small', url: 'http://inference.example/v1',
+    namespaces: ['example/specs'], contextIds: ['note'], connection }
+  const f = serverFixture(connection)
+  assert.deepEqual(await f.callBotJson(bot, 'Summarize.', 'source', 'revision_summary', SUMMARY_SCHEMA, 1800), summary)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].payload.model, 'small')
+  assert.ok(requests[0].signal instanceof AbortSignal)
+  assert.equal(f.calls.length, 0)
+  assert.equal(f.reservations.length, 1)
+  assert.deepEqual(f.reservations[0][1], bot.namespaces)
+  await f.callBotJson({ ...bot, url: 'https://model.example' }, 'Review.', 'source', 'review', f.REVIEW_SCHEMA, 3072)
+  assert.equal(requests.length, 1)
+  assert.equal(f.calls.length, 1)
+  f.setResult(summary)
+  await f.callBotJson({ ...bot, connection: {} }, 'Summarize.', 'source', 'revision_summary', SUMMARY_SCHEMA, 1800)
+  assert.equal(requests.length, 1)
+  assert.equal(f.calls.length, 2)
+})
 
 test('review and feedback calls share the configured transport, schema checks and actual request budget', async () => {
   const f = serverFixture()

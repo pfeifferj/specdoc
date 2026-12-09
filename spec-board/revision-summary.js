@@ -2,7 +2,7 @@ const crypto = require('crypto')
 const { modelOptionOverrides } = require('./model-output')
 const { wordDiff, diffText, requirementMap, requirementDelta } = require('./prosediff')
 
-const LIMITS = Object.freeze({ rawBytes: 192000, bodyBytes: 28000, discussionBytes: 16000,
+const LIMITS = Object.freeze({ rawBytes: 192000, bodyBytes: 28000, shortBodyBytes: 4096, discussionBytes: 16000,
   discussionMessages: 100, diffChars: 24000, inputBytes: 100000, cacheEntries: 40,
   concurrent: 2, cooldownEntries: 400, actorCooldownMs: 30000, projectCooldownMs: 10000,
   resultMs: 15 * 60000, errorMs: 60000 })
@@ -119,6 +119,13 @@ const botIdentity = bot => fingerprint({ name: bot.name, url: bot.url, model: bo
   namespaces: bot.namespaces, enabled: bot.enabled, response_format: 'json_schema', reasoning_effort: null,
   ...modelOptionOverrides(bot), credentials: digest(String(bot.api_key || bot.apiKey || '')) })
 
+function revisionSummaryBot (projectBot, connection, source, baselineBytes) {
+  if (!projectBot) return null
+  const short = connection && source.discussion.length === 0 && bytes(source.body) + baselineBytes <= LIMITS.shortBodyBytes
+  const bot = short ? { ...connection.bot, connection } : projectBot
+  return { ...bot, namespaces: [source.namespace], contextIds: [source.id], budgetKey: `summary:${source.id}` }
+}
+
 // Source: exact raw note in content, resolved candidate in body, complete public
 // discussion messages, and the current publication identity/state in publication.
 // Account metadata is fingerprinted for freshness but never sent to the model.
@@ -154,7 +161,7 @@ function createRevisionSummary ({ loadSource, loadBaseline, authorize, loadBot, 
     if (fingerprint(sourceIdentity(fresh)) !== sourceKey) throw fail(409, 'summary-stale', 'The summary evidence changed while its merged baseline was being read.')
     await allowed(actor, fresh, requireAuth)
     if (baseline.mode === 'revision' && baseline.body === fresh.body) return { source: fresh, baseline, sourceKey, botKey: null, key: null }
-    try { bot = await loadBot(fresh) } catch (error) { throw cleanError(error) }
+    try { bot = await loadBot(fresh, bytes(baseline.body)) } catch (error) { throw cleanError(error) }
     if (!bot || !nonempty(bot.name, 200) || !nonempty(bot.model, 200) || !nonempty(bot.url, 2000)) {
       throw fail(503, 'model-unavailable', 'No summary model is configured for this project.')
     }
@@ -182,7 +189,7 @@ function createRevisionSummary ({ loadSource, loadBaseline, authorize, loadBot, 
   function track (current) {
     byNote.delete(current.source.id)
     if (byNote.size >= LIMITS.cacheEntries) byNote.delete(byNote.keys().next().value)
-    byNote.set(current.source.id, { key: current.key, sourceKey: current.sourceKey, botKey: current.botKey,
+    byNote.set(current.source.id, { key: current.key, sourceKey: current.sourceKey, botKey: current.botKey, baselineBytes: bytes(current.baseline.body),
       baseline: { mode: current.baseline.mode, commit: current.baseline.commit, path: current.baseline.path, hash: current.baseline.hash } })
   }
 
@@ -216,7 +223,7 @@ function createRevisionSummary ({ loadSource, loadBaseline, authorize, loadBot, 
     if (fingerprint(sourceIdentity(source)) !== known.sourceKey) return null
     if (known.botKey !== null) {
       let bot
-      try { bot = await loadBot(source) } catch (error) { throw cleanError(error) }
+      try { bot = await loadBot(source, known.baselineBytes) } catch (error) { throw cleanError(error) }
       if (!bot || botIdentity(bot) !== known.botKey) return null
     }
     const current = await readSource(noteId)
@@ -279,4 +286,4 @@ function createRevisionSummary ({ loadSource, loadBaseline, authorize, loadBot, 
   return { peek, generate }
 }
 
-module.exports = { createRevisionSummary, SUMMARY_SYSTEM, SUMMARY_SCHEMA, LIMITS }
+module.exports = { createRevisionSummary, revisionSummaryBot, SUMMARY_SYSTEM, SUMMARY_SCHEMA, LIMITS }

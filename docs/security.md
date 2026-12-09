@@ -106,13 +106,21 @@ these controls.
 
 ## model boundaries and secrets
 
-`MODEL_ALLOWED_ORIGINS` lists exact https origins. each connection checks every
+`MODEL_ALLOWED_ORIGINS` lists exact https origins for board-configured bots. each connection checks every
 dns answer and rejects private, loopback, multicast and special-use addresses;
 tls verifies the original hostname. redirects, url credentials, queries and
 fragments are refused. responses must be uncompressed json of at most 1 MiB.
 `MODEL_ALLOW_LOOPBACK=true` admits allowlisted numeric loopback origins, for
 development only. put hosted services behind an outbound network policy as an
 independent boundary.
+
+an optional deployment-managed model handles short proposed-change summaries.
+the board sends its credential and request to a fixed hostname through a
+loopback HTTP proxy. the proxy must reach that hostname over an encrypted
+private connection with access restricted to the provider's address and port.
+only the deployment can set the destination, proxy port and credential. project
+permissions, moderation checks, model budgets and response limits apply to
+these summaries. see [configuration](configuration.md#settings-page-and-review-bots).
 
 all model consumers reserve durable daily call and conservative token budgets
 before dispatch. attempts always count toward the call limit and cooldown.

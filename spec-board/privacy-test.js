@@ -5,6 +5,10 @@ const Module = require('module')
 const crypto = require('crypto')
 const { EventEmitter } = require('events')
 process.env.NAMESPACES = 'a/specs,old/specs'
+process.env.SPEC_BOARD_BASE_URL = 'https://board.example.test'
+process.env.BOARD_OAUTH_CLIENT_ID = 'fixture'
+process.env.BOARD_OAUTH_CLIENT_SECRET = 'fixture'
+process.env.SESSION_SECRET = 'privacy-test-session'
 const file = path.join(__dirname, 'server.js')
 const title = 'Withdrawn title sentinel'
 const publicText = 'Withdrawn body sentinel.'
@@ -15,6 +19,9 @@ const queries = []
 const external = []
 let permission = 'editable'
 let databaseFailure = false
+const otherVisibleNotes = new Set(['companion'])
+const suspended = new Set()
+const reviewReceipts = new Map()
 const visible = () => permission !== 'deleted' && (permission == null || ['freely', 'editable', 'locked'].includes(permission))
 const rows = [
   { id: 1, note_id: 'fixture', kind: 'status', label: 'draft', hash: hash(publicText), taken_at: new Date() },
@@ -27,9 +34,16 @@ class FakePool extends EventEmitter {
   async query (sql, args) {
     queries.push(sql)
     if (databaseFailure) throw Object.assign(new Error('fixture database unavailable'), { code: 'ECONNREFUSED' })
-    if (sql.includes('SELECT shortid FROM "Notes"')) {
+    if (sql.includes('SELECT shortid, permission FROM "Notes"')) {
       assert.ok(sql.includes('permission'), 'bulk visibility must query current permissions')
-      return { rows: args[0].filter(id => id === 'companion' || (id === 'fixture' && visible())).map(shortid => ({ shortid })) }
+      return { rows: args[0].filter(id => otherVisibleNotes.has(id) || (id === 'fixture' && visible()))
+        .map(shortid => ({ shortid, permission: shortid === 'fixture' ? permission : 'editable' })) }
+    }
+    if (sql.includes('SELECT subject FROM spec_board_moderation_accounts')) {
+      return { rows: args[0].filter(id => suspended.has(id)).map(subject => ({ subject })) }
+    }
+    if (sql.includes('SELECT note_id, label, hash, candidate_hash')) {
+      return { rows: args[0].flatMap(id => (reviewReceipts.get(id) || []).map(row => ({ ...row, note_id: id }))) }
     }
     if (sql.includes('SELECT 1 FROM "Notes"')) return { rows: visible() ? [{ exists: true }] : [] }
     if (sql.includes('FROM spec_board_review_thread_notes')) {
@@ -89,6 +103,74 @@ const collections = ['/', '/index.html', '/?q=Withdrawn', '/map', '/map?format=m
 const notes = ['/api/note/fixture', '/api/note/withdrawn-alias', '/api/specs/fixture', '/api/specs/withdrawn-alias',
   '/api/specs/fixture/revisions', '/api/specs/fixture/revisions/current', '/api/specs/fixture/revisions/1000',
   '/changes/fixture?from=1&to=2', '/api/specs/fixture/changes?from=1&to=2']
+async function checkReviewQueue () {
+  const viewer = { provider: 'github', subject: '17', login: 'renamed', purpose: 'board-session', authenticatedAt: Date.now(), exp: Date.now() + 60000 }
+  const headers = { cookie: 'sb_session=' + mod.exports.signToken(viewer) }
+  const roles = { approvers: [{ id: '17', login: 'old-login' }, { id: '18', login: 'other' }], authors: ['19'], 'approvals-required': 1 }
+  function spec (id, status = 'in-review', ns = 'a/specs') {
+    const row = note(id, 'Title ' + id, 'Body.')
+    row.content = row.content.replace('spec, approved', 'spec, ' + status).replace('namespace: a/specs', 'namespace: ' + ns)
+    row.owner_profile = JSON.stringify({ id: '19', username: 'author', provider: 'github' })
+    row.owner_profileid = 'github:19'
+    if (id !== 'fixture') otherVisibleNotes.add(id)
+    return mod.exports.applyRoles(mod.exports.specsFromRows([row])[0], roles)
+  }
+  const covered = spec('covered')
+  const moved = spec('moved')
+  const alreadyApproved = mod.exports.applyRoles(spec('own-approval'), { ...roles, 'approvals-required': 2 })
+  const receipt = { provider: 'github', subject: '18', label: 'other', candidate_hash: covered.candidate.hash, policy_hash: covered.candidate.policy }
+  covered.approvalReceipts = [receipt]
+  moved.approvalReceipts = [{ ...receipt, subject: '17', label: 'old-login', candidate_hash: 'previous' }]
+  alreadyApproved.approvalReceipts = [{ ...receipt, subject: '17', label: 'old-login', candidate_hash: alreadyApproved.candidate.hash, policy_hash: alreadyApproved.candidate.policy }]
+  for (const item of [covered, moved, alreadyApproved]) {
+    reviewReceipts.set(item.id, item.approvalReceipts)
+    mod.exports.countApprovals(item)
+  }
+  const drafts = Array.from({ length: 201 }, (_, i) => spec('draft' + i, 'draft'))
+  const candidates = [...drafts, covered, moved, alreadyApproved, spec('fixture', 'ready-for-review'), spec('companion', 'in-review', 'old/specs'),
+    spec('approved', 'approved'), spec('implemented', 'implemented'), spec('retired')]
+  fixture.cache(candidates, new Map([['retired', { superseded_at: new Date() }]]))
+  const board = async (path, credentials = headers) => {
+    const res = await request(path, credentials)
+    assert.equal(res.code, 200, path)
+    return { cards: [...res.body.matchAll(/<article class="card[^"]*" id="spec-([^"]+)"/g)].map(match => match[1]).sort(),
+      count: Number(/<a class="pill"[^>]*>(\d+)<\/a>/.exec(res.body)?.[1] || 0) }
+  }
+  permission = 'editable'
+  assert.deepEqual(await board('/?chips=review'), { cards: ['companion', 'fixture', 'moved'], count: 3 })
+  assert.deepEqual(await board('/?chips=review&ns=a%2Fspecs&reviewSubject=18'), { cards: ['fixture', 'moved'], count: 2 })
+  assert.deepEqual(await board('/?chips=review&ns=old%2Fspecs'), { cards: ['companion'], count: 1 })
+  assert.deepEqual((await board('/?chips=review&reviewSubject=17', {})).cards, ['companion', 'fixture', 'moved'])
+  assert.equal((await board('/privacy')).count, 3)
+  const current = { ...receipt, subject: '17', label: 'renamed', candidate_hash: moved.candidate.hash, policy_hash: moved.candidate.policy }
+  reviewReceipts.set('moved', [current])
+  assert.equal((await board('/privacy')).count, 2, 'recording an approval updates the count before the next poll')
+  reviewReceipts.delete('moved')
+  assert.equal((await board('/privacy')).count, 3, 'retracting an approval immediately restores the request')
+  suspended.add('18')
+  assert.equal((await board('/privacy')).count, 4, 'a suspended approver receipt no longer meets quorum')
+  suspended.clear()
+  for (const subject of ['17', '19']) {
+    suspended.add(subject)
+    assert.deepEqual(await board('/?chips=review'), { cards: [], count: 0 }, 'both the owner and approving account must be active')
+    const empty = await request('/?chips=review', headers)
+    assert.match(empty.body, /id="no-matches">/)
+    assert.match(empty.body, /id="no-specs" hidden>/)
+    suspended.clear()
+  }
+  permission = null
+  assert.equal((await board('/privacy')).count, 2, 'a legacy guest-readable permission does not allow approval')
+  permission = 'private'
+  assert.equal((await board('/privacy')).count, 2)
+  assert.deepEqual(await board('/?chips=review&ns=a%2Fspecs'), { cards: ['moved'], count: 1 })
+  const queue = Array.from({ length: 201 }, (_, i) => spec('pending' + i))
+  const authored = { ...spec('authored', 'draft'), authorLogin: 'another-author' }
+  fixture.cache([...queue, authored], new Map())
+  const union = '/?chips=review&person=another-author'
+  const firstPage = await request(union, headers)
+  assert.match(firstPage.body, /value="another-author">another-author<\/option>/, 'the selected person is retained across pages')
+  assert.deepEqual(await board(union + '&page=2'), { cards: ['authored', 'pending200'], count: 201 })
+}
 async function main () {
   try {
     for (const next of ['editable', 'private', 'locked', 'limited', 'protected', null, 'deleted', 'unexpected', 'freely']) {
@@ -167,6 +249,7 @@ async function main () {
       assert.equal(writers.has(script), session[0].includes(moment),
         `${script} and "${moment}" on /privacy disagree`)
     }
+    await checkReviewQueue()
     console.log('privacy route tests passed')
   } finally { global.fetch = originalFetch }
 }

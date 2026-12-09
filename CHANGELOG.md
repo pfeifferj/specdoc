@@ -4,6 +4,8 @@
 
 ### changes
 
+- the board's approval count and **To review** show specs in the selected project
+  that still need approval from your account.
 - board administrators can submit locked-spec corrections from the cli with
   authorization for the exact edit and recovery after an interrupted save.
 - board administrators can edit locked specs with a recorded reason. the edit
@@ -11,6 +13,9 @@
   an audit record of the administrator and the saved versions.
 - invalid spec references appear as a short warning on board cards. expand it
   to see the affected line, correction guidance and a link to the spec.
+- the board account menu shows the signed-in user's GitHub profile picture.
+- the editor can display GitHub profile pictures with its default privacy
+  settings. it shows a local letter when the picture is unavailable.
 - approved publication prs refresh from the current base branch before merging,
   even when github's pr metadata still names an older base commit.
 - generate commit trailers from a published spec path with `spec trailers`,
@@ -77,6 +82,8 @@
   discussion drafts survive panel switches and failed requests.
 - contributors can generate a proposed-change summary from the diff and
   discussion. summaries remain advisory and use only recorded reasons.
+- deployments can use a dedicated model for short proposed-change summaries
+  on specs without discussion.
 - pending approvers receive a reminder after 24 hours, once per review version.
   `REVIEW_REMINDER_HOURS=0` disables reminders.
 - upgrade the editor and board together, and run the board database migration
