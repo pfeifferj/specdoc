@@ -98,6 +98,8 @@ function createReviewStore (pool) {
       )`)
       await db.query("ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS starter_kind text NOT NULL DEFAULT 'human'")
       await db.query('ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS finding_key text')
+      await db.query('ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS amendment_proposal_id bigint, ADD COLUMN IF NOT EXISTS amendment_hash text')
+      await db.query('CREATE UNIQUE INDEX IF NOT EXISTS spec_board_review_amendment ON spec_board_review_threads(amendment_proposal_id) WHERE amendment_proposal_id IS NOT NULL')
       await db.query("ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '[]'")
       await db.query('CREATE UNIQUE INDEX IF NOT EXISTS spec_board_review_finding_key ON spec_board_review_threads(finding_key) WHERE finding_key IS NOT NULL')
       for (const table of ['messages', 'events']) {
@@ -120,14 +122,16 @@ function createReviewStore (pool) {
   }
 
   async function status (noteId, db = pool) {
-    const { rows: [row] } = await db.query(`SELECT
-      (SELECT count(*)::integer FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
-        WHERE n.note_id=$1 AND NOT t.resolved) AS open_count,
+    const { rows: [row] } = await db.query(`SELECT count(*)::integer AS open_count,
+      count(t.amendment_proposal_id)::integer AS open_amendments,
+      (min(t.id) FILTER (WHERE t.amendment_proposal_id IS NOT NULL))::text AS first_amendment,
       (SELECT COALESCE(max(e.id),0)::text FROM (
         SELECT id FROM spec_board_review_events WHERE thread_id IS NULL AND note_id=$1
         UNION ALL SELECT e.id FROM spec_board_review_thread_notes n
-          JOIN spec_board_review_events e ON e.thread_id=n.thread_id WHERE n.note_id=$1) e) AS version`, [noteId])
-    return { openDiscussions: row.open_count, version: row.version,
+          JOIN spec_board_review_events e ON e.thread_id=n.thread_id WHERE n.note_id=$1) e) AS version
+      FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
+      WHERE n.note_id=$1 AND NOT t.resolved`, [noteId])
+    return { openDiscussions: row.open_count, openAmendments: row.open_amendments, firstAmendment: row.first_amendment, version: row.version,
       fingerprint: digest(JSON.stringify([noteId, row.version, row.open_count])) }
   }
 
@@ -173,11 +177,22 @@ function createReviewStore (pool) {
       WHERE thread_id=ANY($1::bigint[]) ORDER BY thread_id,producer`, [ids])
     const producers = new Map(ids.map(id => [id, []]))
     for (const row of rows) producers.get(String(row.thread_id)).push(row.producer)
+    const amendments = await amendmentSources(db, threads)
     return threads.map(row => ({ ...threadOf(row), associations: linked.get(String(row.id)), evidence: (row.evidence || []).map(item => {
       const { body, ...metadata } = item
       return includeBody ? item : metadata
     }),
-      occurrenceKinds: producers.get(String(row.id)) }))
+      occurrenceKinds: producers.get(String(row.id)),
+      ...(row.amendment_proposal_id ? { amendment: amendments.get(String(row.amendment_proposal_id)) || {} } : {}) }))
+  }
+
+  async function amendmentSources (db, threads) {
+    const ids = threads.map(row => row.amendment_proposal_id).filter(Boolean)
+    if (!ids.length) return new Map()
+    const { rows } = await db.query(`SELECT p.id,j.repo,j.number FROM spec_board_feedback_proposals p
+      JOIN spec_board_feedback_jobs j ON j.id=p.job_id
+      WHERE p.id=ANY($1::bigint[]) AND j.available AND NOT p.stale AND j.current_hash=p.source_hash`, [ids])
+    return new Map(rows.map(row => [String(row.id), { repo: row.repo, number: row.number }]))
   }
 
   async function admit (actor) {
@@ -241,6 +256,10 @@ function createReviewStore (pool) {
           resolved_at=CASE WHEN $4 THEN now() WHEN $6 THEN NULL ELSE resolved_at END
           WHERE note_id=$1 AND id=$2 RETURNING *`,
         [ownerNote, thread.id, resolved, action === 'resolve', actor.subject, action === 'reopen', actor.login])
+        if (action === 'resolve' && row.amendment_proposal_id) {
+          await db.query(`UPDATE spec_board_feedback_proposals SET status='unplaced',version=version+1,decided_at=now(),changed_at=now()
+            WHERE id=$1 AND status='pending'`, [row.amendment_proposal_id])
+        }
         thread = threadOf(row)
       }
       if (action === 'thread' || action === 'reply') {
@@ -286,22 +305,25 @@ function createReviewStore (pool) {
         row.nextMessageCursor = messages.length > messageLimit ? String(messages[messageLimit - 1].id) : null
       }
       const { rows: activity } = await db.query(`SELECT * FROM (
-        SELECT e.* FROM spec_board_review_events e WHERE e.thread_id IS NULL AND e.note_id=$1
-        UNION ALL SELECT e.* FROM spec_board_review_thread_notes n
-          JOIN spec_board_review_events e ON e.thread_id=n.thread_id WHERE n.note_id=$1) activity
+        SELECT e.*,NULL::text AS amendment_namespace FROM spec_board_review_events e WHERE e.thread_id IS NULL AND e.note_id=$1
+        UNION ALL SELECT e.*,CASE WHEN t.amendment_proposal_id IS NOT NULL THEN n.namespace END FROM spec_board_review_thread_notes n
+          JOIN spec_board_review_threads t ON t.id=n.thread_id JOIN spec_board_review_events e ON e.thread_id=n.thread_id WHERE n.note_id=$1) activity
         WHERE ($2::bigint IS NULL OR id > $2) ORDER BY id LIMIT $3`,
       [noteId, options.activityAfter || null, activityLimit + 1])
       const events = []
       const eventAssociations = await associationMap(db, activity.slice(0, activityLimit).flatMap(row => row.thread_id ? [row.thread_id] : []))
       for (const row of activity.slice(0, activityLimit)) events.push({ ...eventOf(row),
+        ...(row.amendment_namespace ? { amendmentNamespace: row.amendment_namespace } : {}),
         associatedNoteIds: row.thread_id ? eventAssociations.get(String(row.thread_id)).map(item => item.noteId) : [noteId] })
       const visibilityChecks = []
       if (options.visibleThreads?.length) {
-        const { rows } = await db.query(`SELECT n.thread_id,t.version,t.resolved FROM spec_board_review_thread_notes n
+        const { rows } = await db.query(`SELECT n.thread_id,t.version,t.resolved,t.amendment_proposal_id FROM spec_board_review_thread_notes n
           JOIN spec_board_review_threads t ON t.id=n.thread_id
           WHERE n.note_id=$1 AND n.thread_id=ANY($2::bigint[]) ORDER BY n.thread_id`, [noteId, options.visibleThreads])
         const linked = await associationMap(db, rows.map(row => row.thread_id))
+        const amendments = await amendmentSources(db, rows)
         for (const row of rows) visibilityChecks.push({ id: String(row.thread_id), version: row.version, resolved: row.resolved,
+          ...(row.amendment_proposal_id ? { amendment: amendments.get(String(row.amendment_proposal_id)) || {} } : {}),
           associations: linked.get(String(row.thread_id)) })
       }
       return { noteId, ...await status(noteId, db), threads: populated,
@@ -335,6 +357,42 @@ function createReviewStore (pool) {
 
   async function findingEvidence (noteId, threadId) {
     return tx(async db => describe(db, await threadRow(db, noteId, threadId), true), true)
+  }
+
+  async function recordAmendment (db, proposal, validate) {
+    const { id, targetNote, targetNamespace, botName, anchor, quote, amendment, rationale } = proposal
+    await lock(db, targetNote)
+    await validate()
+    const signature = digest(JSON.stringify([anchor, quote, amendment, rationale]))
+    const { rows: [existing] } = await db.query('SELECT id,resolved,version,amendment_hash FROM spec_board_review_threads WHERE amendment_proposal_id=$1 FOR UPDATE', [id])
+    if (existing && (existing.resolved || existing.amendment_hash === signature)) return existing
+    const actor = botName || 'Implementation review'
+    const subject = botName ? 'automation:' + botName : 'automation:implementation-review'
+    let thread
+    if (existing) {
+      const updated = await db.query('UPDATE spec_board_review_threads SET amendment_hash=$2,version=version+1,updated_at=now() WHERE id=$1 RETURNING id,version,resolved', [existing.id, signature])
+      thread = updated.rows[0]
+    } else {
+      const inserted = await db.query(`INSERT INTO spec_board_review_threads
+        (note_id,starter_subject,starter_login,starter_kind,amendment_proposal_id,amendment_hash)
+        VALUES($1,$2,$3,'automation',$4,$5) RETURNING id,version,resolved`, [targetNote, subject, actor, id, signature])
+      thread = inserted.rows[0]
+      await db.query('INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES($1,$2,$3)', [thread.id, targetNote, targetNamespace])
+    }
+    const heading = existing ? 'Updated code-review amendment' : 'Code-review amendment'
+    const details = `${heading}\n\n${rationale}\n\nCurrent wording at ${anchor}\n${quote}\n\nProposed wording`
+    const messages = details.length + amendment.length + 1 <= 8000 ? [details + '\n' + amendment] : [details, amendment]
+    let firstMessage
+    for (const message of messages) {
+      const { rows: [saved] } = await db.query(`INSERT INTO spec_board_review_messages
+        (note_id,thread_id,actor_subject,actor_login,actor_kind,body) VALUES($1,$2,$3,$4,'automation',$5) RETURNING id`,
+      [targetNote, thread.id, subject, actor, message])
+      firstMessage ||= saved.id
+    }
+    await db.query(`INSERT INTO spec_board_review_events
+      (note_id,actor_subject,actor_login,actor_kind,action,thread_id,message_id,thread_version)
+      VALUES($1,$2,$3,'automation',$4,$5,$6,$7)`, [targetNote, subject, actor, existing ? 'reply' : 'thread', thread.id, firstMessage, thread.version])
+    return thread
   }
 
   async function upsertFinding ({ finding, validate }) {
@@ -516,7 +574,7 @@ function createReviewStore (pool) {
     return removed
   }
 
-  return { migrate, admit, mutate, read, context, status, openCount, upsertFinding, findingEvidence, recordApproval, recordRoundEnded,
+  return { migrate, admit, mutate, read, context, status, openCount, upsertFinding, findingEvidence, recordAmendment, recordApproval, recordRoundEnded,
     readApprovalReceipt, saveApprovalReceipt, lockReview: lock, withPublicationLock, cleanup }
 }
 

@@ -11,6 +11,7 @@ const { implementsRefs, validSpecPath, specPathMatches, specRef } = require('./r
 const { parseSpecRelations } = require('./spec-relations')
 const { consistencyCorpus, CONSISTENCY_SYSTEM } = require('./consistency-corpus')
 const { renderConsistency } = require('./consistency-view')
+const { libraryGraph } = require('./library-graph')
 const { esc, wordDiff, requirementMap, requirementDelta, diffHtml, diffText } = require('./prosediff')
 const { createFeedbackStore } = require('./feedback-store')
 const { createFeedbackService } = require('./feedback-service')
@@ -195,9 +196,10 @@ if ((OAUTH_CLIENT_ID || OAUTH_CLIENT_SECRET) && !SETTINGS_ENABLED) console.warn(
 // Administrator authority follows immutable GitHub account IDs.
 const BOARD_ADMINS = principals(process.env.BOARD_ADMIN_IDS) || []
 const BOTS_ENABLED = SETTINGS_ENABLED && BOARD_ADMINS.length > 0
-const isAdmin = s => !!(s && s.provider === 'github' && githubSubject(s.subject) &&
-  BOARD_ADMINS.some(admin => admin.subject === s.subject) && Number.isFinite(s.authenticatedAt) &&
-  s.authenticatedAt > 0 && s.authenticatedAt <= Date.now() && Date.now() - s.authenticatedAt < 60 * 60 * 1000)
+const isConfiguredAdmin = s => !!(s && s.provider === 'github' && githubSubject(s.subject) &&
+  BOARD_ADMINS.some(admin => admin.subject === s.subject))
+const isAdmin = s => isConfiguredAdmin(s) && Number.isFinite(s.authenticatedAt) &&
+  s.authenticatedAt > 0 && s.authenticatedAt <= Date.now() && Date.now() - s.authenticatedAt < 60 * 60 * 1000
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000
 // Unsubscribe links must keep working on old mail, so the capability token is
 // long-lived; its only power is opting an address out of digests.
@@ -235,7 +237,7 @@ const pool = new Pool({
 // the pool; unhandled, that event kills the process. The pool already discards
 // the client, so logging is the only work left.
 pool.on('error', e => console.error('pg pool:', e.message))
-const feedbackStore = createFeedbackStore(pool)
+const feedbackStore = createFeedbackStore(pool, recordFeedbackDiscussion)
 const documentationStore = createDocsFollowupStore(pool)
 
 async function cleanupDocumentation () {
@@ -806,6 +808,7 @@ function noteRecord (id, specs, state) {
     rolesUnknown: !!s.rolesUnknown,
     openDiscussions: s.openDiscussions || 0,
     discussionBlocksPublication: true,
+    ...(s.openAmendments !== undefined ? { openAmendments: s.openAmendments, firstAmendment: s.firstAmendment } : {}),
     relationIssues: s.relationIssues || [],
     // Approvers whose approval the text has moved past, and where to see it.
     stale: s.staleApprovals || [],
@@ -1085,8 +1088,10 @@ function render (buckets, q, ns, planning = {}) {
       const dated = changed && Number.isFinite(changed.getTime())
       const staleAge = dated ? `${Math.round((Date.now() - changed.getTime()) / 86400000)} days` : `over ${STALE_DAYS} days`
       const open = c.comments + c.suggestions + (c.openDiscussions || 0)
+      const general = (c.openDiscussions || 0) - (c.openAmendments || 0)
       const openTitle = [c.comments && `${c.comments} comment thread${c.comments === 1 ? '' : 's'}`,
-        c.openDiscussions && `${c.openDiscussions} general discussion${c.openDiscussions === 1 ? '' : 's'}`,
+        general > 0 && `${general} general discussion${general === 1 ? '' : 's'}`,
+        c.openAmendments && `${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}`,
         c.suggestions && `${c.suggestions} suggestion${c.suggestions === 1 ? '' : 's'}`].filter(Boolean).join(', ')
       const relationIssues = c.relationIssues || []
       const relationWarning = relationIssues.length && `<details class="relation-issues"><summary>Cannot publish: invalid reference${relationIssues.length === 1 ? '' : 's'}</summary><ul>${relationIssues.map(issue => {
@@ -1097,6 +1102,7 @@ function render (buckets, q, ns, planning = {}) {
       }).join('')}</ul><a href="${esc(c.url)}" target="_blank" rel="noopener">Open spec</a></details>`
       const review = [
         relationWarning,
+        c.openAmendments && `<a class="badge blocking" href="${esc(c.url)}#discussion${c.openAmendments === 1 ? '-' + esc(c.firstAmendment) : ''}">${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}</a>`,
         open > 0 && `<span class="badge${col.tag === 'approved' ? ' blocking' : ''}" title="${esc(openTitle)}. Resolve before publication.">${open} unresolved</span>`,
         c.stale && `<span class="badge warning" title="No change for ${esc(staleAge)}">Stale</span>`,
         moved && `<a class="changed" href="/changes/${esc(c.id)}" title="The text changed after ${esc(c.staleApprovals.join(', '))} approved it">changed since ${moved} approval${moved === 1 ? '' : 's'}</a>`,
@@ -1150,7 +1156,7 @@ function render (buckets, q, ns, planning = {}) {
       const meta = [...tags, ...links,
         `<span${c.editor && c.editor !== c.author ? ` title="Last edited by ${esc(c.editor)}"` : ''}>${c.author ? esc(c.author) : 'No author'}</span>`,
         date].filter(Boolean).join('')
-      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}">
+      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}"${c.openAmendments ? ' data-amendment' : ''}>
         <h3><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
         ${review ? `<div class="review-state">${review}</div>` : ''}
         <div class="card-meta">${meta}</div>
@@ -1158,7 +1164,7 @@ function render (buckets, q, ns, planning = {}) {
       </article>`
     }).join('')
     const impl = i === IMPLEMENTED_IDX
-    return `<section class="col${impl ? ' implemented' : ''}" data-status="${col.tag}" aria-labelledby="stage-${col.tag}"${impl ? ' hidden' : ''}>
+    return `<section class="col${impl ? ' implemented' : ''}" data-status="${col.tag}" aria-labelledby="stage-${col.tag}"${impl && !buckets[i].some(card => card.openAmendments) ? ' hidden' : ''}>
       <h2 id="stage-${col.tag}"><span class="status-dot" aria-hidden="true"></span>${esc(col.label)} <span class="count">${buckets[i].length}</span></h2>
       ${cards}<p class="empty"${cards ? ' hidden' : ''}>No specs in this stage.</p>
     </section>`
@@ -1469,12 +1475,14 @@ async function noteApprovalPost (req, res, spec) {
   if (result?.replayed) {
     const current = await reviewCurrentSource(spec.id)
     if (!current) return fail(404, 'unknown note')
-    res.writeHead(200, cors).end(JSON.stringify(await reviewRecord(current, await reviewStore.openCount(spec.id))))
+    res.writeHead(200, cors).end(JSON.stringify(await reviewRecord(current, await reviewStore.status(spec.id))))
     return
   }
   if (result) return fail(...result)
   if (approvedSpec) Object.assign(spec, approvedSpec)
   spec.approvalReceipts = approvalReceipts
+  const { openDiscussions, openAmendments, firstAmendment } = await reviewStore.status(spec.id)
+  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment })
   countApprovals(spec)
   spec.staleApprovals = (spec.approvalReceipts || []).filter(row => row.candidate_hash !== spec.candidate?.hash).map(row => row.label)
   console.log(`approval: ${body.action} github:${who.subject} on ${spec.id} (${spec.approvals}/${spec.required})`)
@@ -3355,11 +3363,16 @@ async function visibleSnapshot (forBoard = false) {
 
 async function attachOpenDiscussions (specs, db = pool) {
   if (!specs.length) return specs
-  const { rows } = await db.query(`SELECT n.note_id, count(*)::integer AS count FROM spec_board_review_thread_notes n
+  const { rows } = await db.query(`SELECT n.note_id, count(*)::integer AS count,
+    count(t.amendment_proposal_id)::integer AS amendments, min(t.id) FILTER (WHERE t.amendment_proposal_id IS NOT NULL) AS first_amendment
+    FROM spec_board_review_thread_notes n
     JOIN spec_board_review_threads t ON t.id=n.thread_id
     WHERE n.note_id=ANY($1::text[]) AND NOT t.resolved GROUP BY n.note_id`, [specs.map(spec => spec.id)])
-  const counts = new Map(rows.map(row => [row.note_id, row.count]))
-  return specs.map(spec => ({ ...spec, openDiscussions: counts.get(spec.id) || 0 }))
+  const counts = new Map(rows.map(row => [row.note_id, row]))
+  return specs.map(spec => {
+    const row = counts.get(spec.id)
+    return { ...spec, openDiscussions: row?.count || 0, openAmendments: row?.amendments || 0, firstAmendment: row?.first_amendment || null }
+  })
 }
 
 function automationSnapshot (visible) {
@@ -5399,7 +5412,7 @@ function checkpointSection (csrf, cp) {
   const discussions = cp.discussions || []
   const blocked = cp.blockers.length > 0 || discussions.length > 0
   const discussionHtml = discussions.length ? `<h3>Unresolved discussions</h3><ul>${discussions.map(thread =>
-    `<li><a href="${esc(thread.url)}#discussion-${esc(thread.id)}">Discussion ${esc(thread.id)}</a>${thread.restricted ? ': an associated source is unavailable' : ''}</li>`).join('')}</ul>` : ''
+    `<li><a href="${esc(thread.url)}#discussion-${esc(thread.id)}">${thread.amendment ? 'Code-review amendment' : 'Discussion'} ${esc(thread.id)}</a>${thread.restricted ? ' (an associated source is unavailable)' : ''}</li>`).join('')}</ul>` : ''
   const mapFix = cp.blockers.some(b => b.kind === 'stale-map')
     ? `<form method="post"><input type="hidden" name="csrf" value="${esc(csrf)}"><input type="hidden" name="ns" value="${esc(cp.ns)}">
          <button name="action" value="refresh-map">Open map refresh PR</button></form>`
@@ -5678,8 +5691,12 @@ async function listBotsForForm () {
 
 async function botsGet (req, res, url) {
   const s = session(req)
-  if (!s) { startLogin(req, res, '/bots'); return }
-  if (!isAdmin(s)) { res.writeHead(403).end('not a board admin'); return }
+  if (s && !isConfiguredAdmin(s)) { res.writeHead(403).end('not a board admin'); return }
+  if (!isAdmin(s)) {
+    const project = url.searchParams.get('ns')
+    startLogin(req, res, NAMESPACES.includes(project) ? '/bots?ns=' + encodeURIComponent(project) : '/bots')
+    return
+  }
   const ns = url.searchParams.get('ns') || NAMESPACES[0] || ''
   if (ns && !NAMESPACES.includes(ns)) { res.writeHead(400).end('unknown project'); return }
   const consistency = await consistencyView(ns).catch(() => ({ namespace: ns, namespaces: NAMESPACES.map(namespace => ({ namespace, count: null })),
@@ -5825,7 +5842,8 @@ function basicPage (title, bodyHtml, { page = 'prose', ns = '', who, actions = '
     ? `<a class="pill" href="/?chips=review${ns ? '&amp;ns=' + encodeURIComponent(ns) : ''}" aria-label="${counts.board} ${counts.board === 1 ? 'spec' : 'specs'} waiting for your approval" title="${counts.board} ${counts.board === 1 ? 'spec is' : 'specs are'} waiting for your approval">${counts.board}</a>`
     : ''
   const signin = SETTINGS_ENABLED && !who ? '<a class="button signin" data-signin href="/login">Sign in</a>' : ''
-  const adminLinks = (isAdmin(who) ? navLink('bots', '/bots', 'Review bots') + navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
+  const adminLinks = (isConfiguredAdmin(who) ? navLink('bots', '/bots' + context, 'Review bots') : '') +
+    (isAdmin(who) ? navLink('checkpoints', '/checkpoints' + context, 'Checkpoints') : '') +
     (moderationService.canModerate(who) ? navLink('moderation', '/moderation', 'Moderation') : '')
   const avatarId = who?.provider === 'github' && githubSubject(who.subject)
   const account = SETTINGS_ENABLED ? `<details class="account-menu"><summary class="button" aria-label="Account and settings${who ? ' for @' + esc(who.login) : ''}">
@@ -5929,7 +5947,7 @@ function privacyPage (who = null) {
   <p>When an authorized reviewer requests a proposed-change summary, SpecDoc sends the confirmed merged specification, when one exists, the current proposed text, and available public inline and general discussion text to the project's configured model endpoint. Unavailable shared threads are excluded. Discussion sources carry nonidentifying role labels; account emails and profiles are excluded. The advisory result and supporting quotations stay in the short-lived process cache. They are not inserted into notes or publication pull requests. Reading a discussion or comparison does not request a model summary.</p>
   <p>When a spec enters review, the board can send its text, approved top-level rules, and up to three related approved specs to configured language-model endpoints. Only public spec text is sent; account profiles and emails are not attached. Endpoints may be operated by third parties. Ordinary findings become inline comments. A conflict supported by exact quotes from both specs becomes one shared discussion, with frozen source text, on both specs. The discussion and its resolution history remain stored after later reviews. An open discussion blocks publication of either spec until someone with permission on both resolves it.</p>
   <p>A board admin can run a consistency review from Review bots. It compares a project's public, admitted, active specs, including drafts and implemented specs; hidden and retired specs are excluded. The checkpoint page continues to compare approved specs and send added spec text and excerpts of revisions for an advisory checkpoint summary. Both reviews use the configured size limit and record supported findings in shared discussions. Opening either page does not call a model. Shared discussions and evidence remain readable only while both sources are publicly available in the same project. Open discussions touching a checkpoint spec block the cut; a model cannot resolve them.</p>
-  <p>When a project selects a feedback bot, the board sends the merged implementation PR discussion, reviewer logins, final code changes and canonical spec text to the configured endpoint to propose amendments. Large reviews send the full discussion, spec text and file inventory with each batch. Adjacent batches may repeat lines of code. The board saves review questions and observations until it reconciles all batches or withdraws the review. Sources and target specs must be public. Each proposal is written into the note as a suggestion under the bot's name, with a comment naming the pull request it came from, so it is as public as the note and appears in the spec API like any other note text. Nobody's login is written into the note. An approved spec returns to review until the suggestion is accepted or rejected. A project approver or board admin can turn automatic proposals off in settings.</p>
+  <p>When a project selects a feedback bot, the board sends the merged implementation PR discussion, reviewer logins, final code changes and canonical spec text to the configured endpoint to propose amendments. Large reviews send the full discussion, spec text and file inventory with each batch. Adjacent batches may repeat lines of code. The board saves review questions and observations until it reconciles all batches or withdraws the review. Sources and target specs must be public. Each proposal creates a Discussion on the public spec with its wording and rationale. The Discussion history persists after resolution and follows the spec's access and redaction rules. The source PR link is shown while the stored source evidence is available. Once the editor is idle, the bot can also write the suggestion and a source reference into the note, where they are public like other note text. A project approver or board admin can turn automatic proposals off in settings.</p>
   <p>When documentation follow-ups are enabled, SpecDoc sends complete patches, final public file contents and the selected documentation to the configured model endpoint. Changes that exceed the evidence limits stop before that request. SpecDoc may open a documentation pull request, request the author's review and comment its link on the source pull request. It does not merge the proposed update. Unfinished work stops after 30 days. Stored source text, documentation and proposals are cleared 90 days after the job finishes or stops; repository, commit, pull-request and comment identifiers remain to prevent duplicate delivery.</p>
   <p>A board admin can issue a bot a token instead of, or as well as, an endpoint. Whoever holds the token can read the raw text of public notes in that bot's projects, including review threads, and write comments, replies and suggestions into them under the bot's name, the same way the review bots do. The model behind a token runs wherever its holder runs it, typically on their own machine, and the board does not see where the text goes. The board stores only a hash of the token; revoking it on the bots page ends access.</p>
   <h2>Browser preferences</h2>
@@ -5958,9 +5976,7 @@ function privacyPage (who = null) {
   <p><a href="/">Back to the board</a></p>`, { who })
 }
 
-// Same graph the spec repos get, as an outline: the board is the one surface
-// with no mermaid runtime.
-function mapPage (nodes, ns, tags = new Map(), who = null) {
+function mapPage (nodes, ns, tags = new Map(), who = null, focus = null) {
   // Only nodes on this page can be jumped to; anything else links out to the PR
   // instead of an anchor that goes nowhere.
   const onPage = new Set(nodes.map(n => n.id))
@@ -5995,6 +6011,7 @@ function mapPage (nodes, ns, tags = new Map(), who = null) {
     <div class="page-heading"><div><h1>Spec library</h1><p class="context">Approved and implemented specifications, grouped by area. Browse shared principles, dependencies and replacements.</p></div><span class="badge">${nodes.length} ${nodes.length === 1 ? 'spec' : 'specs'}</span></div>
     ${staleBanner()}
     ${namespaces.length > 1 ? `<form class="filters" method="get" action="/map" data-autosubmit><label>Project<select name="ns"><option value="">All projects</option>${namespaces.map(n => `<option value="${esc(n)}"${n === ns ? ' selected' : ''}>${esc(n)}</option>`).join('')}</select></label><button data-apply>Show these specs</button></form>` : ''}
+    ${libraryGraph(nodes, ns, focus)}
     ${sections || `<div class="empty-state"><h2>No approved specs yet</h2><p>Specifications appear here once approved.</p><a href="/${ns ? '?ns=' + encodeURIComponent(ns) : ''}">View work on the board</a></div>`}`, { page: 'library', ns, who })
 }
 
@@ -6125,7 +6142,7 @@ function mapGet (req, res, url, snap = snapshot) {
   const ns = url.searchParams.get('ns') || ''
   const nodes = snap.graph.filter(n => !ns || n.ns === ns)
   res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' })
-  res.end(mapPage(nodes, ns, checkpointCache, session(req)))
+  res.end(mapPage(nodes, ns, checkpointCache, session(req), url.searchParams.get('spec')))
 }
 
 // The map that rides in a spec PR. The spec being opened is not in the poller's
@@ -6385,15 +6402,32 @@ async function checkpointState (ns, { review = false, signal } = {}) {
   }
   const sourceMap = new Map(specs.filter(s => checkpointIds.has(s.id)).map(s => [s.id, s]))
   const visibleSources = new Map(visible.specs.filter(s => s.namespace === ns).map(s => [s.id, s]))
-  const { rows: openThreads } = await pool.query(`SELECT t.id, array_agg(n.note_id ORDER BY n.note_id) AS note_ids
-    FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
-    WHERE NOT t.resolved AND EXISTS (SELECT 1 FROM spec_board_review_thread_notes a
-      WHERE a.thread_id=t.id AND a.note_id=ANY($1::text[])) GROUP BY t.id ORDER BY t.id`, [[...sourceMap.keys()]])
+  const amendmentTargets = []
+  for (const spec of specs) {
+    const row = state.get(spec.id)
+    if (spec.namespace === ns && !checkpointIds.has(spec.id) && row?.namespace === ns && row.pr_number &&
+        row.pr_state === 'merged' && !row.superseded_at && paths.has(row.spec_path)) {
+      amendmentTargets.push({ id: spec.id, number: row.pr_number, path: row.spec_path })
+    }
+  }
+  const amendmentIds = amendmentTargets.map(target => target.id)
+  const associated = new Set([...sourceMap.keys(), ...amendmentIds])
+  const openThreads = await checkpointDiscussions(pool, [...sourceMap.keys()], amendmentIds)
   const discussions = openThreads.map(thread => ({ id: String(thread.id),
-    url: sourceMap.get(thread.note_ids.find(id => sourceMap.has(id))).url,
+    url: visibleSources.get(thread.note_ids.find(id => associated.has(id))).url,
+    ...(thread.amendment ? { amendment: true } : {}),
     restricted: thread.note_ids.some(id => !visibleSources.has(id)) }))
   return { ns, base, head, specsDir, latest, latestHead, next, cutAt, changes, blockers, orphans, overlap: ov, summary,
-    sources: [...sourceMap.values()], graph, contextKey, discussions, count: checkpointIds.size }
+    sources: [...sourceMap.values()], amendmentTargets, graph, contextKey, discussions, count: checkpointIds.size }
+}
+
+async function checkpointDiscussions (db, manifest, amendmentTargets) {
+  const { rows } = await db.query(`SELECT t.id, t.amendment_proposal_id IS NOT NULL AS amendment, array_agg(n.note_id ORDER BY n.note_id) AS note_ids
+    FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
+    WHERE NOT t.resolved AND EXISTS (SELECT 1 FROM spec_board_review_thread_notes a
+      WHERE a.thread_id=t.id AND (a.note_id=ANY($1::text[]) OR
+        (t.amendment_proposal_id IS NOT NULL AND a.note_id=ANY($2::text[])))) GROUP BY t.id ORDER BY t.id`, [manifest, amendmentTargets])
+  return rows
 }
 
 async function authorizeCheckpoint (cp, who) {
@@ -6404,20 +6438,33 @@ async function authorizeCheckpoint (cp, who) {
   const referencedNoteIds = [...new Set([...cp.sources.map(source => source.id),
     ...CHANGE_KINDS.flatMap(kind => (cp.changes?.[kind] || []).flatMap(change => [change.id, change.replacement?.id]))].filter(Boolean))]
   return authorizeBoardArtifact(cp.ns, cp.sources, who, 'checkpoint', () => ({ tag: cp.next, head: cp.head, message,
-    messageHash: publishedHash(message), referencedNoteIds }))
+    messageHash: publishedHash(message), referencedNoteIds }), cp.amendmentTargets)
 }
 
-async function authorizeBoardArtifact (namespace, inputs, who, kind, build) {
+async function authorizeBoardArtifact (namespace, inputs, who, kind, build, amendmentTargets = []) {
   const roles = await feedbackRoles(namespace, true)
   if (!governance(roles)) throw new Error('Current publication governance is required')
   return withTx(async client => {
     const sources = [...inputs].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
     const locked = new Map()
     if (kind === 'checkpoint') {
-      for (const source of sources) await reviewStore.lockReview(client, source.id)
-      for (const source of sources) {
-        if (await reviewStore.openCount(source.id, client)) throw new Error('Resolve the open discussions before cutting a checkpoint')
+      const manifest = sources.map(source => source.id)
+      const expected = new Map(amendmentTargets.map(target => [target.id, target]))
+      const current = []
+      if (expected.size) {
+        const { rows } = await client.query(`SELECT note_id, pr_number, spec_path FROM spec_board_state
+          WHERE namespace=$1 AND note_id=ANY($2::text[]) AND pr_state='merged'
+            AND (superseded_at IS NULL OR supersession_receipt IS NULL) ORDER BY note_id FOR SHARE`, [namespace, [...expected.keys()]])
+        for (const row of rows) {
+          const target = expected.get(row.note_id)
+          if (row.pr_number !== target.number || (row.spec_path && row.spec_path !== target.path)) {
+            throw new Error('The published spec changed. Refresh the checkpoint before cutting it.')
+          }
+          current.push(target.id)
+        }
       }
+      for (const id of [...new Set([...manifest, ...current])].sort()) await reviewStore.lockReview(client, id)
+      if ((await checkpointDiscussions(client, manifest, current)).length) throw new Error('Resolve the open discussions before cutting a checkpoint')
     }
     for (const source of sources) locked.set(source.id, await lockedNoteRows(client, source.id))
     const state = new Map((await client.query('SELECT * FROM spec_board_state WHERE note_id=ANY($1::text[]) FOR SHARE',
@@ -6621,6 +6668,19 @@ async function runDocumentationFollowups () {
 
 const reviewStore = createReviewStore(pool)
 const reviewDeliveryStore = createReviewDeliveryStore(pool)
+
+async function recordFeedbackDiscussion (db, proposal) {
+  return reviewStore.recordAmendment(db, proposal, async () => {
+    const current = await reviewCurrentSource(proposal.targetNote, db, { lock: true })
+    if (!current || current.retired || current.namespace !== proposal.targetNamespace || current.publication.state !== 'merged') {
+      throw Object.assign(new Error('The amendment target is no longer eligible'), { code: 'ineligible' })
+    }
+    const roles = await feedbackRoles(current.namespace, false, true)
+    if (!roles) throw Object.assign(new Error('Cannot confirm the amendment target policy'), { code: 'budget' })
+    applyRoles(current.spec, roles)
+    if (!current.spec.admitted) throw Object.assign(new Error('The amendment target is no longer admitted'), { code: 'ineligible' })
+  })
+}
 
 async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true, withEtag = false } = {}) {
   const { rows } = await db.query(`SELECT n.id, n.shortid, n.alias, n.title, n.content, n.authorship, n.permission,
@@ -6860,7 +6920,7 @@ async function discussionRecover (req, res, url, threadId) {
       return
     }
     res.writeHead(200, headers).end(basicPage('Resolve unavailable discussion', `<h1>Resolve unavailable discussion</h1>
-      <p>An associated spec is unavailable. Resolving this discussion removes its publication block from both specs and records your administrator action. The hidden content remains inaccessible.</p>
+      <p>An associated spec is unavailable. Resolving this discussion clears its publication block on each associated spec and records your administrator action.</p>
       <form method="post"><input type="hidden" name="csrf" value="${esc(csrfToken(who))}"><input type="hidden" name="version" value="${thread.version}"><input type="hidden" name="requestId" value="${crypto.randomUUID()}"><button class="primary">Resolve discussion ${esc(threadId)}</button></form>`, { who }))
   } catch (error) {
     const status = [400, 401, 403, 404, 409, 429].includes(error.status) ? error.status : 503
@@ -6967,7 +7027,7 @@ const revisionSummary = createRevisionSummary({ loadSource: summarySource, loadB
   },
   callModel: (bot, system, user, schema, tokens) => callBotJson(bot, system, user, 'revision_summary', schema, tokens) })
 
-async function reviewRecord (source, openDiscussions, db = pool) {
+async function reviewRecord (source, { openDiscussions, openAmendments, firstAmendment }, db = pool) {
   const spec = source.spec
   let policy = await reviewPolicy(source)
   if (!policy && !rolesCache.has(source.namespace)) policy = await discussionPolicy(source)
@@ -6978,7 +7038,7 @@ async function reviewRecord (source, openDiscussions, db = pool) {
   spec.approvalReceipts = snapshots.filter(row => row.kind === 'approval' && !excluded.has(row.subject))
   applyRoles(spec, policy ? policy.roles : undefined)
   spec.staleApprovals = spec.approvalReceipts.filter(row => row.candidate_hash !== spec.candidate?.hash || row.policy_hash !== spec.candidate?.policy).map(row => row.label)
-  spec.openDiscussions = openDiscussions
+  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment })
   const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state }]])
   return noteRecord(source.id, [spec], state)
 }

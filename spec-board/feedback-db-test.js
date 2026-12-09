@@ -72,9 +72,9 @@ async function main () {
     assert.equal(waiting.find(p => p.id === first.id).evidence.inventory.count, 1)
     assert.equal(waiting.find(p => p.id === first.id).sourceRepo, 'code/project')
 
-    assert.equal(await store.markPlaced([first.id], 'placed'), 1)
-    assert.equal(await store.markPlaced([first.id], 'placed'), 0, 'placement is recorded once')
-    await assert.rejects(store.markPlaced([first.id], 'accepted'), /placement status/)
+    assert.equal(await store.markPlaced([first], 'placed'), 1)
+    assert.equal(await store.markPlaced([first], 'placed'), 0, 'placement is recorded once')
+    await assert.rejects(store.markPlaced([first], 'accepted'), /placement status/)
     assert.ok(!(await store.queued()).some(p => p.id === first.id))
     assert.equal((await forJob(job))[0].status, 'placed')
 
@@ -160,7 +160,7 @@ async function main () {
     const expiringJob = await ready(9)
     await publish(expiringJob, 'source-1')
     const [expiring] = await forJob(expiringJob)
-    await store.markPlaced([expiring.id], 'commented')
+    await store.markPlaced([expiring], 'commented')
     await pool.query("UPDATE spec_board_feedback_proposals SET decided_at = now() - interval '91 days' WHERE id = $1", [expiring.id])
     await pool.query("UPDATE spec_board_feedback_evidence SET created_at = now() - interval '91 days' WHERE job_id = $1", [expiringJob.id])
     await pool.query("UPDATE spec_board_feedback_runs SET created_at = now() - interval '91 days' WHERE job_id = $1", [expiringJob.id])
@@ -176,7 +176,7 @@ async function main () {
       proposal('source-1', { groupId: 'active', amendment: 'Active amendment text' })]
     await publish(siblings, 'source-1', 'siblings', { proposals: pair })
     const closed = (await forJob(siblings)).find(p => p.group_id === 'closed')
-    await store.markPlaced([closed.id], 'placed')
+    await store.markPlaced([closed], 'placed')
     await pool.query("UPDATE spec_board_feedback_proposals SET decided_at=now() - interval '91 days' WHERE id=$1", [closed.id])
     await pool.query("UPDATE spec_board_feedback_runs SET payload=$1, created_at=now() - interval '91 days' WHERE job_id=$2", [JSON.stringify(pair), siblings.id])
     await store.cleanup()
@@ -217,7 +217,7 @@ async function main () {
     const pastDecision = proposal('source-1', { groupId: 'closed' })
     await publish(limited, 'source-1', 'before-limit', { proposals: [proposal('source-1'), pastDecision] })
     const placed = (await forJob(limited)).find(p => p.group_id === 'closed')
-    await store.markPlaced([placed.id], 'placed')
+    await store.markPlaced([placed], 'placed')
     const mergedAt = new Date().toISOString()
     const reason = 'Changed files exceed the feedback evidence byte limit'
     await store.parkOversized(limited, reason, mergedAt)

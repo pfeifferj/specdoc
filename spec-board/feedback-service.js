@@ -232,7 +232,7 @@ function createFeedbackService (deps) {
             : { proposals: targets.length ? await analyzeFeedback(modelCall, config.bot, evidence, targets, () => verifyCurrent(false)) : [] }
           await verifyCurrent(!step.next)
           if (step.next) await store.advanceBatch(job, lease, step.next)
-          else await store.recordAnalysis(job, { runHash, evidence, proposals: step.proposals, settingsGeneration: generation, lease })
+          else await store.recordAnalysis(job, { runHash, evidence, proposals: step.proposals, settingsGeneration: generation, lease, botName: config.bot.name })
         }
       } catch (e) {
         if (e.code === 'feedback-expired') await store.finish(job, e.mergedAt)
@@ -250,34 +250,57 @@ function createFeedbackService (deps) {
       }
     }
     await processJob(job)
-    // Queued proposals land in their notes as suggestions once the note is
-    // quiet and closed; a busy note waits for a later tick.
+    const visible = await deps.permittedTargets(specs.filter(s => s.admitted && publicSpec(s)).map(s => s.id))
     if (deps.applyProposals) {
       const byNote = new Map()
-      for (const p of await store.queued(20, { withEvidence: false })) byNote.set(p.targetNote, [...(byNote.get(p.targetNote) || []), p])
+      const sources = scans.map(({ ns, repo }) => ({ namespace: ns, repo }))
+      const publicRepos = new Map()
+      const liveConfigs = new Map()
+      async function publicRepo (repo) {
+        if (!publicRepos.has(repo)) {
+          try { publicRepos.set(repo, await api.publicRepo(repo, true)) } catch (error) {
+            if (error.code !== 'inaccessible') throw error
+            publicRepos.set(repo, false)
+          }
+        }
+        return publicRepos.get(repo)
+      }
+      for (const p of await store.queued(20, { withEvidence: false, sources, visibleTargets: [...visible] })) {
+        if (!byNote.has(p.targetNote)) byNote.set(p.targetNote, [])
+        byNote.get(p.targetNote).push(p)
+      }
       let budget = 3
       for (const [noteId, group] of byNote) {
-        if (budget <= 0) break
-        const ids = group.map(p => p.id)
         const spec = specs.find(sp => sp.id === noteId)
         const st = state.get(noteId) || {}
         const namespace = st.namespace || (spec && spec.namespace)
-        const config = spec && configs.get(namespace)
-        if (!spec || spec.admitted !== true || st.superseded_at || !namespaces.includes(namespace) || !publicSpec(spec) ||
-            group.some(p => p.targetNamespace !== namespace)) { await store.markPlaced(ids, 'unplaced'); continue }
-        if (!config || !config.settings.enabled) continue
+        if (st.superseded_at) { await store.markPlaced(group, 'unplaced'); continue }
+        if (!spec || !visible.has(noteId) || !namespaces.includes(namespace) || st.pr_state !== 'merged') continue
         try {
-          const result = await deps.applyProposals(spec, group, config.bot.name)
-          if (!result) continue
-          budget--
-          await store.markPlaced(result.placed, 'placed')
-          await store.markPlaced(result.commented, 'commented')
+          if (!liveConfigs.has(namespace)) liveConfigs.set(namespace, await configuration(namespace, bots, true))
+          const config = liveConfigs.get(namespace)
+          if (!config?.settings.enabled) continue
+          const ready = new Map()
+          for (const proposal of group) {
+            if (proposal.targetNamespace !== namespace || !config.repos.includes(proposal.sourceRepo)) continue
+            if (!await publicRepo(proposal.sourceRepo) || !await publicRepo(namespace)) {
+              await store.unavailable(proposal.job, 'Feedback repository is no longer public')
+              continue
+            }
+            if (!proposal.discussionId && !await store.linkPending(proposal)) continue
+            const author = proposal.botName || config.bot.name
+            if (!ready.has(author)) ready.set(author, [])
+            ready.get(author).push(proposal)
+          }
+          for (const [author, proposals] of ready) {
+            if (budget <= 0) break
+            if (await store.placePending(noteId, proposals, pending => deps.applyProposals(spec, pending, author))) budget--
+          }
         } catch (e) {
-          if (![409, 412].includes(e.status)) console.error(`feedback [${noteId}]:`, e.message)
+          if (![409, 412].includes(e.status) && e.code !== 'budget') console.error(`feedback [${noteId}]:`, e.message)
         }
       }
     }
-    const visible = await deps.permittedTargets(specs.filter(s => s.admitted && publicSpec(s)).map(s => s.id))
     await store.cleanup([...configs].flatMap(([namespace, c]) => c.repos.map(repo => ({ namespace, repo }))), [...visible], unknownProjects)
     health = { ...health, ...await store.status() }
   }

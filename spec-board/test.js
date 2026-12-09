@@ -205,6 +205,12 @@ assert.strictEqual(shown[3][0].revPr, undefined) // absent until one is publishe
   const shared = page({ statusIdx: 3, comments: 0, openDiscussions: 1 })
   assert.ok(shared.includes('#discussion'), 'shared findings use the existing Discussion link')
   assert.ok(!shared.includes('possible conflict'), 'the card does not duplicate findings')
+  const amended = page({ statusIdx: 4, comments: 0, suggestions: 0, openDiscussions: 1, openAmendments: 1, firstAmendment: '17' })
+  assert.ok(amended.includes('#discussion-17">1 code-review amendment</a>'))
+  assert.match(amended, /data-status="implemented" aria-labelledby="stage-implemented">/)
+  assert.ok(amended.includes('data-amendment>'))
+  const multiple = page({ openDiscussions: 2, openAmendments: 2, firstAmendment: '17' })
+  assert.ok(multiple.includes('#discussion">2 code-review amendments</a>'))
   assert.strictEqual(canApprove({ ...spec, comments: 0, suggestions: 0, approvals: 2, openDiscussions: 1 }), false)
   const quorum = page({ approvals: 2, missingApprovers: ['carol'], staleApprovals: ['alice'] })
   assert.ok(quorum.includes('class="approvals met"'))
@@ -965,6 +971,12 @@ const mapSpecs = rows => specsFromRows(rows).map(s => applyRoles(s, { areas: ['n
   const a = nodes.find(n => n.id === 'a')
   assert.deepStrictEqual(a.dependsOn.map(r => [r.id, r.n, r.title]), [['b', 7, 'Static routes']])
   assert.deepStrictEqual(nodes.find(n => n.id === 'b').neededBy.map(r => r.id), ['a'])
+  const scene = focus => mapPage(nodes, 'o/r', new Map(), null, focus).split('id="relationships"')[1].split('</section>')[0]
+  assert.match(scene('a'), /name="spec"[^>]*>.*value="a" selected/s)
+  assert.match(scene('a'), /href="\/map\?ns=o%2Fr&amp;spec=b#relationships"><span[^>]*>Depends on /)
+  assert.match(scene('b'), /href="\/map\?ns=o%2Fr&amp;spec=a#relationships"><span[^>]*>Needed by /)
+  assert.ok(scene('d').includes('This spec has no recorded dependencies or replacements.'))
+  assert.ok(!scene('c').includes('Volume attach'), 'drafts outside the library cannot be selected by URL')
   assert.deepStrictEqual(nodes.map(n => n.area), ['networking', 'networking', 'storage'])
 
   // a title that would break the mermaid parser survives quoting, and '#' never
@@ -1031,6 +1043,7 @@ const mapSpecs = rows => specsFromRows(rows).map(s => applyRoles(s, { areas: ['n
   assert.ok(html.includes('supersedes <a href="https://github.com/o/r/pull/7"'), html)
   assert.ok(!html.includes('#s-old'), html)
   assert.ok(html.includes('id="s-new"'))
+  assert.match(html, /class="replacement"><a class="relation-node" href="[^"]+"><span[^>]*>Supersedes /)
   // the library reads the same snapshot the board does, and says so when it is old
   assert.ok(html.includes('<div class="warn" role="status">Updates are delayed.'), html)
 }
@@ -1040,6 +1053,7 @@ const mapSpecs = rows => specsFromRows(rows).map(s => applyRoles(s, { areas: ['n
   const specs = mapSpecs([mapNote('a', { deps: '999' })])
   const nodes = specGraph(specs, new Map([['a', { namespace: 'o/r', pr_number: 1 }]]))
   assert.deepStrictEqual(nodes[0].dependsOn, [{ id: null, ns: 'o/r', n: 999, title: '', url: '', noteUrl: '' }])
+  assert.match(mapPage(nodes, 'o/r'), /class="relation-node missing">.*?Unknown spec #999<\/strong>/s)
 }
 
 {

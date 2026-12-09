@@ -338,12 +338,20 @@ the bot which lessons belong in the spec. the pr description must contain
 implementation repo itself. followup prs can reference an already implemented
 spec. generated spec prs are excluded.
 
-each proposal lands in the note itself, once the note has been quiet for
-`REVIEW_IDLE_MINUTES` and nobody has it open: the current wording becomes a
-suggestion carrying the proposed wording, with a comment thread under the
-bot's name giving the reasoning and the pull request it came from. accept or
-reject it in the editor like any other suggestion. wording the live note no
-longer contains arrives as a comment thread alone.
+each amendment opens a thread in the spec's **Discussion** as soon as the
+review finishes, even if someone has the note open. the board card links to
+the discussion. the thread shows the current wording, proposed change and
+reason, with a link to the source PR while its evidence is available.
+reply there to discuss the change. resolve the thread when the decision is
+settled. the open thread blocks publication and any checkpoint that includes
+the spec.
+
+while the thread is open, the board also tries to place the amendment next
+to the text. it waits until the note has been quiet for
+`REVIEW_IDLE_MINUTES` and nobody has it open. accept or reject that
+suggestion like any other. if the quoted wording has moved, the board leaves
+an inline comment. resolving the Discussion first cancels pending placement.
+an inline suggestion already present still needs its own decision.
 
 an approved or implemented spec goes back to `in-review` when a proposal
 lands, so the suggestion has to be settled and the spec re-approved before
@@ -444,9 +452,11 @@ no tracked spec is drawn and marked unknown.
 from `depends-on`, `supersedes` and the area each spec declares, the board
 derives a map of the approved and implemented specs. it appears in two places.
 
-- the board's **Spec library** link, grouped by project and area, top-level specs
-  first, with each spec's first paragraph, what it depends on, and what depends
-  on it.
+- the board's **Spec library** shows a relationship graph above the list.
+  select a spec to see its dependencies, the specs that need it, and any
+  verified replacement. follow a connected spec to explore its neighbors or
+  copy the address to share that view. the list below groups specs by project
+  and area, with top-level specs first.
 - `README.md` in the project's specs dir, as a mermaid diagram plus a table.
   github renders it when anyone browses the directory. it lists only specs
   that have a number, since those are the ones with a file in the repo. a project

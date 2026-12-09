@@ -22,7 +22,7 @@ function fixture () {
       run: typeof runConsistencyReview === 'function' ? runConsistencyReview : null,
       post: typeof consistencyPost === 'function' ? consistencyPost : null,
       source: typeof consistencySources === 'function' ? consistencySources : null,
-      csrfToken, signToken, generatedFinding, publishedHash, publishedBody, specsFromRows, consistencyView, botsGet,
+      csrfToken, signToken, verifyToken, basicPage, generatedFinding, publishedHash, publishedBody, specsFromRows, consistencyView, botsGet,
       delivery: read => { reviewCurrentSource = read; },
       bots: read => { listBotsForForm = read; },
       inputFailure: () => { if (typeof consistencyInput === 'function') consistencyInput = async () => { throw new Error('Read unavailable') }; },
@@ -383,6 +383,38 @@ test('the bot settings page stays available when consistency reads fail', async 
   assert.equal(res.headers['Cache-Control'], 'no-store')
   assert.ok(res.body.includes('@reviewer'))
   assert.ok(res.body.includes('Consistency review information could not be loaded'))
+})
+
+test('administrators can find Review bots and renew their session in the same project', async () => {
+  const api = fixture()
+  const stale = { ...actor(), authenticatedAt: Date.now() - 61 * 60000 }
+  const member = { ...actor(), subject: '71' }
+  const link = '<a href="/bots?ns=team%2Fspecs">Review bots</a>'
+  for (const who of [actor(), stale]) {
+    const html = api.basicPage('Settings', '', { page: 'settings', ns: 'team/specs', who })
+    assert.equal(html.split(link).length - 1, 2)
+  }
+  for (const who of [member, null]) {
+    assert.ok(!api.basicPage('Board', '', { page: 'board', ns: 'team/specs', who }).includes(link))
+  }
+  api.bots(() => assert.fail('configuration read before a fresh admin sign-in'))
+  for (const [who, project, next] of [[stale, 'team/specs', '/bots?ns=team%2Fspecs'], [null, 'unknown/project', '/bots']]) {
+    const req = request(api, who, {})
+    req.method = 'GET'
+    req.headers.host = 'board.test'
+    const headers = {}
+    const res = Object.assign(response(), {
+      getHeader: key => headers[key], setHeader: (key, value) => { headers[key] = value }
+    })
+    await api.botsGet(req, res, new URL('https://board.test/bots?ns=' + encodeURIComponent(project)))
+    assert.equal(res.status, 302)
+    assert.equal(new URL(res.headers.Location).origin, 'https://github.com')
+    const cookie = headers['Set-Cookie'][0].match(/^sb_oauth=([^;]+)/)[1]
+    assert.equal(api.verifyToken(cookie).next, next)
+  }
+  const res = response()
+  await api.botsGet(request(api, member, {}), res, new URL('https://board.test/bots'))
+  assert.equal(res.status, 403)
 })
 
 test('frontmatter relations resolve into request context without suppressing replacement findings', async () => {

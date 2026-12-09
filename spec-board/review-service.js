@@ -115,6 +115,10 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
           if (payload.recover && association.noteId !== noteId && association.namespace && item.namespace !== association.namespace) {
             item = { id: association.noteId, namespace: association.namespace, unavailable: true }
           }
+          if (thread?.amendment && association.namespace !== current.namespace) {
+            if (!payload.recover) throw fail(409, 'The amendment belongs to a previous project for this spec.', 'review-context-restricted')
+            item = { id: association.noteId, namespace: current.namespace, unavailable: true }
+          }
           sources.push(item)
         }
         for (const item of sources) {
@@ -160,7 +164,8 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
     for (const thread of result.threads) {
       const associated = []
       for (const item of thread.associations || [{ noteId: current.id }]) associated.push(await accessible(item.noteId))
-      const restricted = associated.some(item => !item || item.namespace !== current.namespace)
+      const restricted = associated.some(item => !item || item.namespace !== current.namespace) ||
+        (!!thread.amendment && thread.associations.some(a => a.namespace !== current.namespace))
       visibility.push([thread.id, thread.version, thread.resolved, restricted])
       if (restricted) {
         if (contextOnly) continue
@@ -176,7 +181,8 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
       }
     }
     const activity = []
-    for (const { associatedNoteIds = [current.id], ...event } of result.activity || []) {
+    for (const { associatedNoteIds = [current.id], amendmentNamespace, ...event } of result.activity || []) {
+      if (amendmentNamespace && amendmentNamespace !== current.namespace) continue
       let allowed = true
       for (const id of associatedNoteIds) {
         const item = await accessible(id)
@@ -190,10 +196,11 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
       let allowed = true
       for (const association of check.associations) {
         const item = await accessible(association.noteId)
-        if (!item || item.namespace !== current.namespace) allowed = false
+        if (!item || item.namespace !== current.namespace || (check.amendment && association.namespace !== current.namespace)) allowed = false
       }
       if (allowed) restricted.delete(check.id)
-      visibleThreadStates.push({ id: check.id, version: check.version, resolved: check.resolved, restricted: !allowed })
+      visibleThreadStates.push({ id: check.id, version: check.version, resolved: check.resolved, restricted: !allowed,
+        ...(allowed && check.amendment ? { amendment: check.amendment } : {}) })
     }
     for (const thread of threads) if (thread.restricted) restricted.add(thread.id)
     const { visibleThreads, visibilityChecks, ...data } = result

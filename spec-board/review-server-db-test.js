@@ -20,6 +20,7 @@ async function main () {
   let roleDocument = initialRoles
   process.env.NAMESPACES = 'team/specs'
   process.env.DEFAULT_NAMESPACE = 'team/specs'
+  process.env.BOARD_ADMIN_IDS = '900'
   process.env.GITHUB_TOKEN = 'review-server-fixture'
   process.env.GITHUB_APP_ID = ''
   process.env.SMTP_HOST = ''
@@ -45,7 +46,15 @@ async function main () {
     fixture.paths = Module._nodeModulePaths(__dirname)
     const realRequire = fixture.require.bind(fixture)
     fixture.require = name => name === 'pg' ? { Pool: class { constructor () { return db } } } : realRequire(name)
-    fixture._compile(fs.readFileSync(file, 'utf8') + '\nObject.assign(module.exports,{ensureState,authorizeSummary,reviewLimited,diffLimited});', file)
+    fixture._compile(fs.readFileSync(file, 'utf8') + `
+      Object.assign(module.exports, { ensureState, authorizeSummary, reviewLimited, diffLimited, recordFeedbackDiscussion,
+        authorizeCheckpoint, checkpointSection, checkpointPreview: async () => {
+          const state = await loadState()
+          const roles = await feedbackRoles('team/specs', true)
+          setSnapshot(specsFromRows(await queryNotes(), state).map(source => applyRoles(source, roles)), state)
+          return checkpointState('team/specs')
+        } })
+    `, file)
     const server = fixture.exports
     await server.ensureState()
     const user = async (id, subject, login, provider = 'github', profileid = `github:${subject}`, email = `${login}@example.test`) => {
@@ -142,7 +151,7 @@ async function main () {
     for (let i = 0; i < 29; i++) assert.equal(server.reviewLimited(frequent), false)
     assert.equal(server.reviewLimited(frequent), true, 'discussion reads retain a per-IP ceiling')
     assert.equal(server.reviewLimited(request('203.0.113.201')), true, 'discussion reads retain an independent global ceiling')
-    assert.equal((await reviewRecord(current, 0, db)).approvedBy.length, 0, 'frontmatter is not recorded approval activity')
+    assert.equal((await reviewRecord(current, await store.status('proposal'), db)).approvedBy.length, 0, 'frontmatter is not recorded approval activity')
     assert.equal((await store.read('proposal')).activity.length, 0, 'existing snapshots are not invented as historical events')
     await db.query('UPDATE "Users" SET profileid=\'github:999\' WHERE id=\'owner\'')
     assert.equal((await source()).ownerSubject, null)
@@ -171,23 +180,23 @@ async function main () {
     await server.takeSnapshot('proposal', 'approval', 'approver', current.body, publishedHash(current.body), db,
       { receipt: { provider: 'github', subject: '201', candidate_hash: current.spec.candidate.hash, policy_hash: current.spec.candidate.policy } })
     await pendingReviewSource('proposal', db)
-    assert.equal((await reviewRecord(current, 0, db)).approvals, 1)
+    assert.equal((await reviewRecord(current, await store.status('proposal'), db)).approvals, 1)
     await db.query("INSERT INTO spec_board_moderation_accounts(provider,subject,state,actor,reason) VALUES ('github','201','suspended','900','fixture restriction')")
-    assert.equal((await reviewRecord(current, 0, db)).approvals, 0, 'suspended reviewers do not appear to satisfy quorum')
+    assert.equal((await reviewRecord(current, await store.status('proposal'), db)).approvals, 0, 'suspended reviewers do not appear to satisfy quorum')
     await db.query("DELETE FROM spec_board_moderation_accounts WHERE subject='201'")
-    await reviewRecord(current, 0, db)
+    await reviewRecord(current, await store.status('proposal'), db)
     assert.equal(canApprove(current.spec), true)
     const service = createReviewService({ store, loadSource: (id, client = db, options) => reviewCurrentSource(id, client, options),
       authorize: async () => true })
     const actor = { provider: 'github', subject: '201', login: 'approver' }
     const thread = await service.act('proposal', actor, 'thread', { body: 'How does recovery work?', requestId: crypto.randomUUID() })
     current = await source()
-    const blocked = await reviewRecord(current, await store.openCount('proposal'), db)
+    const blocked = await reviewRecord(current, await store.status('proposal'), db)
     assert.equal(blocked.openDiscussions, 1)
     assert.equal(canApprove(current.spec), false, 'a fresh general-discussion count blocks publication despite quorum')
     await service.act('proposal', actor, 'resolve', { threadId: thread.threadId, version: thread.version, requestId: crypto.randomUUID() })
     current = await source()
-    await reviewRecord(current, 0, db)
+    await reviewRecord(current, await store.status('proposal'), db)
     assert.equal(canApprove(current.spec), true)
     let pending = await pendingReviewSource('proposal', db)
     assert.deepEqual(pending.approved, ['201'])
@@ -264,6 +273,92 @@ async function main () {
     assert.equal((await store.read('proposal')).activity.at(-1).action, 'approval-round-ended')
     await db.query('DELETE FROM "Notes" WHERE shortid=\'proposal\'')
     assert.equal(await source(), null)
+
+    const checkpointNotes = [
+      ['manifest', 'approved', 'team/specs', 51, 'merged'],
+      ['amended', 'in-review', 'team/specs', 52, 'merged'],
+      ['retired', 'in-review', 'team/specs', 53, 'merged'],
+      ['unmerged', 'in-review', 'team/specs', 54, 'open'],
+      ['foreign', 'in-review', 'another/specs', 55, 'merged']
+    ]
+    for (const [id, tag, namespace, number, prState] of checkpointNotes) {
+      await db.query(`INSERT INTO "Notes" (id,shortid,title,content,permission,"ownerId","lastchangeuserId")
+        VALUES ($1,$2,$2,$3,'editable','owner','owner')`, [crypto.randomUUID(), id, content
+        .replace('ready-for-review', tag).replace('team/specs', namespace)])
+      await db.query(`INSERT INTO spec_board_state(note_id,namespace,pr_number,pr_state,spec_path)
+        VALUES($1,$2,$3,$4,$5)`, [id, namespace, number, prState, id + '.md'])
+    }
+    const head = 'a'.repeat(40)
+    const files = ['manifest.md', 'amended.md', 'retired.md']
+    const policyFetch = global.fetch
+    roleDocument = JSON.stringify({ ...JSON.parse(initialRoles), 'specs-dir': '.' })
+    global.fetch = async (url, options) => {
+      const route = new URL(url).pathname
+      const repo = '/repos/team/specs'
+      let result
+      if (route === repo) result = { default_branch: 'main' }
+      else if (route === repo + '/git/ref/heads/main') result = { object: { sha: head } }
+      else if (route === repo + '/git/trees/' + head) result = { tree: files.map(path => ({ type: 'blob', path })) }
+      else if (route === repo + '/git/matching-refs/tags/specs/v') result = []
+      else if (route === repo + '/contents/retired.md') result = { content: Buffer.from('> **Superseded by #51**').toString('base64') }
+      else return policyFetch(url, options)
+      assert.equal(options.method, 'GET')
+      return Response.json(result)
+    }
+    const proposal = (id, targetNote, targetNamespace = 'team/specs') => ({ id, targetNote, targetNamespace, botName: 'reviewer',
+      anchor: 'Requirements', quote: 'The checkpoint remains available.', amendment: 'Keep checkpoints available.', rationale: 'Clarify retention.' })
+    for (const [id, noteId, namespace] of [[1, 'retired', 'team/specs'], [2, 'unmerged', 'team/specs'], [3, 'foreign', 'another/specs']]) {
+      await server.withTx(client => store.recordAmendment(client, proposal(id, noteId, namespace), async () => {}), db)
+    }
+    await db.query("UPDATE spec_board_state SET superseded_at=now(),supersession_receipt=$1 WHERE note_id='retired'", [{ noteId: 'manifest' }])
+    const clear = await server.checkpointPreview()
+    assert.deepEqual(clear.sources.map(spec => spec.id), ['manifest'])
+    assert.deepEqual(clear.amendmentTargets, [{ id: 'amended', number: 52, path: 'amended.md' }])
+    assert.deepEqual(clear.discussions, [], 'retired, unmerged and other-project amendments do not block this checkpoint')
+    assert.deepEqual(clear.blockers, [])
+    const administrator = { provider: 'github', subject: '900', authenticatedAt: Date.now() }
+    const writer = await db.connect()
+    let amendment
+    try {
+      await writer.query('BEGIN')
+      amendment = await server.recordFeedbackDiscussion(writer, proposal(4, 'amended'))
+      await assert.rejects(server.authorizeCheckpoint(clear, administrator), { code: 'review-busy' },
+        'checkpoint authorization takes the same note lock as an amendment arriving after the preview')
+      await writer.query('COMMIT')
+    } catch (error) {
+      await writer.query('ROLLBACK')
+      throw error
+    } finally { writer.release() }
+    const blockedCheckpoint = await server.checkpointPreview()
+    assert.equal(blockedCheckpoint.discussions.length, 1)
+    const [discussion] = blockedCheckpoint.discussions
+    assert.deepEqual([discussion.id, discussion.amendment, discussion.restricted], [amendment.id, true, false])
+    assert.ok(discussion.url.endsWith('/amended'))
+    const displayed = server.checkpointSection('csrf', blockedCheckpoint)
+    assert.ok(displayed.includes('/amended#discussion-' + amendment.id))
+    assert.match(displayed, /disabled[^>]*>Cut specs\/v1/)
+    await assert.rejects(server.authorizeCheckpoint(clear, administrator), /open discussions/,
+      'an amendment committed after a clean preview still blocks the final cut')
+    await db.query("UPDATE spec_board_state SET spec_path='renamed.md' WHERE note_id='amended'")
+    await assert.rejects(server.authorizeCheckpoint(clear, administrator), /published spec changed/)
+    await db.query("UPDATE spec_board_state SET spec_path='amended.md' WHERE note_id='amended'")
+    await db.query("UPDATE spec_board_state SET superseded_at=now(),supersession_receipt=$1 WHERE note_id='amended'", [{ noteId: 'manifest' }])
+    assert.equal((await server.authorizeCheckpoint(blockedCheckpoint, administrator)).head, head,
+      'the final authorization excludes targets retired after its preview')
+    await db.query("UPDATE spec_board_state SET superseded_at=NULL,supersession_receipt=NULL WHERE note_id='amended'")
+    await service.act('amended', actor, 'thread', { body: 'A general discussion on a note outside the manifest.', requestId: crypto.randomUUID() })
+    await participants.act('amended', { provider: 'github', subject: '101', login: 'real-owner' }, 'resolve',
+      { threadId: amendment.id, version: amendment.version, requestId: crypto.randomUUID() })
+    const resolvedCheckpoint = await server.checkpointPreview()
+    assert.deepEqual(resolvedCheckpoint.discussions, [], 'the remaining general discussion is outside the manifest')
+    assert.doesNotMatch(server.checkpointSection('csrf', resolvedCheckpoint), /disabled[^>]*>Cut specs\/v1/)
+    assert.deepEqual((await server.authorizeCheckpoint(resolvedCheckpoint, administrator)).referencedNoteIds, ['manifest'])
+    await assert.rejects(server.authorizeCheckpoint(resolvedCheckpoint, actor), /administrator/)
+    files.splice(files.indexOf('manifest.md'), 1)
+    const missingFile = await server.checkpointPreview()
+    assert.ok(missingFile.blockers.some(blocker => blocker.kind === 'missing-file' && blocker.path === 'manifest.md'))
+    assert.match(server.checkpointSection('csrf', missingFile), /disabled[^>]*>Cut specs\/v1/,
+      'resolving an amendment leaves the normal checkpoint file gate in force')
     console.log('review server database tests passed')
   } finally {
     global.fetch = originalFetch

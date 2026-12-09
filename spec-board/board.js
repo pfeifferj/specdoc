@@ -181,13 +181,13 @@
     picker.value = state.person
     status.value = state.status
     implemented.checked = state.implemented
-    cards.forEach(card => { card.hidden = !matches(card, selected) })
     let visible = 0
     columns.forEach(column => {
-      column.hidden = (column.dataset.status === 'implemented' && !state.implemented) ||
-        (!!state.status && column.dataset.status !== state.status)
       const items = [...column.querySelectorAll('.card')]
+      const onlyAmendments = column.dataset.status === 'implemented' && !state.implemented
+      for (const card of items) card.hidden = (onlyAmendments && !card.hasAttribute('data-amendment')) || !matches(card, selected)
       const count = items.filter(card => !card.hidden).length
+      column.hidden = (onlyAmendments && !count) || (!!state.status && column.dataset.status !== state.status)
       column.querySelector('.count').textContent = count
       const empty = column.querySelector('.empty')
       empty.hidden = count > 0
@@ -409,7 +409,7 @@
       // a stage filter closes that lane as well, and a card the person, chip or
       // search filters hide stays hidden either way.
       const tick = hidden.length && !state.implemented && !state.status &&
-        hidden.every(card => !card.hidden && lane(card) && lane(card).dataset.status === 'implemented')
+        hidden.every(card => lane(card)?.dataset.status === 'implemented' && matches(card, state.chips.filter(usable)))
       const parts = []
       if (hidden.length) parts.push(hidden.length + (hidden.length === 1 ? ' is ' : ' are ') + (tick ? 'in the Implemented lane' : 'hidden by a filter'))
       if (gone) parts.push(gone + (gone === 1 ? ' is ' : ' are ') + 'no longer on the board')

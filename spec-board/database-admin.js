@@ -1,6 +1,6 @@
 'use strict'
 
-const SCHEMA_VERSION = 10
+const SCHEMA_VERSION = 11
 const identifier = value => {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('Database role and schema names must be simple PostgreSQL identifiers')
   return '"' + value + '"'
@@ -134,7 +134,7 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
   }
   for (const [table, columns] of [
     ['"SpecBoardAdminEdits"', ['operationId', 'shortid', 'result', 'createdAt']],
-    ['spec_board_review_threads', ['starter_kind', 'finding_key', 'evidence']],
+    ['spec_board_review_threads', ['starter_kind', 'finding_key', 'evidence', 'amendment_proposal_id', 'amendment_hash']],
     ['spec_board_review_messages', ['actor_kind']],
     ['spec_board_review_events', ['actor_kind']],
     ['spec_board_feedback_jobs', ['current_run', 'manual_until']],

@@ -41,7 +41,13 @@ function fixture () {
     waitForMerge: async () => { f.dormant = true },
     defer: async () => {}, fail: async (j, e) => f.failures.push(e.message), unavailable: async () => {},
     cleanup: async () => { f.cleanups++ }, status: async () => { f.statusReads++; return { pending: f.proposals.length } },
-    queued: async () => [], markPlaced: async () => 0,
+    queued: async () => [], markPlaced: async () => 0, linkPending: async () => ({ id: '1', resolved: false }),
+    placePending: async (noteId, group, apply) => {
+      const result = await apply(group)
+      if (!result) return false
+      for (const status of ['placed', 'commented']) await f.store.markPlaced(group.filter(p => result[status].includes(p.id)), status)
+      return true
+    },
     problems: async () => [],
     toggle: async (ns, enabled, actor) => { f.settings = { enabled, generation: f.settings.generation + 1 }; f.toggle = { ns, actor } }
   }
@@ -60,7 +66,11 @@ function fixture () {
         preflight: async () => { f.preflights = (f.preflights || 0) + 1; f.providers++; if (f.preflightError) throw f.preflightError },
         discover: async () => { f.providers++; return { items: [], scan: { complete: true, reconcileAt: Date.now() + 86400000 }, complete: true } },
         evidence: async (repo, number, options) => { f.providers++; if (f.onEvidence) f.onEvidence(options); return f.source },
-        publicRepo: async repo => { f.providers++; return !(repo === 'o/specs' ? f.privateTarget : f.privateSource) },
+        publicRepo: async repo => {
+          f.providers++
+          if (repo === 'o/app' && f.visibilityError) throw f.visibilityError
+          return !(repo === 'o/specs' ? f.privateTarget : f.privateSource)
+        },
         baseline: async () => { f.providers++; return canonical },
         verifyFiles: async source => { f.verifications = (f.verifications || 0) + 1; return source.files.length },
         mergedRevision: async (ns, number, path) => ns === 'o/specs' && number === 25 && path === canonical.path
@@ -297,7 +307,7 @@ async function main () {
     f.settings.enabled = false
     f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, manual: false }]
     let queuedReads = 0
-    f.store.queued = async () => { queuedReads++; return [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs' }] }
+    f.store.queued = async () => { queuedReads++; return [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs', sourceRepo: 'o/app' }] }
     let applied = 0
     f.deps.applyProposals = async () => { applied++; return { placed: [], commented: [] } }
     await f.tick()
@@ -329,7 +339,7 @@ async function main () {
     const f = fixture()
     f.onEvidence = () => { if (change === 'disable') f.settings.enabled = false; f.settings.generation++ }
     let queuedReads = 0
-    f.store.queued = async () => { queuedReads++; return [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs' }] }
+    f.store.queued = async () => { queuedReads++; return [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs', sourceRepo: 'o/app' }] }
     let applied = 0
     f.deps.applyProposals = async () => { applied++; return { placed: [], commented: [] } }
     await f.tick()
@@ -464,11 +474,11 @@ async function main () {
   }
   {
     const f = fixture()
-    const queued = [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs', quote: 'Recover state after a restart.',
+    const queued = [{ id: '7', targetNote: 'note', targetNamespace: 'o/specs', sourceRepo: 'o/app', quote: 'Recover state after a restart.',
       amendment: 'Recover the journal before accepting writes.', rationale: 'Ordering.', job: { repo: 'o/app', number: 9 } }]
     f.store.queued = async () => queued
     const marks = []
-    f.store.markPlaced = async (ids, status) => { if (ids.length) marks.push([ids, status]) }
+    f.store.markPlaced = async (proposals, status) => { if (proposals.length) marks.push([proposals.map(p => p.id), status]) }
     let applied = null
     f.deps.applyProposals = async (spec, group, bot) => { applied = { spec: spec.id, ids: group.map(p => p.id), bot }; return { placed: ['7'], commented: [] } }
     await f.tick()
@@ -486,6 +496,44 @@ async function main () {
     f.state.get('note').superseded_at = 'now'
     await f.tick()
     assert.deepStrictEqual(marks, [[['7'], 'unplaced']], 'a retired target parks its proposals')
+  }
+  for (const blocked of ['none', 'removed repo', 'private source', 'private target', 'unavailable source', 'request budget', 'hidden note', 'revoked proposal']) {
+    const f = fixture()
+    f.dormant = true
+    const job = { id: '9', repo: 'o/app', number: 9 }
+    const legacy = { id: '7', version: 1, sourceRepo: job.repo, targetNote: 'note', targetNamespace: 'o/specs', job }
+    const linked = { ...legacy, id: '8', discussionId: '32', botName: 'Original reviewer' }
+    let reads = 0
+    f.store.queued = async (limit, { withEvidence, visibleTargets }) => {
+      assert.equal(withEvidence, false)
+      assert.deepEqual(visibleTargets, blocked === 'hidden note' ? [] : ['note'])
+      if (blocked === 'removed repo') f.permissions = { ...roles, 'implementation-repos': ['o/replacement'] }
+      return [legacy, linked]
+    }
+    const checked = []
+    f.store.linkPending = async p => { checked.push(p.id); return blocked === 'revoked proposal' ? null : { id: '31' } }
+    const unavailable = []
+    f.store.unavailable = async job => { unavailable.push(job.id) }
+    f.privateSource = blocked === 'private source'
+    f.privateTarget = blocked === 'private target'
+    f.suspended = blocked === 'hidden note'
+    if (blocked === 'unavailable source') f.visibilityError = Object.assign(new Error('Repository unavailable'), { code: 'inaccessible' })
+    if (blocked === 'request budget') f.visibilityError = Object.assign(new Error('Retry later'), { code: 'budget' })
+    const notes = []
+    f.deps.applyProposals = async (spec, pending, author) => {
+      reads++
+      notes.push([author, pending.map(p => p.id)])
+      return null
+    }
+    await f.tick()
+    if (blocked === 'none' || blocked === 'revoked proposal') {
+      assert.deepEqual(checked, ['7'])
+      assert.deepEqual(notes, [...(blocked === 'none' ? [['reviewer', ['7']]] : []), ['Original reviewer', ['8']]])
+    } else {
+      assert.deepEqual(checked, [])
+      assert.equal(reads, 0)
+    }
+    assert.equal(unavailable.length > 0, ['private source', 'private target', 'unavailable source'].includes(blocked))
   }
   {
     const f = fixture()
