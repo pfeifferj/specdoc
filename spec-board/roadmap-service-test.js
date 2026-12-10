@@ -285,11 +285,14 @@ async function main () {
   assert.equal(assigned.noteId, 'a')
   // a save posted from a board card lands back on the board it came from
   // stage is browser state, so it never rides the return address
-  const returned = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: 'ns=o/r&milestone=1&stage=approved' }, admin)
+  const returned = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: 'ns=o/r&milestone=1&stage=approved&implementation=ready' }, admin)
   assert.equal(returned.status, 302)
-  assert.equal(returned.headers.location, '/?ns=o%2Fr&milestone=1&saved=spec-milestone&spec=a#spec-a')
-  const filtered = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: 'q=lease&evil=http://elsewhere&saved=members' }, admin)
+  assert.equal(returned.headers.location, '/?ns=o%2Fr&milestone=1&implementation=ready&saved=spec-milestone&spec=a#spec-a')
+  const filtered = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: 'q=lease&evil=http://elsewhere&saved=members&implementation=unknown' }, admin)
   assert.equal(filtered.headers.location, '/?q=lease&saved=spec-milestone&spec=a#spec-a')
+  const search = new URLSearchParams({ q: '網'.repeat(256), implementation: 'waiting' }).toString()
+  const encoded = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: search }, admin)
+  assert.equal(encoded.headers.location, `/?${search}&saved=spec-milestone&spec=a#spec-a`)
   const unfiltered = await call('/roadmap', 'POST', { ...fields, next: 'board', nextQuery: '' }, admin)
   assert.equal(unfiltered.headers.location, '/?saved=spec-milestone&spec=a#spec-a')
   const elsewhere = await call('/roadmap', 'POST', { ...fields, next: 'evil', nextQuery: 'ns=o/r' }, admin)
@@ -406,9 +409,9 @@ async function main () {
     console.error = logError
   }
   // a panel opened from a board card closes onto that board, filters and all
-  const fromBoard = await call('/roadmap?ns=o/r&spec=a&next=board&nextQuery=' + encodeURIComponent('ns=o/r&implementer=u1&stage=approved&evil=x'), 'GET', {}, admin)
+  const fromBoard = await call('/roadmap?ns=o/r&spec=a&next=board&nextQuery=' + encodeURIComponent('ns=o/r&implementer=u1&stage=approved&evil=x&implementation=ready'), 'GET', {}, admin)
   assert.equal(fromBoard.status, 200)
-  assert.ok(fromBoard.body.includes('<a href="/?ns=o%2Fr&amp;implementer=u1">Back to the board</a>'), fromBoard.body)
+  assert.ok(fromBoard.body.includes('<a href="/?ns=o%2Fr&amp;implementer=u1&amp;implementation=ready">Back to the board</a>'), fromBoard.body)
   assert.ok(!(await call('/roadmap?ns=o/r&spec=a', 'GET', {}, admin)).body.includes('Back to the board'))
   // A namespace the poller has never warmed, because it holds no specs: the
   // planning render reads live and still offers the create form, while the

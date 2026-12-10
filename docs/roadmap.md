@@ -50,6 +50,20 @@ filter the board by milestone or implementer, then press **Show these specs**.
 nobody has taken yet. the existing board person filter still covers authors and
 reviewers. the planning page itself filters by project and milestone state.
 
+on the board, open **Filters**, choose an **Implementation** option, and
+press **Show these specs**.
+
+- **Waiting to be implemented** lists published feature specs that have not
+  been implemented or superseded. it includes specs with blockers and specs
+  with a proposed revision in review. use `/?implementation=waiting` to link
+  to this backlog from a repository issue.
+- **Ready to implement** narrows that list to specs that pass the [approval
+  and prerequisite checks](#dependencies). use `/?implementation=ready`
+  to share the list of work that can start now.
+
+combine either option with a project and **No implementer** to find unassigned
+work in that project.
+
 a milestone's **Edit milestone** form changes its dates, description and
 state. **Delete this milestone** opens the delete step, and **Delete
 permanently** inside it removes the milestone: its specs are unassigned and

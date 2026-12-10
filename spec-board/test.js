@@ -369,7 +369,7 @@ assert.strictEqual(shown[3][0].revPr, undefined) // absent until one is publishe
 }
 
 {
-  const page = render(buildBoard([], new Map()), '<search>', 'o/r', { milestone: 'missing', implementer: 'me' })
+  const page = render(buildBoard([], new Map()), '<search>', 'o/r', { milestone: 'missing', implementer: 'me', implementation: 'ready' })
   assert.ok(page.includes('value="missing" selected>missing (unavailable)'))
   assert.ok(page.includes('Assigned to me (sign in required)'))
   // the box filters what is on screen; the token is the only display of the server term
@@ -392,17 +392,22 @@ assert.strictEqual(shown[3][0].revPr, undefined) // absent until one is publishe
   const libraryFilters = mapPage([], 'other/repo', new Map())
   assert.ok(libraryFilters.includes('<button data-apply>Show these specs</button>'), libraryFilters)
   assert.ok(!libraryFilters.includes('>Apply<'), libraryFilters)
-  assert.ok(page.includes('Project, milestone and implementer reload the board. Stage and person filter it here.'), page)
+  assert.ok(page.includes('Project, milestone, implementer and implementation status reload the board. Stage and person filter it here.'), page)
+  assert.ok(page.includes('<select name="implementation" aria-label="Filter by implementation status"><option value="">Any implementation status</option><option value="waiting">Waiting to be implemented</option><option value="ready" selected>Ready to implement</option>'), page)
+  assert.ok(page.includes('aria-label="Remove filter: Ready to implement"'), page)
+  const backlog = render(buildBoard([], new Map()), '', '', { implementation: 'waiting' })
+  assert.ok(backlog.includes('<option value="waiting" selected>Waiting to be implemented</option>'), backlog)
+  assert.ok(backlog.includes('aria-label="Remove filter: Waiting to be implemented"'), backlog)
   // the personal filter is on the list whether or not it can be used
   assert.ok(page.includes('<option value="me" selected disabled>Assigned to me (sign in required)</option>'), page)
   assert.ok(render(buildBoard([], new Map()), '', '').includes('<option value="me" disabled>Assigned to me (sign in required)</option>'))
   assert.ok(render(buildBoard([], new Map()), '', '', { who: { login: 'alice', uid: 'u1' } }).includes('<option value="me">Assigned to me</option>'))
-  for (const key of ['ns', 'q', 'milestone', 'implementer']) {
+  for (const key of ['ns', 'q', 'milestone', 'implementer', 'implementation']) {
     const link = new RegExp('data-url-filter="' + key + '" href="([^"]+)"').exec(page)
     assert.ok(link, key)
     const params = new URL(link[1].replace(/&amp;/g, '&'), 'https://board.test').searchParams
     assert.strictEqual(params.has(key), false)
-    for (const [other, value] of Object.entries({ ns: 'o/r', q: '<search>', milestone: 'missing', implementer: 'me' })) {
+    for (const [other, value] of Object.entries({ ns: 'o/r', q: '<search>', milestone: 'missing', implementer: 'me', implementation: 'ready' })) {
       if (other !== key) assert.strictEqual(params.get(other), value)
     }
   }

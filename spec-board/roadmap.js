@@ -1,5 +1,6 @@
 const { specRef } = require('./refs')
 
+const STATUSES = ['draft', 'ready-for-review', 'in-review', 'approved', 'implemented']
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const positiveId = value => typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
 function version (value) {
@@ -49,7 +50,7 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
   const nodes = decorated.filter(s => !s.topLevel).map(s => {
     const st = state.get(s.id) || {}
     return { id: s.id, namespace: s.namespace, title: s.title, url: s.url,
-      status: st.implemented_at ? 'implemented' : ['draft', 'ready-for-review', 'in-review', 'approved', 'implemented'][s.statusIdx],
+      status: st.implemented_at ? 'implemented' : STATUSES[s.statusIdx],
       implemented: !!st.implemented_at, superseded: !!st.superseded_at,
       milestone: s.milestone, implementers: s.implementers, version: s.planningVersion,
       dependencies: [], blockers: [], cycle: false, wave: null, ready: false }
@@ -132,4 +133,15 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
   return { milestones, nodes }
 }
 
-module.exports = { fail, positiveId, version, milestoneInput, decorateSpecs, filterSpecs, roadmap }
+function implementationSpecIds (specs, state, selection, approvalAllowed) {
+  const waiting = new Set(specs.filter(spec => {
+    const publication = state.get(spec.id)
+    return !spec.topLevel && STATUSES[spec.statusIdx] !== 'implemented' && publication?.pr_number &&
+      publication.pr_state === 'merged' && !publication.implemented_at && !publication.superseded_at
+  }).map(spec => spec.id))
+  if (selection === 'waiting') return waiting
+  const { nodes } = roadmap(specs, state, { milestones: [], assignments: [] }, new Date(), approvalAllowed)
+  return new Set(nodes.filter(node => node.ready && waiting.has(node.id)).map(node => node.id))
+}
+
+module.exports = { fail, positiveId, version, milestoneInput, decorateSpecs, filterSpecs, roadmap, implementationSpecIds }
