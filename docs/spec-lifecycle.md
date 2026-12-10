@@ -275,6 +275,23 @@ implemented state; it does not force a rescan of old commit prose.
 
 ## revising a merged spec
 
+
+Use **Request revision** in Discussion when a published spec needs a change.
+A request is visible on the board and blocks another publication, but it does
+not unlock the note or change the reviewed text. **Start discussion** is still
+available for ordinary questions.
+
+The owner chooses **Preview revision** from the request, edits the draft body
+if needed, then submits the exact diff. If the text or request changes before
+submission, refresh the comparison. Until submission, the draft is not the
+spec. Submitting changed text starts a new review round. Projects that require
+zero approvals can publish after the owner submits and the other publication
+checks pass. The previous merge remains authoritative until the revision merges.
+
+Choose **Dismiss without changes** to close a request that should not be
+applied. Dismissal does not change the note or its approvals. If another request
+remains open, the board still shows that a decision is needed.
+
 a change that keeps the spec's identity, like a correction the implementation
 forced, is edited in place rather than replaced. approval locks the note, so
 the owner can unlock it or make the edit themselves. a board administrator
@@ -346,19 +363,15 @@ reply there to discuss the change. resolve the thread when the decision is
 settled. the open thread blocks publication and any checkpoint that includes
 the spec.
 
-while the thread is open, the board also tries to place the amendment next
-to the text. it waits until the note has been quiet for
-`REVIEW_IDLE_MINUTES` and nobody has it open. accept or reject that
-suggestion like any other. if the quoted wording has moved, the board leaves
-an inline comment. resolving the Discussion first cancels pending placement.
-an inline suggestion already present still needs its own decision.
+On an approved or implemented spec, the amendment remains in Discussion
+until the owner previews and submits a change. Suggestions already placed
+inline can still be accepted or rejected there. On editable drafts, the board
+can still place amendments inline after the note has been quiet and is closed.
+Resolving the Discussion first cancels pending inline placement.
 
-an approved or implemented spec goes back to `in-review` when a proposal
-lands, so the suggestion has to be settled and the spec re-approved before
-it publishes again; the ordinary revision flow takes it from there. a code
-mistake that violates a clear requirement needs no amendment. a reusable
-lesson can instead propose a change to an existing top-level spec; once
-adopted, subsequent ordinary reviews inherit the improved principle.
+A code mistake that violates a clear requirement needs no amendment. A lesson
+that applies across features can propose a change to an existing top-level
+spec for future reviews.
 
 under **settings → spec amendments from code review**, a project approver
 or board admin can toggle **automatic spec amendment proposals** off for that

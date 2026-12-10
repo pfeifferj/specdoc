@@ -15,6 +15,7 @@ const settingsReason = (manageable, rolesKnown) =>
 function createFeedbackService (deps) {
   const { store, gh, namespaces, roles, getSpecs, getState, getBots, hashBody, publicSpec } = deps
   let turn = 0
+  let revisionSourceCursor = '0'
   let health = { pending: 0 }
   const discoveryErrors = new Map()
   const freshPoll = new Map()
@@ -265,7 +266,7 @@ function createFeedbackService (deps) {
         }
         return publicRepos.get(repo)
       }
-      for (const p of await store.queued(20, { withEvidence: false, sources, visibleTargets: [...visible] })) {
+      for (const p of await store.queued(20, { withEvidence: false, sources, visibleTargets: [...visible], placementOnly: true })) {
         if (!byNote.has(p.targetNote)) byNote.set(p.targetNote, [])
         byNote.get(p.targetNote).push(p)
       }
@@ -287,7 +288,11 @@ function createFeedbackService (deps) {
               await store.unavailable(proposal.job, 'Feedback repository is no longer public')
               continue
             }
-            if (!proposal.discussionId && !await store.linkPending(proposal)) continue
+            const revisionRequest = deps.revisionRequestTarget?.(spec, st) === true
+            if (revisionRequest || !proposal.discussionId) {
+              const thread = await store.linkPending(proposal)
+              if (!thread || thread.resolved || revisionRequest || thread.revision_kind === 'revision-request') continue
+            }
             const author = proposal.botName || config.bot.name
             if (!ready.has(author)) ready.set(author, [])
             ready.get(author).push(proposal)
@@ -298,6 +303,20 @@ function createFeedbackService (deps) {
           }
         } catch (e) {
           if (![409, 412].includes(e.status) && e.code !== 'budget') console.error(`feedback [${noteId}]:`, e.message)
+        }
+      }
+      const pendingSources = await store.revisionSources?.({ after: revisionSourceCursor, sources, visibleTargets: [...visible] }) || []
+      if (!pendingSources.length) revisionSourceCursor = '0'
+      for (const job of pendingSources) {
+        try {
+          if (!await publicRepo(job.repo) || !await publicRepo(job.namespace)) {
+            await store.unavailable(job, 'Feedback repository is no longer public')
+          }
+          revisionSourceCursor = job.id
+        } catch (error) {
+          if (error.code === 'budget') break
+          console.error('feedback source check:', error.message)
+          revisionSourceCursor = job.id
         }
       }
     }

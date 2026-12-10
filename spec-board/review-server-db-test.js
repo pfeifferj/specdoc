@@ -25,6 +25,11 @@ async function main () {
   process.env.GITHUB_APP_ID = ''
   process.env.SMTP_HOST = ''
   process.env.WEBHOOK_URL = ''
+  process.env.SPEC_BOARD_BASE_URL = 'https://board.example.test'
+  process.env.BOARD_OAUTH_CLIENT_ID = 'review-fixture'
+  process.env.BOARD_OAUTH_CLIENT_SECRET = 'review-fixture-secret'
+  process.env.SESSION_SECRET = 'review-fixture-session'
+  process.env.EDITOR_SECRET = 'review-fixture-editor'
   global.fetch = async (url, options) => {
     assert.equal(String(url), 'https://api.github.com/repos/team/specs/contents/.specs/roles.yml', 'only the fixture roles lookup may request a URL')
     assert.equal(options.method, 'GET')
@@ -359,6 +364,59 @@ async function main () {
     assert.ok(missingFile.blockers.some(blocker => blocker.kind === 'missing-file' && blocker.path === 'manifest.md'))
     assert.match(server.checkpointSection('csrf', missingFile), /disabled[^>]*>Cut specs\/v1/,
       'resolving an amendment leaves the normal checkpoint file gate in force')
+    const revision = 'revision-fixture'
+    const approved = content.replace('ready-for-review', 'approved')
+    await db.query('INSERT INTO "Notes" (id, shortid, content, permission, "ownerId") VALUES ($1,$2,$3,$4,$5)',
+      [crypto.randomUUID(), revision, approved, 'locked', 'owner'])
+    await db.query(`INSERT INTO spec_board_state(note_id,namespace,pr_number,pr_state,implemented_at)
+      VALUES($1,'team/specs',73,'merged',now())`, [revision])
+    const revisionSource = () => reviewCurrentSource(revision, db)
+    const initial = await revisionSource()
+    await db.query('UPDATE spec_board_state SET published_hash=$2 WHERE note_id=$1', [revision, publishedHash(initial.body)])
+    await reviewRecord(initial, await store.status(revision), db)
+    await server.takeSnapshot(revision, 'approval', 'approver', initial.body, publishedHash(initial.body), db,
+      { receipt: { provider: 'github', subject: '201', candidate_hash: initial.spec.candidate.hash, policy_hash: initial.spec.candidate.policy } })
+    const revisionParticipants = createReviewService({ store,
+      loadSource: (id, client = db, options) => reviewCurrentSource(id, client, options),
+      prepareAuthorize: server.prepareReviewAuthorization, authorize: server.authorizeReview })
+    const create = who => revisionParticipants.act(revision, who, 'thread',
+      { kind: 'revision-request', body: 'Clarify when recovery stops.', requestId: crypto.randomUUID() })
+    const dismiss = (request, who = actor) => revisionParticipants.act(revision, who, 'resolve',
+      { threadId: request.threadId, version: request.version, requestId: crypto.randomUUID() })
+    await assert.rejects(create(visitor), { status: 403 })
+    const [firstRequest, secondRequest] = [await create(actor), await create(actor)]
+    assert.equal((await store.status(revision)).openRevisionRequests, 2)
+    const requested = await revisionSource()
+    assert.equal(requested.reviewStatus, 'implemented')
+    assert.equal(requested.contentHash, initial.contentHash)
+    assert.equal(requested.permission, 'locked')
+    assert.equal((await reviewRecord(requested, await store.status(revision), db)).approvals, 1)
+    await dismiss(firstRequest)
+    assert.equal((await store.status(revision)).openRevisionRequests, 1)
+    await dismiss(secondRequest)
+    assert.equal((await store.status(revision)).openRevisionRequests, 0)
+    const dismissed = await revisionSource()
+    assert.equal(dismissed.contentHash, initial.contentHash)
+    assert.equal((await reviewRecord(dismissed, await store.status(revision), db)).approvals, 1)
+
+    roleDocument = JSON.stringify({ ...JSON.parse(initialRoles), 'approvals-required': 0 })
+    const kept = await create(actor)
+    const changed = approved.replace('remains available', 'expires after recovery')
+    await db.query('UPDATE "Notes" SET content=$2 WHERE shortid=$1', [revision, changed])
+    await assert.rejects(dismiss(kept), { status: 409, code: 'review-source-changed' },
+      'dismissing the last request must not publish other edits on a zero-quorum spec')
+    const submitted = await create(actor)
+    const operationId = crypto.randomUUID()
+    await store.withPublicationLock(revision, lease => lease.transaction(async client => {
+      const owner = { subject: '101', login: 'real-owner' }
+      await store.prepareRevision(client, { noteId: revision, threadId: submitted.threadId, version: submitted.version,
+        operationId, actor: owner, fingerprint: 'fixture', mutation: { content: changed } })
+      await store.finishRevision(client, { noteId: revision, operationId, receipt: { contentHash: (await revisionSource()).contentHash } })
+    }))
+    await dismiss(kept)
+    assert.equal((await store.status(revision)).openRevisionRequests, 0,
+      'a separate dismissal does not undo the owner-confirmed revision')
+
     console.log('review server database tests passed')
   } finally {
     global.fetch = originalFetch

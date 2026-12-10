@@ -287,6 +287,20 @@ async function amendmentDiscussions (pool, review, loadSource) {
   assert.equal((await resolving).resolved, true)
   assert.equal((await pool.query('SELECT status FROM spec_board_feedback_proposals WHERE id=$1', [delivering.id])).rows[0].status, 'placed')
   assert.equal((await waiting()).length, 0)
+  await run(feedback, 'sealed', [{ ...proposal, groupId: 'sealed', revisionRequest: true,
+    sourceNoteHash: crypto.createHash('sha256').update('Requirements.').digest('hex') }], 'Review bot')
+  const [sealed] = await waiting()
+  assert.equal(sealed.groupId, 'sealed')
+  const sealedThread = await review.revisionThread(noteId, sealed.discussionId)
+  assert.equal(sealedThread.kind, 'revision-request')
+  assert.deepEqual(sealedThread.amendment, { repo, number: 7 })
+  const options = { sources: [{ namespace, repo }], visibleTargets: [noteId] }
+  assert.equal((await feedback.queued(20, { ...options, placementOnly: true })).length, 0)
+  assert.equal(await feedback.placePending(noteId, [sealed], () => assert.fail('sealed feedback was placed inline')), false)
+  assert.deepEqual((await feedback.revisionSources({ ...options, after: '0' })).map(source => source.id), [String(job.id)])
+  assert.deepEqual(await feedback.revisionSources({ ...options, after: String(job.id) }), [])
+  assert.equal((await act('resolve', sealedThread)).disposition, 'dismissed')
+  assert.deepEqual(await feedback.revisionSources({ ...options, after: '0' }), [])
   const reopenedAgain = await act('reopen', (await discussions.read(noteId, { threadId: second.id })).threads[0])
   await pool.query('UPDATE "Notes" SET namespace=$2 WHERE shortid=$1', [noteId, 'other/specs'])
   const recovery = { threadId: second.id, version: reopenedAgain.version, recover: true }
@@ -295,6 +309,83 @@ async function amendmentDiscussions (pool, review, loadSource) {
   assert.equal(recovered.resolved, true)
   assert.equal(recovered.recovery, true)
   assert.equal((await review.status(noteId)).openAmendments, 0)
+}
+
+async function revisionRequests (pool, store, loadSource) {
+  const noteId = 'revision-note'
+  const body = 'Original approved contract.'
+  const namespace = 'team/specs'
+  const baseSourceHash = crypto.createHash('sha256').update(body).digest('hex')
+  await pool.query(`INSERT INTO "Notes" VALUES ($1,$2,'locked',$3,$4)`, [noteId, namespace, owner.subject, body])
+  const service = createReviewService({ store, loadSource, authorize: async ({ payload, thread, actor }) =>
+    (payload.kind !== 'revision-request' && thread?.kind !== 'revision-request') ||
+    [owner.subject, approver.subject].includes(actor.subject) })
+  const act = (action, data, actor = owner) => service.act(noteId, actor, action, { ...data, requestId: crypto.randomUUID() })
+  const kind = 'revision-request'
+  await assert.rejects(act('thread', { kind, body: 'Change requested by outsider' }, alice), { status: 403 })
+  const question = await act('thread', { body: 'Ordinary question' }, alice)
+  const first = await act('thread', { kind, body: 'First request' }, approver)
+  const second = await act('thread', { kind, body: 'Second request' })
+  assert.equal(await store.openCount(noteId), 3)
+  const summary = await store.status(noteId)
+  assert.equal(summary.firstRevisionRequest, first.threadId)
+  assert.equal(summary.openRevisionRequests, 2)
+  assert.equal((await store.revisionThread(noteId, first.threadId)).baseSourceHash, baseSourceHash)
+  await assert.rejects(store.revisionThread(noteId, question.threadId), { status: 404 })
+
+  const prepared = { noteId, threadId: second.threadId, version: second.version, operationId: crypto.randomUUID(), actor: owner,
+    fingerprint: 'guarded-preview', mutation: { operation: 'test', content: 'A prepared change.' } }
+  const underLock = task => store.withPublicationLock(noteId, lease => lease.transaction(task))
+  await assert.rejects(store.prepareRevision(pool, prepared), /publication lease/)
+  assert.equal((await underLock(db => store.prepareRevision(db, prepared))).status, 'prepared')
+  assert.deepEqual((await store.pendingRevision(noteId, second.threadId)).mutation, prepared.mutation)
+  for (const action of ['resolve', 'reply']) {
+    await assert.rejects(act(action, { threadId: second.threadId, version: second.version,
+      ...(action === 'reply' ? { body: 'Still working' } : {}) }), { code: 'review-revision-pending' })
+  }
+  await assert.rejects(underLock(db => store.prepareRevision(db, { ...prepared,
+    operationId: crypto.randomUUID(), threadId: first.threadId, version: first.version })), { code: 'review-revision-pending' })
+  const dismissed = await act('resolve', { threadId: first.threadId, version: first.version })
+  assert.equal(dismissed.disposition, 'dismissed')
+  assert.equal(await store.revisionRequestCount(noteId), 1, 'dismissal must not clear a second request')
+  const finish = db => store.finishRevision(db, { noteId, operationId: prepared.operationId, receipt: { contentHash: 'saved' } })
+  const applied = await underLock(finish)
+  assert.equal(applied.status, 'applied')
+  assert.equal(applied.mutation, null)
+  assert.equal(applied.receipt.contentHash, 'saved')
+  assert.deepEqual(await underLock(finish), applied, 'finish replay must preserve the receipt and version')
+  assert.equal(await store.revisionRequestCount(noteId), 0)
+  assert.equal(await store.openCount(noteId), 1, 'incorporation must not close ordinary questions')
+  const ready = await store.revisionThread(noteId, second.threadId)
+  assert.equal(ready.disposition, 'incorporated')
+  await assert.rejects(act('reopen', { threadId: second.threadId, version: ready.version }), { code: 'review-state' })
+  assert.equal((await loadSource(noteId)).content, body, 'request transitions must never edit note text')
+  assert.equal((await loadSource(noteId)).permission, 'locked')
+  const reopened = await act('reopen', { threadId: first.threadId, version: dismissed.version })
+  const canceled = { ...prepared, operationId: crypto.randomUUID(), threadId: first.threadId, version: reopened.version }
+  await underLock(db => store.prepareRevision(db, canceled))
+  await underLock(db => store.cancelRevision(db, canceled))
+  assert.equal(await store.pendingRevision(noteId, first.threadId), null)
+  assert.equal((await act('resolve', { threadId: first.threadId, version: reopened.version })).disposition, 'dismissed')
+
+  const botInput = { noteId, namespace, actor: { subject: 'automation:review-bot', login: 'Review bot' },
+    sourceHash: baseSourceHash, proposals: [{ quote: body, replacement: 'Updated contract.', rationale: 'A change request.' }], validate: async () => {} }
+  const bot = await store.recordBotRevisionRequests(botInput)
+  assert.equal(bot.written, true)
+  const duplicate = await store.recordBotRevisionRequests({ ...botInput, requestKey: 'different-invocation' })
+  assert.equal(duplicate.written, false)
+  assert.deepEqual(duplicate.requestIds, bot.requestIds)
+  assert.equal(await store.revisionRequestCount(noteId), 1)
+  const botThread = await store.revisionThread(noteId, bot.requestIds[0])
+  assert.equal(botThread.kind, kind)
+  assert.equal(botThread.starter.kind, 'automation')
+  assert.deepEqual(botThread.proposal, botInput.proposals[0])
+  await assert.rejects(store.recordBotRevisionRequests({ ...botInput, requestKey: 'different-invocation',
+    proposals: [{ ...botInput.proposals[0], rationale: 'Different content on a reused key.' }] }), { code: 'review-replay-conflict' })
+  await pool.query('UPDATE "Notes" SET namespace=$2 WHERE shortid=$1', [noteId, 'other/specs'])
+  const moved = (await service.read(noteId, { threadId: botThread.id, visibleThreads: botThread.id })).threads[0]
+  assert.equal(moved.restricted, true)
+  assert.equal(Object.hasOwn(moved, 'proposal'), false)
 }
 
 async function main () {
@@ -320,6 +411,7 @@ async function main () {
     }
     await sharedDiscussions(pool, store, loadSource)
     await amendmentDiscussions(pool, store, loadSource)
+    await revisionRequests(pool, store, loadSource)
     const service = createReviewService({ store, loadSource,
       authorize: async ({ actor, action, source, thread }) => !['resolve', 'reopen'].includes(action) ||
         [thread.starter.subject, source.ownerSubject, approver.subject].includes(actor.subject),

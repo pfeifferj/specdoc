@@ -175,9 +175,12 @@ specdoc review reply NOTE_ID --expected-hash HASH_FROM_REVIEW_GET \
 
 suggestion files contain an array of `{quote, replacement, rationale}` objects;
 comment files contain `{quote?, text}` objects. replies take plain text.
-the server may leave an unmatched suggestion as a comment, so inspect the
-returned `placed` and `unanchored` counts. suggested text is not automatically
-accepted.
+On drafts and specs in review, the server may leave an unmatched suggestion
+as an inline comment. Inspect the returned `placed` and `unanchored` counts.
+On approved or implemented specs, `revisionRequests` and
+`revisionRequestIds` identify proposals recorded in the editor's
+**Discussion** panel. They leave the note's text and hash unchanged.
+Suggested text is not automatically accepted.
 
 ## recovery and automation
 

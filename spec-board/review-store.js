@@ -1,13 +1,17 @@
 const crypto = require('crypto')
 const { AsyncLocalStorage } = require('node:async_hooks')
+const { assertNoCredentials } = require('./sensitive-content')
 const publicationScope = new AsyncLocalStorage()
 
 function assertPublicationLock () {
-  if (publicationScope.getStore()?.aborted) throw fail(409, 'Publication stopped after its discussion lock was lost. Try again shortly.', 'review-busy')
+  if (publicationScope.getStore()?.signal.aborted) throw fail(409, 'Publication stopped after its discussion lock was lost. Try again shortly.', 'review-busy')
 }
 
 const fail = (status, message, code) => Object.assign(new Error(message), { status, ...(code ? { code } : {}) })
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
+const revisionKind = 'revision-request'
+const operationOf = row => row ? { noteId: row.note_id, threadId: String(row.thread_id), operationId: row.operation_id,
+  actor: row.actor, fingerprint: row.fingerprint, mutation: row.mutation, receipt: row.receipt, status: row.status } : null
 const actorOf = row => ({ subject: row.actor_subject, login: row.actor_login,
   ...(row.actor_kind === 'automation' ? { kind: 'automation' } : {}) })
 const messageOf = row => ({ id: String(row.id),
@@ -17,7 +21,8 @@ const threadOf = row => ({ id: String(row.id), starter: { subject: row.starter_s
   ...(row.starter_kind === 'automation' ? { kind: 'automation' } : {}) },
   version: row.version, resolved: row.resolved, resolvedAt: row.resolved_at,
   resolvedBy: row.resolved_by_subject ? { subject: row.resolved_by_subject, login: row.resolved_by_login } : null,
-  createdAt: row.created_at, updatedAt: row.updated_at })
+  createdAt: row.created_at, updatedAt: row.updated_at,
+  ...(row.revision_kind === revisionKind ? { kind: revisionKind, disposition: row.revision_disposition || null } : {}) })
 const eventOf = row => ({ id: String(row.id), action: row.action, actor: actorOf(row),
   threadId: row.thread_id == null ? null : String(row.thread_id),
   messageId: row.message_id == null ? null : String(row.message_id),
@@ -99,6 +104,18 @@ function createReviewStore (pool) {
       await db.query("ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS starter_kind text NOT NULL DEFAULT 'human'")
       await db.query('ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS finding_key text')
       await db.query('ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS amendment_proposal_id bigint, ADD COLUMN IF NOT EXISTS amendment_hash text')
+      await db.query(`ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS revision_kind text NOT NULL DEFAULT 'general',
+        ADD COLUMN IF NOT EXISTS revision_disposition text, ADD COLUMN IF NOT EXISTS revision_base_hash text,
+        ADD COLUMN IF NOT EXISTS revision_proposal jsonb`)
+      await db.query(`CREATE TABLE IF NOT EXISTS spec_board_revision_operations (
+        operation_id uuid PRIMARY KEY, note_id text NOT NULL, thread_id bigint NOT NULL,
+        actor jsonb NOT NULL, fingerprint text NOT NULL, mutation jsonb, receipt jsonb,
+        status text NOT NULL DEFAULT 'prepared' CHECK (status IN ('prepared','applied','canceled')),
+        created_at timestamptz NOT NULL DEFAULT now(),
+        FOREIGN KEY (thread_id,note_id) REFERENCES spec_board_review_threads(id,note_id) ON DELETE CASCADE
+      )`)
+      await db.query(`CREATE UNIQUE INDEX IF NOT EXISTS spec_board_revision_one_pending
+        ON spec_board_revision_operations(note_id) WHERE status='prepared'`)
       await db.query('CREATE UNIQUE INDEX IF NOT EXISTS spec_board_review_amendment ON spec_board_review_threads(amendment_proposal_id) WHERE amendment_proposal_id IS NOT NULL')
       await db.query("ALTER TABLE spec_board_review_threads ADD COLUMN IF NOT EXISTS evidence jsonb NOT NULL DEFAULT '[]'")
       await db.query('CREATE UNIQUE INDEX IF NOT EXISTS spec_board_review_finding_key ON spec_board_review_threads(finding_key) WHERE finding_key IS NOT NULL')
@@ -125,6 +142,8 @@ function createReviewStore (pool) {
     const { rows: [row] } = await db.query(`SELECT count(*)::integer AS open_count,
       count(t.amendment_proposal_id)::integer AS open_amendments,
       (min(t.id) FILTER (WHERE t.amendment_proposal_id IS NOT NULL))::text AS first_amendment,
+      (count(*) FILTER (WHERE t.revision_kind='revision-request'))::integer AS open_revision_requests,
+      (min(t.id) FILTER (WHERE t.revision_kind='revision-request'))::text AS first_revision_request,
       (SELECT COALESCE(max(e.id),0)::text FROM (
         SELECT id FROM spec_board_review_events WHERE thread_id IS NULL AND note_id=$1
         UNION ALL SELECT e.id FROM spec_board_review_thread_notes n
@@ -132,13 +151,18 @@ function createReviewStore (pool) {
       FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
       WHERE n.note_id=$1 AND NOT t.resolved`, [noteId])
     return { openDiscussions: row.open_count, openAmendments: row.open_amendments, firstAmendment: row.first_amendment, version: row.version,
-      fingerprint: digest(JSON.stringify([noteId, row.version, row.open_count])) }
+      openRevisionRequests: row.open_revision_requests, firstRevisionRequest: row.first_revision_request,
+      fingerprint: digest(JSON.stringify([noteId, row.version, row.open_count, row.open_revision_requests])) }
   }
 
   async function openCount (noteId, db = pool) {
     const { rows: [row] } = await db.query(`SELECT count(*)::integer AS open_count FROM spec_board_review_threads t
       JOIN spec_board_review_thread_notes n ON n.thread_id=t.id WHERE n.note_id=$1 AND NOT t.resolved`, [noteId])
     return row.open_count
+  }
+
+  async function revisionRequestCount (noteId, db = pool) {
+    return (await status(noteId, db)).openRevisionRequests
   }
 
   async function associations (db, threadId) {
@@ -178,12 +202,21 @@ function createReviewStore (pool) {
     const producers = new Map(ids.map(id => [id, []]))
     for (const row of rows) producers.get(String(row.thread_id)).push(row.producer)
     const amendments = await amendmentSources(db, threads)
-    return threads.map(row => ({ ...threadOf(row), associations: linked.get(String(row.id)), evidence: (row.evidence || []).map(item => {
-      const { body, ...metadata } = item
-      return includeBody ? item : metadata
-    }),
+    const proposalAuthors = threads.filter(row => row.revision_proposal && row.starter_kind !== 'automation').map(row => row.starter_subject)
+    const suspended = proposalAuthors.length ? (await db.query(`SELECT subject FROM spec_board_moderation_accounts
+      WHERE provider='github' AND state='suspended' AND subject=ANY($1)`, [proposalAuthors])).rows.map(row => row.subject) : []
+    return threads.map(row => {
+      const amendment = row.amendment_proposal_id ? amendments.get(String(row.amendment_proposal_id)) || {} : null
+      const proposal = row.revision_kind === revisionKind && !suspended.includes(row.starter_subject) &&
+        (!amendment || (amendment.repo && amendment.number)) ? row.revision_proposal : null
+      return { ...threadOf(row), associations: linked.get(String(row.id)), evidence: (row.evidence || []).map(item => {
+        const { body, ...metadata } = item
+        return includeBody ? item : metadata
+      }),
       occurrenceKinds: producers.get(String(row.id)),
-      ...(row.amendment_proposal_id ? { amendment: amendments.get(String(row.amendment_proposal_id)) || {} } : {}) }))
+      ...(amendment ? { amendment } : {}),
+      ...(proposal ? { proposal } : {}) }
+    })
   }
 
   async function amendmentSources (db, threads) {
@@ -217,7 +250,7 @@ function createReviewStore (pool) {
         await lockNotes(db, (await associations(db, initial.id)).map(item => item.noteId))
         const row = await threadRow(db, noteId, payload.threadId, true)
         ownerNote = row.note_id
-        thread = await describe(db, row)
+        thread = { ...await describe(db, row), baseSourceHash: row.revision_base_hash }
       } else await lock(db, noteId)
       const { rows: [previous] } = await db.query(`SELECT request_hash, result FROM spec_board_review_requests
         WHERE note_id=$1 AND actor_subject=$2 AND request_id=$3`, [noteId, actor.subject, payload.requestId])
@@ -236,10 +269,17 @@ function createReviewStore (pool) {
           OR spec_board_review_actor_budget.actions < 30 RETURNING actor_subject`, [actor.subject])
       if (!allowance.length) throw Object.assign(fail(429, 'Too many discussion actions. Keep your draft and try again in a minute.', 'review-rate-limit'), { retryAfter: 60 })
       if (thread && thread.version !== payload.version) throw fail(409, 'The discussion changed. Reload it before saving.', 'review-version')
+      if (thread?.kind === revisionKind && await pendingRevision(noteId, thread.id, db)) {
+        throw fail(409, 'A revision submission is still being confirmed. Retry that submission before changing this request.', 'review-revision-pending')
+      }
+      if (thread?.disposition === 'incorporated' && action === 'reopen') {
+        throw fail(409, 'This request was incorporated. Start a new request for further changes.', 'review-state')
+      }
       let message = null
       if (action === 'thread') {
         const { rows: [row] } = await db.query(`INSERT INTO spec_board_review_threads
-          (note_id, starter_subject, starter_login) VALUES ($1,$2,$3) RETURNING *`, [noteId, actor.subject, actor.login])
+          (note_id, starter_subject, starter_login, revision_kind, revision_base_hash) VALUES ($1,$2,$3,$4,$5) RETURNING *`,
+        [noteId, actor.subject, actor.login, payload.kind || 'general', payload.kind === revisionKind ? validation?.baseSourceHash || null : null])
         thread = threadOf(row)
         await db.query('INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES($1,$2,$3)',
           [thread.id, noteId, validation?.namespace || null])
@@ -253,12 +293,13 @@ function createReviewStore (pool) {
           version=version+1, updated_at=now(), resolved=$3,
           resolved_by_subject=CASE WHEN $4 THEN $5 WHEN $6 THEN NULL ELSE resolved_by_subject END,
           resolved_by_login=CASE WHEN $4 THEN $7 WHEN $6 THEN NULL ELSE resolved_by_login END,
-          resolved_at=CASE WHEN $4 THEN now() WHEN $6 THEN NULL ELSE resolved_at END
+          resolved_at=CASE WHEN $4 THEN now() WHEN $6 THEN NULL ELSE resolved_at END,
+          revision_disposition=CASE WHEN revision_kind='revision-request' AND $4 THEN 'dismissed' WHEN $6 THEN NULL ELSE revision_disposition END
           WHERE note_id=$1 AND id=$2 RETURNING *`,
         [ownerNote, thread.id, resolved, action === 'resolve', actor.subject, action === 'reopen', actor.login])
         if (action === 'resolve' && row.amendment_proposal_id) {
-          await db.query(`UPDATE spec_board_feedback_proposals SET status='unplaced',version=version+1,decided_at=now(),changed_at=now()
-            WHERE id=$1 AND status='pending'`, [row.amendment_proposal_id])
+          await db.query(`UPDATE spec_board_feedback_proposals SET status=$2,version=version+1,decided_at=now(),changed_at=now()
+            WHERE id=$1 AND status='pending'`, [row.amendment_proposal_id, row.revision_kind === revisionKind ? 'dismissed' : 'unplaced'])
         }
         thread = threadOf(row)
       }
@@ -275,6 +316,7 @@ function createReviewStore (pool) {
       const result = { noteId, action, threadId: thread.id, messageId: message?.id || null,
         version: thread.version, resolved: thread.resolved, eventId: String(event.id), replayed: false,
         noteIds: (await associations(db, thread.id)).map(item => item.noteId),
+        ...(thread.kind ? { kind: thread.kind, disposition: thread.disposition } : {}),
         ...(payload.recover ? { recovery: true } : {}) }
       await db.query(`INSERT INTO spec_board_review_requests
         (note_id, actor_subject, request_id, request_hash, result) VALUES ($1,$2,$3,$4,$5)`,
@@ -306,7 +348,7 @@ function createReviewStore (pool) {
       }
       const { rows: activity } = await db.query(`SELECT * FROM (
         SELECT e.*,NULL::text AS amendment_namespace FROM spec_board_review_events e WHERE e.thread_id IS NULL AND e.note_id=$1
-        UNION ALL SELECT e.*,CASE WHEN t.amendment_proposal_id IS NOT NULL THEN n.namespace END FROM spec_board_review_thread_notes n
+        UNION ALL SELECT e.*,CASE WHEN t.amendment_proposal_id IS NOT NULL OR t.revision_kind='revision-request' THEN n.namespace END FROM spec_board_review_thread_notes n
           JOIN spec_board_review_threads t ON t.id=n.thread_id JOIN spec_board_review_events e ON e.thread_id=n.thread_id WHERE n.note_id=$1) activity
         WHERE ($2::bigint IS NULL OR id > $2) ORDER BY id LIMIT $3`,
       [noteId, options.activityAfter || null, activityLimit + 1])
@@ -317,13 +359,14 @@ function createReviewStore (pool) {
         associatedNoteIds: row.thread_id ? eventAssociations.get(String(row.thread_id)).map(item => item.noteId) : [noteId] })
       const visibilityChecks = []
       if (options.visibleThreads?.length) {
-        const { rows } = await db.query(`SELECT n.thread_id,t.version,t.resolved,t.amendment_proposal_id FROM spec_board_review_thread_notes n
+        const { rows } = await db.query(`SELECT n.thread_id,t.version,t.resolved,t.amendment_proposal_id,t.revision_kind,t.revision_disposition FROM spec_board_review_thread_notes n
           JOIN spec_board_review_threads t ON t.id=n.thread_id
           WHERE n.note_id=$1 AND n.thread_id=ANY($2::bigint[]) ORDER BY n.thread_id`, [noteId, options.visibleThreads])
         const linked = await associationMap(db, rows.map(row => row.thread_id))
         const amendments = await amendmentSources(db, rows)
         for (const row of rows) visibilityChecks.push({ id: String(row.thread_id), version: row.version, resolved: row.resolved,
           ...(row.amendment_proposal_id ? { amendment: amendments.get(String(row.amendment_proposal_id)) || {} } : {}),
+          ...(row.revision_kind === revisionKind ? { kind: revisionKind, disposition: row.revision_disposition || null } : {}),
           associations: linked.get(String(row.thread_id)) })
       }
       return { noteId, ...await status(noteId, db), threads: populated,
@@ -359,23 +402,178 @@ function createReviewStore (pool) {
     return tx(async db => describe(db, await threadRow(db, noteId, threadId), true), true)
   }
 
+  async function revisionThread (noteId, threadId, db = pool) {
+    const row = await threadRow(db, noteId, threadId)
+    if (row.revision_kind !== revisionKind || row.note_id !== noteId) throw fail(404, 'Unknown revision request.')
+    return { ...await describe(db, row), baseSourceHash: row.revision_base_hash }
+  }
+
+  async function revisionOperation (noteId, operationId, db = pool) {
+    const { rows: [row] } = await db.query('SELECT * FROM spec_board_revision_operations WHERE note_id=$1 AND operation_id=$2',
+      [noteId, operationId])
+    return operationOf(row)
+  }
+
+  async function pendingRevision (noteId, threadId, db = pool) {
+    const { rows: [row] } = await db.query(`SELECT * FROM spec_board_revision_operations
+      WHERE note_id=$1 AND ($2::bigint IS NULL OR thread_id=$2) AND status='prepared'`, [noteId, threadId || null])
+    return operationOf(row)
+  }
+
+  function revisionLease (db, noteId) {
+    assertPublicationLock()
+    const lease = publicationScope.getStore()
+    if (lease?.db !== db || lease.noteId !== noteId) throw new Error('A current revision publication lease is required.')
+  }
+
+  async function prepareRevision (db, { noteId, threadId, version, operationId, actor, fingerprint, mutation }) {
+    revisionLease(db, noteId)
+    const prior = await revisionOperation(noteId, operationId, db)
+    if (prior) {
+      if (prior.fingerprint !== fingerprint || prior.actor.subject !== actor.subject || prior.threadId !== String(threadId)) {
+        throw fail(409, 'This operation was already used for a different revision.', 'review-replay-conflict')
+      }
+      return prior
+    }
+    const thread = await threadRow(db, noteId, threadId, true)
+    if (thread.revision_kind !== revisionKind || thread.note_id !== noteId) throw fail(404, 'Unknown revision request.')
+    if (thread.resolved || thread.version !== version) throw fail(409, 'The revision request changed. Reload it before submitting.', 'review-version')
+    if (await pendingRevision(noteId, null, db)) throw fail(409, 'Another revision submission is still being confirmed.', 'review-revision-pending')
+    const { rows: [saved] } = await db.query(`INSERT INTO spec_board_revision_operations
+      (note_id, thread_id, operation_id, actor, fingerprint, mutation) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
+    [noteId, threadId, operationId, actor, fingerprint, mutation])
+    return operationOf(saved)
+  }
+
+  async function finishRevision (db, { noteId, operationId, receipt }) {
+    revisionLease(db, noteId)
+    const operation = await revisionOperation(noteId, operationId, db)
+    if (!operation) throw fail(404, 'Unknown revision submission.')
+    if (operation.status === 'applied') return operation
+    if (operation.status !== 'prepared') throw fail(409, 'This revision submission was canceled.', 'review-state')
+    const { rows: [thread] } = await db.query(`UPDATE spec_board_review_threads SET version=version+1,updated_at=now(),
+      resolved=true,resolved_at=now(),resolved_by_subject=$3,resolved_by_login=$4,revision_disposition='incorporated'
+      WHERE note_id=$1 AND id=$2 AND NOT resolved AND revision_kind='revision-request' RETURNING *`,
+    [noteId, operation.threadId, operation.actor.subject, operation.actor.login])
+    if (!thread) throw fail(409, 'The revision request is no longer open.', 'review-state')
+    if (thread.amendment_proposal_id) {
+      await db.query(`UPDATE spec_board_feedback_proposals SET status='incorporated',version=version+1,decided_at=now(),changed_at=now()
+        WHERE id=$1 AND status IN ('pending','unplaced','dismissed')`, [thread.amendment_proposal_id])
+    }
+    const { rows: [event] } = await db.query(`INSERT INTO spec_board_review_events
+      (note_id,actor_subject,actor_login,action,thread_id,thread_version)
+      VALUES ($1,$2,$3,'resolve',$4,$5) RETURNING id`,
+    [noteId, operation.actor.subject, operation.actor.login, thread.id, thread.version])
+    const { rows: [saved] } = await db.query(`UPDATE spec_board_revision_operations SET status='applied',mutation=NULL,receipt=$3
+      WHERE note_id=$1 AND operation_id=$2 RETURNING *`, [noteId, operationId,
+      { ...receipt, threadId: String(thread.id), version: thread.version, eventId: String(event.id) }])
+    return operationOf(saved)
+  }
+
+  async function cancelRevision (db, { noteId, operationId }) {
+    revisionLease(db, noteId)
+    const { rows: [row] } = await db.query(`UPDATE spec_board_revision_operations SET status='canceled',mutation=NULL
+      WHERE note_id=$1 AND operation_id=$2 AND status='prepared' RETURNING *`, [noteId, operationId])
+    return operationOf(row)
+  }
+
+  async function recordBotRevisionRequests ({ client, noteId, namespace, actor, sourceHash, proposals, requestKey, validate }) {
+    const save = async db => {
+      await lock(db, noteId)
+      const fields = proposals.map(({ quote, replacement, rationale }) => ({ quote, replacement, rationale }))
+      if (!fields.length || fields.length > 10) throw fail(400, 'Submit between one and ten revision proposals.')
+      for (const proposal of fields) {
+        for (const [field, value] of Object.entries(proposal)) {
+          if (typeof value !== 'string' || value.length > { quote: 60000, replacement: 2000, rationale: 500 }[field] ||
+            /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(value)) {
+            throw fail(400, 'Invalid revision proposal.')
+          }
+          try { assertNoCredentials(value) } catch (error) {
+            if (error.code !== 'SENSITIVE_CONTENT') throw error
+            throw fail(422, error.message, 'review-sensitive-content')
+          }
+        }
+      }
+      const fingerprint = digest(JSON.stringify([namespace, sourceHash, fields]))
+      const fingerprintKey = 'revision-bot:' + fingerprint
+      const receiptKey = requestKey ? 'revision-bot-key:' + requestKey : fingerprintKey
+      const loadReceipt = async key => {
+        const { rows: [prior] } = await db.query(`SELECT request_hash,result FROM spec_board_review_requests
+          WHERE note_id=$1 AND actor_subject=$2 AND request_id=$3`, [noteId, actor.subject, key])
+        return prior
+      }
+      const saveReceipt = (key, result) => db.query(`INSERT INTO spec_board_review_requests
+        (note_id,actor_subject,request_id,request_hash,result) VALUES ($1,$2,$3,$4,$5)`,
+      [noteId, actor.subject, key, fingerprint, result])
+      const prior = await loadReceipt(receiptKey)
+      await validate(db, { replayed: !!prior && prior.request_hash === fingerprint })
+      if (prior && prior.request_hash !== fingerprint) throw fail(409, 'This request ID was already used for a different action.', 'review-replay-conflict')
+      if (prior) return { ...prior.result, written: !!requestKey && prior.result.written, replayed: true }
+      if (requestKey) {
+        const matching = await loadReceipt(fingerprintKey)
+        if (matching) {
+          const result = { ...matching.result, written: false }
+          await saveReceipt(receiptKey, result)
+          return result
+        }
+      }
+      const requestIds = []
+      for (const proposal of new Map(fields.map(item => [JSON.stringify(item), item])).values()) {
+        const { rows: [thread] } = await db.query(`INSERT INTO spec_board_review_threads
+          (note_id,starter_subject,starter_login,starter_kind,revision_kind,revision_base_hash,revision_proposal)
+          VALUES ($1,$2,$3,'automation','revision-request',$4,$5) RETURNING id`,
+        [noteId, actor.subject, actor.login, sourceHash, proposal])
+        await db.query('INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES ($1,$2,$3)',
+          [thread.id, noteId, namespace])
+        const excerpt = proposal.quote.length > 4000 ? proposal.quote.slice(0, 4000) + '\n[Quote continues in the proposal.]' : proposal.quote
+        const body = `Revision suggested\n\n${proposal.rationale}\n\nCurrent wording\n${excerpt}\n\nProposed wording\n${proposal.replacement}`
+        const { rows: [message] } = await db.query(`INSERT INTO spec_board_review_messages
+          (note_id,thread_id,actor_subject,actor_login,actor_kind,body) VALUES ($1,$2,$3,$4,'automation',$5) RETURNING id`,
+        [noteId, thread.id, actor.subject, actor.login, body])
+        await db.query(`INSERT INTO spec_board_review_events
+          (note_id,actor_subject,actor_login,actor_kind,action,thread_id,message_id,thread_version)
+          VALUES ($1,$2,$3,'automation','thread',$4,$5,1)`, [noteId, actor.subject, actor.login, thread.id, message.id])
+        requestIds.push(String(thread.id))
+      }
+      const result = { written: requestIds.length > 0, requestIds }
+      await saveReceipt(fingerprintKey, result)
+      if (receiptKey !== fingerprintKey) await saveReceipt(receiptKey, result)
+      return result
+    }
+    return client ? save(client) : tx(save)
+  }
+
   async function recordAmendment (db, proposal, validate) {
     const { id, targetNote, targetNamespace, botName, anchor, quote, amendment, rationale } = proposal
     await lock(db, targetNote)
-    await validate()
+    const validation = await validate()
+    const typed = validation?.revisionRequest ?? proposal.revisionRequest ?? false
+    const baseHash = validation?.baseSourceHash || proposal.sourceNoteHash || null
     const signature = digest(JSON.stringify([anchor, quote, amendment, rationale]))
-    const { rows: [existing] } = await db.query('SELECT id,resolved,version,amendment_hash FROM spec_board_review_threads WHERE amendment_proposal_id=$1 FOR UPDATE', [id])
-    if (existing && (existing.resolved || existing.amendment_hash === signature)) return existing
+    const { rows: [existing] } = await db.query(`SELECT id,resolved,version,amendment_hash,revision_kind
+      FROM spec_board_review_threads WHERE amendment_proposal_id=$1 FOR UPDATE`, [id])
+    if (existing && (existing.resolved || (existing.amendment_hash === signature && (!typed || existing.revision_kind === revisionKind)))) return existing
+    if (existing && await pendingRevision(targetNote, existing.id, db)) {
+      throw fail(409, 'A revision submission is still being confirmed.', 'review-revision-pending')
+    }
+    const fields = typed || existing?.revision_kind === revisionKind ? { quote, replacement: amendment, rationale, anchor } : null
+    if (fields) for (const value of Object.values(fields)) assertNoCredentials(value)
     const actor = botName || 'Implementation review'
     const subject = botName ? 'automation:' + botName : 'automation:implementation-review'
     let thread
     if (existing) {
-      const updated = await db.query('UPDATE spec_board_review_threads SET amendment_hash=$2,version=version+1,updated_at=now() WHERE id=$1 RETURNING id,version,resolved', [existing.id, signature])
+      const updated = await db.query(`UPDATE spec_board_review_threads SET amendment_hash=$2,version=version+1,updated_at=now(),
+        revision_kind=CASE WHEN $3 THEN 'revision-request' ELSE revision_kind END,
+        revision_proposal=CASE WHEN $3 OR revision_kind='revision-request' THEN $4 ELSE revision_proposal END,
+        revision_base_hash=COALESCE(revision_base_hash,$5)
+        WHERE id=$1 RETURNING id,version,resolved,revision_kind`, [existing.id, signature, typed, fields, baseHash])
       thread = updated.rows[0]
+      if (existing.amendment_hash === signature) return thread
     } else {
       const inserted = await db.query(`INSERT INTO spec_board_review_threads
-        (note_id,starter_subject,starter_login,starter_kind,amendment_proposal_id,amendment_hash)
-        VALUES($1,$2,$3,'automation',$4,$5) RETURNING id,version,resolved`, [targetNote, subject, actor, id, signature])
+        (note_id,starter_subject,starter_login,starter_kind,amendment_proposal_id,amendment_hash,revision_kind,revision_base_hash,revision_proposal)
+        VALUES($1,$2,$3,'automation',$4,$5,$6,$7,$8) RETURNING id,version,resolved,revision_kind`,
+      [targetNote, subject, actor, id, signature, typed ? revisionKind : 'general', baseHash, fields])
       thread = inserted.rows[0]
       await db.query('INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES($1,$2,$3)', [thread.id, targetNote, targetNamespace])
     }
@@ -519,9 +717,22 @@ function createReviewStore (pool) {
       const { rows: [row] } = await db.query("SELECT pg_try_advisory_lock(hashtext('specdoc-review'), hashtext($1)) AS locked", [noteId])
       locked = row.locked
       if (!locked) throw fail(409, 'Review discussion or publication is busy. Try again shortly.', 'review-busy')
-      return await publicationScope.run(lease.signal, async () => {
+      return await publicationScope.run({ noteId, db, signal: lease.signal }, async () => {
         assertPublicationLock()
-        const result = await task({ signal: lease.signal })
+        const transaction = async run => {
+          assertPublicationLock()
+          await db.query('BEGIN')
+          try {
+            const outcome = await run(db)
+            assertPublicationLock()
+            await db.query('COMMIT')
+            return outcome
+          } catch (error) {
+            await db.query('ROLLBACK').catch(() => {})
+            throw error
+          }
+        }
+        const result = await task({ signal: lease.signal, transaction, assertHeld: assertPublicationLock })
         assertPublicationLock()
         return result
       })
@@ -575,7 +786,8 @@ function createReviewStore (pool) {
   }
 
   return { migrate, admit, mutate, read, context, status, openCount, upsertFinding, findingEvidence, recordAmendment, recordApproval, recordRoundEnded,
-    readApprovalReceipt, saveApprovalReceipt, lockReview: lock, withPublicationLock, cleanup }
+    readApprovalReceipt, saveApprovalReceipt, lockReview: lock, withPublicationLock, cleanup,
+    revisionRequestCount, revisionThread, revisionOperation, pendingRevision, prepareRevision, finishRevision, cancelRevision, recordBotRevisionRequests }
 }
 
 module.exports = { createReviewStore, fail, digest, assertPublicationLock }

@@ -225,7 +225,7 @@ through the editor review api.
 
 | action | payload |
 | --- | --- |
-| `thread` | `body`, `requestId` |
+| `thread` | `body`, `requestId`, optional `kind: "revision-request"` |
 | `reply` | `threadId`, `version`, `body`, `requestId` |
 | `resolve`, `reopen` | `threadId`, `version`, `requestId` |
 | `summarize` | `sourceHash`, `requestId` |
@@ -255,6 +255,14 @@ new request id.
 can add or reopen threads on a locked or approved spec. review reads include
 `discussionRestricted` for this state; it does not identify the current caller's
 role.
+
+Omitting `kind` starts an ordinary discussion. When
+`permissions.canRequestRevision` is true, the owner, a project approver, or
+a board administrator can request a revision. Review reads expose
+`openRevisionRequests`, `firstRevisionRequest`, and the request's kind and
+disposition. Dismissing a request uses the versioned `resolve` action and
+leaves the note unchanged. The owner can preview and confirm a change in the
+board at `/revision/<noteId>/<threadId>`.
 
 only the spec owner, project approvers and board admins can generate summaries.
 generation checks the current source and permissions again before accepting a
@@ -287,21 +295,30 @@ not meant for use from a browser.
 |---|---|---|
 | `GET /api/bot/notes/<id>` | | `id`, `title`, `namespace`, `status`, raw `content`, its `hash`, and `threads` (`id`, `author`, `text` of each open thread) |
 | `POST .../comments` | `expectedHash`, `comments: [{ quote?, text }]` | `written`, `hash` |
-| `POST .../suggestions` | `expectedHash`, `suggestions: [{ quote, replacement, rationale }]` | `written`, `placed`, `unanchored`, `hash` |
+| `POST .../suggestions` | `expectedHash`, `suggestions: [{ quote, replacement, rationale }]` | `written`, `placed`, `unanchored`, `hash`, and for sealed notes `revisionRequests`, `revisionRequestIds` |
 | `POST .../replies` | `expectedHash`, `thread`, `text` | `written`, `hash` |
 
 each write takes 1 to 10 items. text and rationale are limited to 500
 characters, a replacement to 2000, and the request body to 64KB. a
-suggestion whose quote is no longer in the note is added as a comment
-instead, and counts as `unanchored`. repeating a write the note already
-holds returns `written: false`. a stale `expectedHash`, or a note the editor
-is in the middle of changing, gets a 409. reconcile a stale hash before
-submitting a new operation; a lost response must be recovered with its original
-key and payload, as described under [durable mutation receipts](#durable-mutation-receipts).
-comments and replies on an approved spec also get a 409, since only a
-suggestion can reopen one. other errors: 401 for a missing, revoked or
-disabled token; 404 for a note outside the bot's projects or a thread id
-that is not open; 429 above 20 writes per 10 seconds from one address.
+suggestion on an editable draft or review whose quote is no longer present
+is added as an inline comment and counts as `unanchored`. suggestions on
+approved or implemented specs instead open threads in **Discussion** when
+board sign-in and editor integration are configured. Otherwise those specs
+keep the inline suggestion workflow. The
+response counts them in `revisionRequests` and returns their thread IDs in
+`revisionRequestIds`. Both inline counts are zero and the note hash stays
+unchanged. The suggestion is not accepted until the owner submits changed
+wording. The inline reply endpoint only accepts CriticMarkup thread IDs.
+
+An unkeyed repeat returns `written: false` without another thread. Replaying
+a keyed operation returns its original receipt.
+A stale `expectedHash` or busy editor returns 409. Recover a lost response
+using its original key and payload as described under
+[durable mutation receipts](#durable-mutation-receipts). Comments and inline
+replies on approved or implemented specs also return 409. Other errors
+include 401 for a missing, revoked or disabled token, 404 for a note outside
+the bot's projects or a thread that is not open, and 429 above 20 writes per
+10 seconds from one address.
 
 ## personal access tokens
 

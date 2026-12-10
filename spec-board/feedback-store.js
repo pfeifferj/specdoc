@@ -431,17 +431,29 @@ function createFeedbackStore (pool, recordAmendment = null) {
     audit: row.audit
   })
 
-  // Proposals wait here until the note is quiet and closed; the tick places
-  // them as suggestions. A job that lost its source keeps its rows parked.
-  async function queued (limit = 20, { withEvidence = true, sources = null, visibleTargets = null } = {}) {
+  async function queued (limit = 20, { withEvidence = true, sources = null, visibleTargets = null, placementOnly = false } = {}) {
     const { rows } = await pool.query(`${select(withEvidence)}
       WHERE p.status = 'pending' AND NOT p.stale AND p.payload IS NOT NULL AND j.available AND p.source_hash=j.current_hash AND p.target_namespace=j.namespace
         AND ($2::jsonb IS NULL OR EXISTS (SELECT 1 FROM jsonb_to_recordset($2) AS s(namespace text,repo text)
           WHERE s.namespace=j.namespace AND s.repo=j.repo))
         AND ($3::text[] IS NULL OR p.target_note=ANY($3))
+        ${recordAmendment && placementOnly ? "AND t.revision_kind IS DISTINCT FROM 'revision-request'" : ''}
       ORDER BY ${recordAmendment ? '(t.id IS NULL) DESC,' : ''}p.id LIMIT $1`,
     [Math.max(1, Math.min(200, limit)), sources && JSON.stringify(sources), visibleTargets])
     return rows.map(proposalOf)
+  }
+
+  async function revisionSources ({ after, sources, visibleTargets }) {
+    if (!recordAmendment || !sources.length || !visibleTargets.length) return []
+    const { rows } = await pool.query(`SELECT j.* FROM spec_board_feedback_jobs j
+      WHERE j.id>$1 AND j.available AND EXISTS (SELECT 1 FROM jsonb_to_recordset($2) AS s(namespace text,repo text)
+        WHERE s.namespace=j.namespace AND s.repo=j.repo)
+        AND EXISTS (SELECT 1 FROM spec_board_feedback_proposals p
+          JOIN spec_board_review_threads t ON t.amendment_proposal_id=p.id
+          WHERE p.job_id=j.id AND p.target_note=ANY($3::text[]) AND p.status='pending' AND NOT p.stale
+            AND p.source_hash=j.current_hash AND t.revision_kind='revision-request' AND NOT t.resolved)
+      ORDER BY j.id LIMIT 10`, [after, JSON.stringify(sources), visibleTargets])
+    return rows.map(jobOf)
   }
 
   async function linkPending (proposal) {
@@ -474,6 +486,7 @@ function createFeedbackStore (pool, recordAmendment = null) {
       // Resolution locks its thread before the proposal. Use the same order and leave busy work queued.
       const { rows: threads } = await db.query(`SELECT amendment_proposal_id AS id FROM spec_board_review_threads
         WHERE note_id=$1 AND amendment_proposal_id=ANY($2::bigint[]) AND NOT resolved
+          AND revision_kind IS DISTINCT FROM 'revision-request'
         ORDER BY id FOR SHARE SKIP LOCKED`, [noteId, proposals.map(p => p.id)])
       if (!threads.length) return false
       const { rows } = await db.query(`SELECT p.id FROM spec_board_feedback_proposals p
@@ -539,7 +552,8 @@ function createFeedbackStore (pool, recordAmendment = null) {
 
   return { migrate, settings, toggle, scan, saveScan, enqueue, due, defer, finish, waitForMerge, fail, saveEvidence,
     unavailable, parkOversized, prepareAnalysis, analysisExists, takeBatch, batchCurrent, cancelBatch, advanceBatch, recordAnalysis,
-    linkPending: recordAmendment ? linkPending : null, placePending: recordAmendment ? placePending : null, queued, markPlaced, status, problems, cleanup }
+    linkPending: recordAmendment ? linkPending : null, placePending: recordAmendment ? placePending : null,
+    queued, revisionSources, markPlaced, status, problems, cleanup }
 }
 
 module.exports = { createFeedbackStore }

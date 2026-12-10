@@ -85,7 +85,7 @@ function createOperations ({ db, mutate }) {
     }
   }
 
-  async function run ({ actor, key, requestFingerprint, noteId, endpoint, authorize, prepare }) {
+  async function run ({ actor, key, requestFingerprint, noteId, endpoint, authorize, prepare, transactionalPrepare = false }) {
     if (!validKey(key)) throw fail(400, 'Idempotency-Key must be a UUID')
     key = key.toLowerCase()
     return locked(actor, key, async (client, checkLock) => {
@@ -98,14 +98,21 @@ function createOperations ({ db, mutate }) {
         if (row.fingerprint !== requestFingerprint) throw fail(409, 'Operation key was used for another request')
         checkExpired(row)
       } else {
-        const prepared = await prepare(client)
-        checkLock()
-        const { rows: [created] } = await client.query(`INSERT INTO spec_board_operations
-          (actor,key,fingerprint,note_id,note_uuid,endpoint,prepared,expires_at)
-          SELECT $1,$2,$3,shortid,id,$5,$6,$7 FROM "Notes" WHERE shortid=$4
-          RETURNING *`, [actor, key, requestFingerprint, noteId, endpoint, prepared, new Date(Date.now() + RETENTION_MS)])
-        if (!created) throw fail(404, 'Unknown spec')
-        row = created
+        if (transactionalPrepare) await client.query('BEGIN')
+        try {
+          const prepared = await prepare(client)
+          checkLock()
+          const { rows: [created] } = await client.query(`INSERT INTO spec_board_operations
+            (actor,key,fingerprint,note_id,note_uuid,endpoint,prepared,expires_at)
+            SELECT $1,$2,$3,shortid,id,$5,$6,$7 FROM "Notes" WHERE shortid=$4
+            RETURNING *`, [actor, key, requestFingerprint, noteId, endpoint, prepared, new Date(Date.now() + RETENTION_MS)])
+          if (!created) throw fail(404, 'Unknown spec')
+          if (transactionalPrepare) await client.query('COMMIT')
+          row = created
+        } catch (error) {
+          if (transactionalPrepare) await client.query('ROLLBACK').catch(() => {})
+          throw error
+        }
       }
       if (row.status != null) return { status: row.status, result: row.result, replayed: true }
       checkLock()

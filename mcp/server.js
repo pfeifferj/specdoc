@@ -165,8 +165,10 @@ const noteText = n => [
 ].join('\n')
 
 const writeText = r => [
-  r.written ? 'written' : 'nothing new to write, the note already holds it',
-  r.placed !== undefined ? `suggestions placed: ${r.placed}, unanchored (left as comments): ${r.unanchored}` : null,
+  r.written ? 'written' : r.revisionRequests !== undefined ? 'no new revision requests' : 'nothing new to write, the note already holds it',
+  r.revisionRequests !== undefined
+    ? `revision requests: ${r.revisionRequests}${r.revisionRequestIds?.length ? ' (Discussion: ' + r.revisionRequestIds.join(', ') + ')' : ''}`
+    : r.placed !== undefined ? `suggestions placed: ${r.placed}, unanchored (left as comments): ${r.unanchored}` : null,
   `expected_hash: ${r.hash}`
 ].filter(Boolean).join('\n')
 
@@ -196,7 +198,7 @@ function registerWrites (server, ctx, run, token, allowedNotes) {
     }
   }, run(write('comments', a => ({ comments: a.comments }))))
   server.registerTool('suggest_edit', {
-    description: `Propose replacements for quoted text as suggestions a human accepts or rejects, each with a rationale thread. Reopens review on an approved spec. ${HASH}.`,
+    description: `Propose replacements for quoted text as suggestions a human accepts or rejects, each with a rationale thread. Opens revision requests in Discussion on approved or implemented specs without editing the note. ${HASH}.`,
     inputSchema: {
       id: z.string().min(1).describe(NOTE),
       expected_hash: z.string().regex(/^[a-f0-9]{64}$/).describe(HASH),

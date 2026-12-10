@@ -157,6 +157,11 @@ async function main () {
     assert.throws(() => actorOf(invalid), { status: 401 })
   }
   const parsed = actionInput('thread', input)
+  const routed = actionInput('thread', { ...input, kind: 'revision-request' })
+  assert.equal(routed.payload.kind, 'revision-request')
+  assert.notEqual(routed.requestHash, parsed.requestHash)
+  assert.throws(() => actionInput('thread', { ...input, kind: 'approval' }), { status: 400 })
+  assert.throws(() => actionInput('resolve', { requestId, kind: 'revision-request', threadId: '1', version: 1 }), { status: 400 })
   assert.equal(actionInput('resolve', { threadId: '1', version: 1, requestId, recover: true }).payload.recover, true)
   assert.throws(() => actionInput('resolve', { threadId: '1', version: 1, requestId, recover: false }), { status: 400 })
   for (const body of ['-----BEGIN PRIVATE KEY-----', 'ghp_' + 'a'.repeat(36), 'AKIA' + 'A'.repeat(16)]) {
