@@ -497,6 +497,38 @@ async function main () {
     await f.tick()
     assert.deepStrictEqual(marks, [[['7'], 'unplaced']], 'a retired target parks its proposals')
   }
+  {
+    const f = fixture()
+    f.dormant = true
+    const base = { targetNote: 'note', targetNamespace: 'o/specs', sourceRepo: 'o/app', job: { repo: 'o/app', number: 9 } }
+    f.store.queued = async (_, options) => {
+      assert.equal(options.placementOnly, true)
+      return [{ ...base, id: '7' }, { ...base, id: '8', discussionId: '32' }]
+    }
+    const linked = []
+    f.store.linkPending = async p => { linked.push(p.id); return { id: p.discussionId || '31', revision_kind: 'revision-request' } }
+    f.deps.revisionRequestTarget = (spec, state) => spec.statusIdx >= 3 || Boolean(state.implemented_at)
+    f.deps.applyProposals = () => assert.fail('a sealed feedback request must not be placed inline')
+    await f.tick()
+    assert.deepEqual(linked, ['7', '8'], 'backfill missing discussions and upgrade an existing linked discussion in place')
+  }
+  {
+    const f = fixture()
+    f.dormant = true
+    f.privateSource = true
+    const cursors = []
+    const unavailable = []
+    f.store.revisionSources = async options => {
+      cursors.push(options.after)
+      return options.after === '0' ? [{ id: '6', repo: 'o/app', namespace: 'o/specs' }] : []
+    }
+    f.store.unavailable = async job => unavailable.push(job.id)
+    f.deps.applyProposals = () => assert.fail('source revalidation must not place proposals')
+    await f.tick()
+    assert.deepEqual(unavailable, ['6'], 'hide linked source evidence when its repository stops being public')
+    await f.tick()
+    assert.deepEqual(cursors, ['0', '6'], 'advance through source jobs in bounded pages')
+  }
   for (const blocked of ['none', 'removed repo', 'private source', 'private target', 'unavailable source', 'request budget', 'hidden note', 'revoked proposal']) {
     const f = fixture()
     f.dormant = true

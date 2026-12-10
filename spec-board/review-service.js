@@ -3,6 +3,8 @@ const { assertNoCredentials } = require('./sensitive-content')
 const { normalizeFinding } = require('./generated-findings')
 
 const MAX_BODY = 8000
+const revisionKind = 'revision-request'
+const projectBound = thread => !!thread.amendment || thread.kind === revisionKind
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, stable(value[key])])) : value
 const publicPermission = value => value == null || ['freely', 'editable', 'locked'].includes(value)
@@ -28,11 +30,15 @@ function actorOf (actor) {
 function actionInput (action, input) {
   if (!['thread', 'reply', 'resolve', 'reopen'].includes(action)) throw fail(400, 'Unknown review action.')
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw fail(400, 'Invalid review payload.')
-  const allowed = action === 'thread' ? ['body', 'requestId'] : action === 'reply'
+  const allowed = action === 'thread' ? ['body', 'requestId', 'kind'] : action === 'reply'
     ? ['threadId', 'version', 'body', 'requestId'] : ['threadId', 'version', 'requestId', ...(action === 'resolve' ? ['recover'] : [])]
   if (Object.keys(input).some(key => !allowed.includes(key))) throw fail(400, 'Unknown review payload field.')
   if (typeof input.requestId !== 'string' || !/^[\w-]{16,128}$/.test(input.requestId)) throw fail(400, 'A request ID of 16 to 128 letters, digits, underscores or hyphens is required.')
   const payload = { requestId: input.requestId }
+  if (Object.hasOwn(input, 'kind')) {
+    if (input.kind !== revisionKind) throw fail(400, 'Unknown discussion kind.')
+    payload.kind = input.kind
+  }
   if (input.recover != null) {
     if (input.recover !== true) throw fail(400, 'Recovery must be explicitly requested.')
     payload.recover = true
@@ -96,7 +102,7 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
     const actor = actorOf(who)
     const { payload, requestHash } = actionInput(action, input)
     await store.admit(actor)
-    const authorization = await prepareAuthorize({ actor, action, noteId })
+    const authorization = await prepareAuthorize({ actor, action, noteId, payload })
     let current
     let sources = []
     const result = await store.mutate({ noteId, actor, action, payload, requestHash,
@@ -115,7 +121,7 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
           if (payload.recover && association.noteId !== noteId && association.namespace && item.namespace !== association.namespace) {
             item = { id: association.noteId, namespace: association.namespace, unavailable: true }
           }
-          if (thread?.amendment && association.namespace !== current.namespace) {
+          if (thread && projectBound(thread) && association.namespace !== current.namespace) {
             if (!payload.recover) throw fail(409, 'The amendment belongs to a previous project for this spec.', 'review-context-restricted')
             item = { id: association.noteId, namespace: current.namespace, unavailable: true }
           }
@@ -124,11 +130,11 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
         for (const item of sources) {
           if (item.namespace !== current.namespace) throw fail(409, 'A shared discussion includes an unavailable source.', 'review-context-restricted')
           if (!await authorize({ actor, action, source: item,
-            sources, thread, db, authorization, replayed, recovery: !!payload.recover })) {
+            sources, thread, db, authorization, payload, replayed, recovery: !!payload.recover })) {
             throw fail(403, 'You cannot perform this discussion action.')
           }
         }
-        return { namespace: current.namespace }
+        return { namespace: current.namespace, ...(payload.kind === revisionKind ? { baseSourceHash: sourceDTO(current).contentHash } : {}) }
       } })
     if (!result.replayed) {
       try { await notify({ ...result, actor, body: payload.body || null, source: sourceDTO(current),
@@ -165,7 +171,7 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
       const associated = []
       for (const item of thread.associations || [{ noteId: current.id }]) associated.push(await accessible(item.noteId))
       const restricted = associated.some(item => !item || item.namespace !== current.namespace) ||
-        (!!thread.amendment && thread.associations.some(a => a.namespace !== current.namespace))
+        (projectBound(thread) && thread.associations.some(a => a.namespace !== current.namespace))
       visibility.push([thread.id, thread.version, thread.resolved, restricted])
       if (restricted) {
         if (contextOnly) continue
@@ -196,11 +202,12 @@ function createReviewService ({ store, loadSource, authorize, prepareAuthorize =
       let allowed = true
       for (const association of check.associations) {
         const item = await accessible(association.noteId)
-        if (!item || item.namespace !== current.namespace || (check.amendment && association.namespace !== current.namespace)) allowed = false
+        if (!item || item.namespace !== current.namespace || (projectBound(check) && association.namespace !== current.namespace)) allowed = false
       }
       if (allowed) restricted.delete(check.id)
       visibleThreadStates.push({ id: check.id, version: check.version, resolved: check.resolved, restricted: !allowed,
-        ...(allowed && check.amendment ? { amendment: check.amendment } : {}) })
+        ...(allowed && check.amendment ? { amendment: check.amendment } : {}),
+        ...(allowed && check.kind ? { kind: check.kind, disposition: check.disposition } : {}) })
     }
     for (const thread of threads) if (thread.restricted) restricted.add(thread.id)
     const { visibleThreads, visibilityChecks, ...data } = result

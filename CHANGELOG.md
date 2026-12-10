@@ -4,6 +4,10 @@
 
 ### changes
 
+- request revisions on approved or implemented specs without unlocking them
+  or making approvals stale. the owner can preview and submit the change for
+  review, or dismiss the request without editing the spec.
+
 - code-review amendments open discussions on their target specs as soon as
   a review finishes. open amendments appear on board cards and block
   publication and checkpoints containing the spec. the editor links to the

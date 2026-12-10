@@ -40,8 +40,11 @@ async function main () {
     await db.query(`INSERT INTO "Notes" VALUES ($1,'first','Corrected first','editable',now()),($2,'other','Corrected other','editable',now()),($3,'untouched','Unchanged','editable',now())`, [first, other, untouched])
     await db.query('INSERT INTO "Revisions" VALUES($1,$2,$3,$3),($4,$5,$3,$3)', [crypto.randomUUID(), first, sensitive, crypto.randomUUID(), untouched])
     await db.query('INSERT INTO "PublicOperations" VALUES($1,$2,$3)', [crypto.randomUUID(), first, JSON.stringify({ title: sensitive })])
-    const thread = (await db.query(`INSERT INTO spec_board_review_threads(note_id,starter_subject,starter_login)
-      VALUES('first','42','reviewer') RETURNING id`)).rows[0].id
+    const thread = (await db.query(`INSERT INTO spec_board_review_threads(note_id,starter_subject,starter_login,revision_kind,revision_proposal)
+      VALUES('first','42','reviewer','revision-request',$1) RETURNING id`, [{ quote: sensitive, replacement: sensitive, rationale: sensitive }])).rows[0].id
+    const revisionOperationId = crypto.randomUUID()
+    await db.query(`INSERT INTO spec_board_revision_operations(operation_id,note_id,thread_id,actor,fingerprint,mutation)
+      VALUES($1,'first',$2,'{"subject":"42","login":"reviewer"}',$3,$4)`, [revisionOperationId, thread, bodyHash, { content: sensitive }])
     await db.query(`INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES($1,'first','team/specs')`, [thread])
     const message = (await db.query(`INSERT INTO spec_board_review_messages(note_id,thread_id,actor_subject,actor_login,body)
       VALUES('first',$1,'42','reviewer',$2) RETURNING *`, [thread, sensitive])).rows[0]
@@ -175,6 +178,9 @@ async function main () {
     assert.deepEqual((await db.query('SELECT title,line FROM spec_board_notifications')).rows,
       [{ title: 'untouched', line: 'untouched' }], 'the surviving notification must not contain shared sensitive text')
     assert.equal((await db.query('SELECT result FROM "PublicOperations"')).rows[0].result, null)
+    assert.equal((await db.query('SELECT revision_proposal FROM spec_board_review_threads WHERE id=$1', [thread])).rows[0].revision_proposal, null)
+    assert.deepEqual((await db.query('SELECT mutation,receipt,status FROM spec_board_revision_operations WHERE operation_id=$1', [revisionOperationId])).rows[0],
+      { mutation: null, receipt: null, status: 'canceled' })
     assert.deepEqual((await db.query('SELECT prepared,result,expired FROM spec_board_operations')).rows[0], { prepared: null, result: null, expired: true })
     assert.equal((await db.query('SELECT payload FROM spec_board_feedback_proposals')).rows[0].payload, null)
     assert.equal((await record('post-redaction')).stored, true)

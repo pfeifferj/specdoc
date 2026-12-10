@@ -132,6 +132,9 @@ function botRoute (req, res, u) {
     botCalls.push({ method: req.method, path: u.pathname, body })
     if (!body) return res.end(JSON.stringify(botNote))
     if (body.expectedHash !== botNote.hash) { res.statusCode = 409; return res.end(JSON.stringify({ error: 'the note changed since it was read; read it again and retry' })) }
+    if (body.suggestions?.[0]?.quote === 'Sealed text.') {
+      return res.end(JSON.stringify({ written: true, placed: 0, unanchored: 0, revisionRequests: 1, revisionRequestIds: ['12'], hash: botNote.hash }))
+    }
     res.end(JSON.stringify({ written: true, placed: 1, unanchored: 0, hash: 'b'.repeat(64) }))
   })
 }
@@ -424,6 +427,9 @@ async function main () {
       assert.match(r.content[0].text, /written\nsuggestions placed: 1, unanchored \(left as comments\): 0\nexpected_hash: b{64}$/)
       assert.deepStrictEqual(botCalls.pop(), { method: 'POST', path: '/api/bot/notes/eee/suggestions',
         body: { expectedHash: 'a'.repeat(64), suggestions: [{ quote: 'Text.', replacement: 'Prose.', rationale: 'clearer' }] } })
+      r = await bot.callTool({ name: 'suggest_edit', arguments: { id: 'eee', expected_hash: 'a'.repeat(64), edits: [{ quote: 'Sealed text.', replacement: 'Prose.', rationale: 'clearer' }] } })
+      assert.match(r.content[0].text, /written\nrevision requests: 1 \(Discussion: 12\)\nexpected_hash: a{64}$/)
+      assert.equal(botCalls.pop().body.suggestions[0].quote, 'Sealed text.')
       r = await bot.callTool({ name: 'reply', arguments: { id: 'eee', expected_hash: 'c'.repeat(64), thread: 'comment-1', text: 'because' } })
       assert.strictEqual(r.isError, true)
       assert.match(r.content[0].text, /error: 409: the note changed since it was read; read it again and retry$/)

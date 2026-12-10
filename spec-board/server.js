@@ -26,6 +26,7 @@ const { migrateNotifications, visibleNotifications, insertNotifications } = requ
 const { createEditorClient, contentHash } = require('./editor-client')
 const { editorNoteEtag } = require('./editor-note-etag')
 const { createAdminEditService } = require('./admin-edit')
+const { createRevisionRequestService } = require('./revision-request')
 const adminCli = require('./admin-cli')
 const publicOperations = require('./public-operations')
 const { createLifecycle } = require('./lifecycle')
@@ -192,6 +193,7 @@ const mailer = EMAIL_ENABLED
 const OAUTH_CLIENT_ID = process.env.BOARD_OAUTH_CLIENT_ID
 const OAUTH_CLIENT_SECRET = process.env.BOARD_OAUTH_CLIENT_SECRET
 const SETTINGS_ENABLED = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET && SESSION_SECRET && /^https?:\/\//.test(SPEC_BOARD_BASE_URL))
+const REVISION_REQUESTS_ENABLED = !!(SETTINGS_ENABLED && EDITOR_SECRET)
 if ((OAUTH_CLIENT_ID || OAUTH_CLIENT_SECRET) && !SETTINGS_ENABLED) console.warn('settings disabled: set BOARD_OAUTH_CLIENT_ID, BOARD_OAUTH_CLIENT_SECRET, and SESSION_SECRET')
 // Administrator authority follows immutable GitHub account IDs.
 const BOARD_ADMINS = principals(process.env.BOARD_ADMIN_IDS) || []
@@ -724,6 +726,7 @@ function specSummary (s, state) {
     changed: s.changed,
     comments: s.comments,
     openDiscussions: s.openDiscussions || 0,
+    ...(s.openRevisionRequests ? { openRevisionRequests: s.openRevisionRequests, firstRevisionRequest: s.firstRevisionRequest } : {}),
     suggestions: s.suggestions,
     pr: st.pr_number || null,
     prState: st.pr_state || null,
@@ -809,6 +812,7 @@ function noteRecord (id, specs, state) {
     openDiscussions: s.openDiscussions || 0,
     discussionBlocksPublication: true,
     ...(s.openAmendments !== undefined ? { openAmendments: s.openAmendments, firstAmendment: s.firstAmendment } : {}),
+    ...(s.openRevisionRequests !== undefined ? { openRevisionRequests: s.openRevisionRequests, firstRevisionRequest: s.firstRevisionRequest } : {}),
     relationIssues: s.relationIssues || [],
     // Approvers whose approval the text has moved past, and where to see it.
     stale: s.staleApprovals || [],
@@ -1088,9 +1092,11 @@ function render (buckets, q, ns, planning = {}) {
       const dated = changed && Number.isFinite(changed.getTime())
       const staleAge = dated ? `${Math.round((Date.now() - changed.getTime()) / 86400000)} days` : `over ${STALE_DAYS} days`
       const open = c.comments + c.suggestions + (c.openDiscussions || 0)
-      const general = (c.openDiscussions || 0) - (c.openAmendments || 0)
+      const revisions = c.openRevisionRequests || 0
+      const general = (c.openDiscussions || 0) - (c.openAmendments || 0) - revisions + (c.openAmendmentRevisions || 0)
       const openTitle = [c.comments && `${c.comments} comment thread${c.comments === 1 ? '' : 's'}`,
         general > 0 && `${general} general discussion${general === 1 ? '' : 's'}`,
+        revisions > 0 && `${revisions} revision request${revisions === 1 ? '' : 's'}`,
         c.openAmendments && `${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}`,
         c.suggestions && `${c.suggestions} suggestion${c.suggestions === 1 ? '' : 's'}`].filter(Boolean).join(', ')
       const relationIssues = c.relationIssues || []
@@ -1102,7 +1108,8 @@ function render (buckets, q, ns, planning = {}) {
       }).join('')}</ul><a href="${esc(c.url)}" target="_blank" rel="noopener">Open spec</a></details>`
       const review = [
         relationWarning,
-        c.openAmendments && `<a class="badge blocking" href="${esc(c.url)}#discussion${c.openAmendments === 1 ? '-' + esc(c.firstAmendment) : ''}">${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}</a>`,
+        revisions > 0 && `<a class="badge blocking" href="${esc(c.url)}#discussion${revisions === 1 ? '-' + esc(c.firstRevisionRequest) : ''}">Revision requested${revisions === 1 ? '' : ' (' + revisions + ')'}</a>`,
+        !revisions && c.openAmendments && `<a class="badge blocking" href="${esc(c.url)}#discussion${c.openAmendments === 1 ? '-' + esc(c.firstAmendment) : ''}">${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}</a>`,
         open > 0 && `<span class="badge${col.tag === 'approved' ? ' blocking' : ''}" title="${esc(openTitle)}. Resolve before publication.">${open} unresolved</span>`,
         c.stale && `<span class="badge warning" title="No change for ${esc(staleAge)}">Stale</span>`,
         moved && `<a class="changed" href="/changes/${esc(c.id)}" title="The text changed after ${esc(c.staleApprovals.join(', '))} approved it">changed since ${moved} approval${moved === 1 ? '' : 's'}</a>`,
@@ -1156,7 +1163,7 @@ function render (buckets, q, ns, planning = {}) {
       const meta = [...tags, ...links,
         `<span${c.editor && c.editor !== c.author ? ` title="Last edited by ${esc(c.editor)}"` : ''}>${c.author ? esc(c.author) : 'No author'}</span>`,
         date].filter(Boolean).join('')
-      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}"${c.openAmendments ? ' data-amendment' : ''}>
+      return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}"${(c.openAmendments || revisions) ? ' data-amendment' : ''}>
         <h3><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
         ${review ? `<div class="review-state">${review}</div>` : ''}
         <div class="card-meta">${meta}</div>
@@ -1164,7 +1171,7 @@ function render (buckets, q, ns, planning = {}) {
       </article>`
     }).join('')
     const impl = i === IMPLEMENTED_IDX
-    return `<section class="col${impl ? ' implemented' : ''}" data-status="${col.tag}" aria-labelledby="stage-${col.tag}"${impl && !buckets[i].some(card => card.openAmendments) ? ' hidden' : ''}>
+    return `<section class="col${impl ? ' implemented' : ''}" data-status="${col.tag}" aria-labelledby="stage-${col.tag}"${impl && !buckets[i].some(card => card.openAmendments || card.openRevisionRequests) ? ' hidden' : ''}>
       <h2 id="stage-${col.tag}"><span class="status-dot" aria-hidden="true"></span>${esc(col.label)} <span class="count">${buckets[i].length}</span></h2>
       ${cards}<p class="empty"${cards ? ' hidden' : ''}>No specs in this stage.</p>
     </section>`
@@ -1481,8 +1488,9 @@ async function noteApprovalPost (req, res, spec) {
   if (result) return fail(...result)
   if (approvedSpec) Object.assign(spec, approvedSpec)
   spec.approvalReceipts = approvalReceipts
-  const { openDiscussions, openAmendments, firstAmendment } = await reviewStore.status(spec.id)
-  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment })
+  const counts = await reviewStore.status(spec.id)
+  const { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest } = counts
+  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
   countApprovals(spec)
   spec.staleApprovals = (spec.approvalReceipts || []).filter(row => row.candidate_hash !== spec.candidate?.hash).map(row => row.label)
   console.log(`approval: ${body.action} github:${who.subject} on ${spec.id} (${spec.approvals}/${spec.required})`)
@@ -3364,14 +3372,19 @@ async function visibleSnapshot (forBoard = false) {
 async function attachOpenDiscussions (specs, db = pool) {
   if (!specs.length) return specs
   const { rows } = await db.query(`SELECT n.note_id, count(*)::integer AS count,
-    count(t.amendment_proposal_id)::integer AS amendments, min(t.id) FILTER (WHERE t.amendment_proposal_id IS NOT NULL) AS first_amendment
+    count(t.amendment_proposal_id)::integer AS amendments, min(t.id) FILTER (WHERE t.amendment_proposal_id IS NOT NULL) AS first_amendment,
+    count(*) FILTER (WHERE t.revision_kind='revision-request')::integer AS revisions,
+    (min(t.id) FILTER (WHERE t.revision_kind='revision-request'))::text AS first_revision,
+    count(*) FILTER (WHERE t.revision_kind='revision-request' AND t.amendment_proposal_id IS NOT NULL)::integer AS amendment_revisions
     FROM spec_board_review_thread_notes n
     JOIN spec_board_review_threads t ON t.id=n.thread_id
     WHERE n.note_id=ANY($1::text[]) AND NOT t.resolved GROUP BY n.note_id`, [specs.map(spec => spec.id)])
   const counts = new Map(rows.map(row => [row.note_id, row]))
   return specs.map(spec => {
     const row = counts.get(spec.id)
-    return { ...spec, openDiscussions: row?.count || 0, openAmendments: row?.amendments || 0, firstAmendment: row?.first_amendment || null }
+    return { ...spec, openDiscussions: row?.count || 0, openAmendments: row?.amendments || 0,
+      firstAmendment: row?.first_amendment || null, openRevisionRequests: row?.revisions || 0,
+      firstRevisionRequest: row?.first_revision || null, openAmendmentRevisions: row?.amendment_revisions || 0 }
   })
 }
 
@@ -4035,10 +4048,7 @@ function retagInReview (content, edits = []) {
 async function applyProposals (spec, proposals, botName) {
   if (!settled(spec) || !publicSpecs([spec]).length) return null
   await assertModerationAllowed(pool, spec)
-  const result = await botWrite(spec, contentHash(spec.content), (content, edits) => {
-    const r = placeProposals(content, proposals, botName, edits)
-    return { ...r, content: r.changed ? retagApproved(spec, r.content, edits) : r.content }
-  })
+  const result = await botWrite(spec, contentHash(spec.content), (content, edits) => placeProposals(content, proposals, botName, edits))
   if (!result) return null
   if (result.written) {
     const hit = threadAnchors(result.content).find(a => a.author === botName && /\(from [\w.-]+\/[\w.-]+#\d+\)$/.test(a.text))
@@ -4047,10 +4057,6 @@ async function applyProposals (spec, proposals, botName) {
   return { placed: result.placed, commented: result.commented }
 }
 
-// A suggestion reopens review on a spec that already passed it.
-const retagApproved = (spec, content, edits) =>
-  laneIdx(spec, snapshot.state.get(spec.id)) >= APPROVED_IDX ? retagInReview(content, edits) : content
-
 // Applies build(content, edits) -> { content, ... } to the live note when it
 // still hashes to expectedHash and guests can read it. Null means the note is
 // gone, hidden or changed; a busy editor throws 409/412. The board's copy is
@@ -4058,12 +4064,18 @@ const retagApproved = (spec, content, edits) =>
 // measured against that text.
 async function botWrite (spec, expectedHash, build) {
   await assertModerationAllowed(pool, spec)
-  const { rows: [cur] } = await pool.query('SELECT content, permission FROM "Notes" WHERE shortid=$1', [spec.id])
+  const { rows: [cur] } = await pool.query(`SELECT n.shortid,n.content,n.permission,s.namespace,s.pr_number,s.implemented_at
+    FROM "Notes" n LEFT JOIN spec_board_state s ON s.note_id=n.shortid WHERE n.shortid=$1`, [spec.id])
   if (!cur || !publicSpecs([cur]).length || contentHash(cur.content) !== expectedHash) return null
+  const current = specsFromRows([cur], new Map([[spec.id, cur]]))[0]
+  if (!current || current.namespace !== spec.namespace) return null
+  const sealed = laneIdx(current, cur) >= APPROVED_IDX
+  if (sealed && REVISION_REQUESTS_ENABLED) return null
   const edits = []
   const result = build(cur.content, edits)
   const written = result.content !== cur.content
   if (written) {
+    if (sealed) result.content = retagInReview(result.content, edits)
     await mutateEditor({ operationId: crypto.randomUUID(), noteId: spec.id, operation: 'review',
       expectedHash, expectedPermission: cur.permission || null, content: result.content })
     if (spec.content === cur.content) {
@@ -4079,10 +4091,10 @@ const tokenHash = t => crypto.createHash('sha256').update(t).digest('hex')
 
 // The enabled bot a bearer token belongs to, or null. Tokens are 256 random
 // bits, so looking one up by its hash leaks nothing worth timing.
-async function botFromRequest (req) {
+async function botFromRequest (req, db = pool) {
   const m = /^Bearer ([\w-]{20,200})$/.exec(req.headers.authorization || '')
   if (!m) return null
-  const { rows: [bot] } = await pool.query('SELECT name, namespaces FROM spec_board_bots WHERE enabled AND token_hash = $1', [tokenHash(m[1])])
+  const { rows: [bot] } = await db.query('SELECT name, namespaces FROM spec_board_bots WHERE enabled AND token_hash = $1 FOR SHARE', [tokenHash(m[1])])
   return bot ? { name: bot.name, namespaces: normList(bot.namespaces), actor: tokenHash(m[1]) } : null
 }
 
@@ -4154,42 +4166,68 @@ async function botOperationAuthorization (req, actor, noteId) {
   const { rows } = await pool.query(`SELECT n.shortid, n.content, n.permission, s.namespace, s.pr_number
     FROM "Notes" n LEFT JOIN spec_board_state s ON s.note_id=n.shortid WHERE n.shortid=$1`, [noteId])
   const spec = publicSpecs(specsFromRows(rows, new Map(rows.map(row => [row.shortid, row]))))[0]
-  if (!spec || !spec.validNamespace || !bot.namespaces.includes(spec.namespace)) throw Object.assign(new Error('Unknown spec, or outside this bot\'s projects'), { status: 404 })
+  if (!spec || !spec.validNamespace || !bot.namespaces.includes(spec.namespace) || !await currentPublicNote(noteId)) throw Object.assign(new Error('Unknown spec, or outside this bot\'s projects'), { status: 404 })
 }
 
-async function keyedBotWrite (req, spec, bot, action, body) {
+async function prepareBotWrite (client, req, spec, bot, action, payload, key) {
+  await reviewStore.lockReview(client, spec.id)
+  const identity = await botFromRequest(req, client)
+  if (!identity || identity.actor !== bot.actor) throw Object.assign(new Error('A current bot token is required'), { status: 401 })
+  const { rows: [cur] } = await client.query(`SELECT n.shortid,n.content,n.permission,s.namespace,s.pr_number,s.implemented_at,s.superseded_at,
+    ou.profile AS owner_profile,ou.profileid AS owner_profileid
+    FROM "Notes" n LEFT JOIN spec_board_state s ON s.note_id=n.shortid
+    LEFT JOIN "Users" ou ON ou.id=n."ownerId" WHERE n.shortid=$1 FOR SHARE OF n`, [spec.id])
+  if (!cur || !publicSpecs([cur]).length || !await currentPublicNote(spec.id, client)) {
+    throw Object.assign(new Error('Unknown spec'), { status: 404 })
+  }
+  const live = specsFromRows([cur], new Map([[spec.id, cur]]))[0]
+  if (!live || !live.validNamespace || !identity.namespaces.includes(live.namespace) || cur.superseded_at ||
+      live.namespace !== spec.namespace) throw Object.assign(new Error('Unknown spec'), { status: 404 })
+  await assertModerationAllowed(client, live)
+  if (contentHash(cur.content) !== payload.expectedHash) throw Object.assign(new Error('The note changed since it was read'), { status: 409 })
+  const receipt = key ? { key } : {}
+  const sealed = laneIdx(live, cur) >= APPROVED_IDX
+  if (sealed && action !== 'suggestions') throw Object.assign(new Error('The spec is approved; suggest an edit instead'), { status: 409 })
+  if (sealed && REVISION_REQUESTS_ENABLED) {
+    const { written, requestIds } = await reviewStore.recordBotRevisionRequests({
+      client, noteId: live.id, namespace: live.namespace,
+      actor: { subject: 'automation:' + identity.name, login: identity.name },
+      sourceHash: payload.expectedHash, proposals: payload.suggestions, requestKey: key,
+      validate: async () => ({ namespace: live.namespace })
+    })
+    return { mutation: null, result: { written, hash: payload.expectedHash, placed: 0, unanchored: 0,
+      revisionRequests: requestIds.length, revisionRequestIds: requestIds, ...receipt } }
+  }
+  const built = botEdit(action, payload, identity.name, sealed ? retagInReview : undefined).build(cur.content, [])
+  if (built.missing) throw Object.assign(new Error('No open thread with that id'), { status: 404 })
+  const content = built.content.replace(/\r\n?/g, '\n')
+  const written = content !== cur.content
+  const { content: ignoredContent, missing, changed, ...counts } = built
+  return {
+    mutation: written ? { operationId: crypto.randomUUID(), noteId: live.id, operation: 'review',
+      expectedHash: payload.expectedHash, expectedPermission: cur.permission || null, content } : null,
+    result: { ...counts, written, hash: contentHash(content), ...receipt }
+  }
+}
+
+async function keyedBotWrite (req, spec, bot, action, payload) {
   const key = req.headers['idempotency-key']
   if (!String(req.headers.prefer || '').split(',').some(value => value.trim() === 'return=minimal')) {
     throw Object.assign(new Error('Keyed operations require Prefer: return=minimal'), { status: 400 })
   }
   const endpoint = `/api/bot/notes/${spec.id}/${action}`
-  const payload = botPayload(action, body)
   return botOperations.run({
-    actor: bot.actor, key, noteId: spec.id, endpoint,
+    actor: bot.actor, key, noteId: spec.id, endpoint, transactionalPrepare: true,
     requestFingerprint: publicOperations.fingerprint({ endpoint, body: payload }),
     authorize: noteId => botOperationAuthorization(req, bot.actor, noteId),
-    prepare: async client => {
-      const { rows: [cur] } = await client.query(`SELECT n.shortid,n.content,n.permission,s.namespace,s.pr_number,s.implemented_at
-        FROM "Notes" n LEFT JOIN spec_board_state s ON s.note_id=n.shortid WHERE n.shortid=$1`, [spec.id])
-      if (!cur || !publicSpecs([cur]).length) throw Object.assign(new Error('Unknown spec'), { status: 404 })
-      if (contentHash(cur.content) !== body.expectedHash) throw Object.assign(new Error('The note changed since it was read'), { status: 409 })
-      const liveSpec = specsFromRows([cur], new Map([[spec.id, cur]]))[0]
-      if (!liveSpec || !liveSpec.validNamespace || !bot.namespaces.includes(liveSpec.namespace)) throw Object.assign(new Error('Unknown spec'), { status: 404 })
-      if (action !== 'suggestions' && laneIdx(liveSpec, cur) >= APPROVED_IDX) throw Object.assign(new Error('The spec is approved; suggest an edit instead'), { status: 409 })
-      const normalizedEdit = botEdit(action, payload, bot.name, (content, edits) =>
-        laneIdx(liveSpec, cur) >= APPROVED_IDX ? retagInReview(content, edits) : content)
-      const built = normalizedEdit.build(cur.content, [])
-      if (built.missing) throw Object.assign(new Error('No open thread with that id'), { status: 404 })
-      const content = built.content.replace(/\r\n?/g, '\n')
-      const written = content !== cur.content
-      const { content: ignoredContent, missing, changed, ...counts } = built
-      return {
-        mutation: written ? { operationId: crypto.randomUUID(), noteId: spec.id, operation: 'review',
-          expectedHash: body.expectedHash, expectedPermission: cur.permission || null, content } : null,
-        result: { ...counts, written, hash: contentHash(content), key: key.toLowerCase() }
-      }
-    }
+    prepare: client => prepareBotWrite(client, req, spec, bot, action, payload, key.toLowerCase())
   })
+}
+
+async function notifyBotWrite (bot, spec, action, result) {
+  const ids = result.revisionRequestIds || []
+  const message = ids.length ? `${bot.name} requested a revision of "${spec.title}"` : `${bot.name} ${BOT_VERBS[action]} "${spec.title}"`
+  await notify(`${message}: ${spec.url}${ids.length === 1 ? '#discussion-' + ids[0] : ''}`, [spec.id])
 }
 
 // Token-authenticated read and write of one note for bots driven from
@@ -4216,7 +4254,7 @@ async function botApi (req, res, url, view) {
   if (!m[2]) {
     if (req.method !== 'GET') return send(405, { error: 'method not allowed' })
     const { rows: [cur] } = await pool.query('SELECT content, permission FROM "Notes" WHERE shortid=$1', [spec.id])
-    if (!cur || !publicSpecs([cur]).length) return send(404, { error: 'unknown spec' })
+    if (!cur || !publicSpecs([cur]).length || !await currentPublicNote(spec.id)) return send(404, { error: 'unknown spec' })
     return send(200, {
       id: spec.id, title: spec.title, namespace: spec.namespace, status: specStatus(spec, state),
       hash: contentHash(cur.content), content: cur.content,
@@ -4225,16 +4263,16 @@ async function botApi (req, res, url, view) {
   }
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' })
   if (rateLimited(req, ':bot', 20)) return send(429, { error: 'slow down' })
-  if (!req.headers['idempotency-key'] && m[2] !== 'suggestions' && laneIdx(spec, state) >= APPROVED_IDX) return send(409, { error: 'the spec is approved; suggest an edit instead' })
   let body
   try { body = JSON.parse(await readBody(req, 64000)) } catch { return send(400, { error: 'body must be JSON under 64KB' }) }
-  const edit = botEdit(m[2], body, bot.name, (content, edits) => retagApproved(spec, content, edits))
+  const edit = botEdit(m[2], body, bot.name)
   if (edit.error) return send(400, { error: edit.error })
+  const payload = botPayload(m[2], body)
   if (req.headers['idempotency-key'] !== undefined) {
     try {
-      const operation = await keyedBotWrite(req, spec, bot, m[2], body)
+      const operation = await keyedBotWrite(req, spec, bot, m[2], payload)
       if (!operation.replayed && operation.status === 200 && operation.result.written) {
-        await notify(`${bot.name} ${BOT_VERBS[m[2]]} "${spec.title}": ${spec.url}`, [spec.id])
+        await notifyBotWrite(bot, spec, m[2], operation.result)
           .catch(() => console.error('Bot operation committed; notification delivery failed'))
       }
       return send(operation.status, operation.result)
@@ -4243,18 +4281,19 @@ async function botApi (req, res, url, view) {
         ...(error.code ? { code: error.code } : !error.status ? { code: 'OUTCOME_UNKNOWN' } : {}), key: req.headers['idempotency-key'] })
     }
   }
-  let result
   try {
-    result = await botWrite(spec, body.expectedHash, edit.build)
-  } catch (e) {
-    if ([409, 412].includes(e.status)) return send(409, { error: 'the note is busy in the editor; read it again and retry' })
-    throw e
+    const { mutation, result } = await withTx(client => prepareBotWrite(client, req, spec, bot, m[2], payload))
+    if (mutation) await mutateEditor(mutation)
+    if (result.written) {
+      await notifyBotWrite(bot, spec, m[2], result)
+        .catch(() => console.error('Bot operation committed; notification delivery failed'))
+    }
+    return send(200, result)
+  } catch (error) {
+    if ([409, 412].includes(error.status)) return send(409, { error: error.message || 'the note changed; read it again and retry' })
+    if ([400, 401, 403, 404, 422].includes(error.status)) return send(error.status, { error: error.message })
+    throw error
   }
-  if (!result) return send(409, { error: 'the note changed since it was read; read it again and retry' })
-  if (result.missing) return send(404, { error: 'no open thread with that id' })
-  if (result.written) await notify(`${bot.name} ${BOT_VERBS[m[2]]} "${spec.title}": ${spec.url}`, [spec.id])
-  const { content, missing, ...counts } = result
-  send(200, { ...counts, hash: contentHash(content) })
 }
 
 // Bot text belongs to nobody: atoms past an insertion move, an atom around
@@ -5034,7 +5073,7 @@ function startLogin (req, res, next) {
 }
 
 // Allowlisted so the round trip cannot be steered to an arbitrary path.
-const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$|admin\/cli\/authorize$)/
+const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|revision\/[\w-]{1,128}\/[1-9]\d{0,18}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$|admin\/cli\/authorize$)/
 function safeNext (raw) {
   if (typeof raw !== 'string' || raw[0] !== '/' || raw[1] === '/' || raw.includes('\\')) return '/settings'
   // Anything outside printable ASCII (CR, LF, spaces) makes writeHead throw on the Location header.
@@ -6422,11 +6461,11 @@ async function checkpointState (ns, { review = false, signal } = {}) {
 }
 
 async function checkpointDiscussions (db, manifest, amendmentTargets) {
-  const { rows } = await db.query(`SELECT t.id, t.amendment_proposal_id IS NOT NULL AS amendment, array_agg(n.note_id ORDER BY n.note_id) AS note_ids
+  const { rows } = await db.query(`SELECT t.id, (t.amendment_proposal_id IS NOT NULL OR t.revision_kind='revision-request') AS amendment, array_agg(n.note_id ORDER BY n.note_id) AS note_ids
     FROM spec_board_review_threads t JOIN spec_board_review_thread_notes n ON n.thread_id=t.id
     WHERE NOT t.resolved AND EXISTS (SELECT 1 FROM spec_board_review_thread_notes a
       WHERE a.thread_id=t.id AND (a.note_id=ANY($1::text[]) OR
-        (t.amendment_proposal_id IS NOT NULL AND a.note_id=ANY($2::text[])))) GROUP BY t.id ORDER BY t.id`, [manifest, amendmentTargets])
+        ((t.amendment_proposal_id IS NOT NULL OR t.revision_kind='revision-request') AND a.note_id=ANY($2::text[])))) GROUP BY t.id ORDER BY t.id`, [manifest, amendmentTargets])
   return rows
 }
 
@@ -6620,7 +6659,8 @@ const feedback = createFeedbackService({
   getSpecs: async () => currentVisibleSpecs(await rolesForSpecs(specsFromRows(await queryNotes(), await loadState()))), getState: loadState, getBots: loadBots,
   hashBody: spec => publishedHash(publishedBody(spec)), publicSpec: spec => publicSpecs([spec]).length > 0,
   getBody: publishedBody,
-  session, csrfToken, isAdmin, readBody, startLogin, redirect, basicPage, progress: beat, applyProposals
+  session, csrfToken, isAdmin, readBody, startLogin, redirect, basicPage, progress: beat, applyProposals,
+  revisionRequestTarget: (spec, state) => REVISION_REQUESTS_ENABLED && laneIdx(spec, state) >= APPROVED_IDX
 })
 
 async function documentationGitHub (method, path, body, token, { signal } = {}) {
@@ -6670,16 +6710,17 @@ const reviewStore = createReviewStore(pool)
 const reviewDeliveryStore = createReviewDeliveryStore(pool)
 
 async function recordFeedbackDiscussion (db, proposal) {
-  return reviewStore.recordAmendment(db, proposal, async () => {
-    const current = await reviewCurrentSource(proposal.targetNote, db, { lock: true })
-    if (!current || current.retired || current.namespace !== proposal.targetNamespace || current.publication.state !== 'merged') {
-      throw Object.assign(new Error('The amendment target is no longer eligible'), { code: 'ineligible' })
-    }
-    const roles = await feedbackRoles(current.namespace, false, true)
-    if (!roles) throw Object.assign(new Error('Cannot confirm the amendment target policy'), { code: 'budget' })
-    applyRoles(current.spec, roles)
-    if (!current.spec.admitted) throw Object.assign(new Error('The amendment target is no longer admitted'), { code: 'ineligible' })
-  })
+  await reviewStore.lockReview(db, proposal.targetNote)
+  const current = await reviewCurrentSource(proposal.targetNote, db, { lock: true })
+  if (!current || current.retired || current.namespace !== proposal.targetNamespace || current.publication.state !== 'merged') {
+    throw Object.assign(new Error('The amendment target is no longer eligible'), { code: 'ineligible' })
+  }
+  const roles = await feedbackRoles(current.namespace, false, true)
+  if (!roles) throw Object.assign(new Error('Cannot confirm the amendment target policy'), { code: 'budget' })
+  applyRoles(current.spec, roles)
+  if (!current.spec.admitted) throw Object.assign(new Error('The amendment target is no longer admitted'), { code: 'ineligible' })
+  return reviewStore.recordAmendment(db, { ...proposal, sourceNoteHash: current.contentHash,
+    revisionRequest: REVISION_REQUESTS_ENABLED && ['approved', 'implemented'].includes(current.reviewStatus) }, async () => {})
 }
 
 async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true, withEtag = false } = {}) {
@@ -6710,7 +6751,7 @@ async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = 
     retired: !!(st?.superseded_at && st?.supersession_receipt), url: spec.url, spec,
     publication: { number: st?.pr_number || null, revisionPr: st?.revision_pr || null,
       revision: st?.revision || 0, path: st?.spec_path || null, commit: st?.published_commit || null,
-      hash: st?.published_hash || null, state: st?.pr_state || null,
+      hash: st?.published_hash || null, candidate: st?.published_candidate_hash || null, state: st?.pr_state || null,
       generation: st?.publication_generation || null, receipt: st?.publication_receipt || null } }
 }
 
@@ -6756,12 +6797,42 @@ async function discussionApprover (actor, source) {
 }
 
 const discussionOpen = source => source.permission !== 'locked' && source.status !== 'approved'
+const revisionRequestable = source => !!(REVISION_REQUESTS_ENABLED && source?.public && !source.retired &&
+  ['approved', 'implemented'].includes(source.reviewStatus))
 
-async function authorizeReview ({ actor, action, source, thread, authorization, replayed = false, recovery = false, db = pool }) {
+async function authorizeRevisionRequest ({ actor, action, source, thread, authorization, db }) {
+  if (!isAdmin(actor) && source.ownerSubject !== actor.subject &&
+      !(authorization?.namespace === source.namespace && authorization.subject === actor.subject && authorization.approver)) return false
+  if (action === 'thread') return revisionRequestable(source)
+  if (action === 'reopen') return thread?.disposition !== 'incorporated' && !source.retired
+  if (action === 'resolve' && revisionRequestable(source)) {
+    if (!authorization?.policy || authorization.namespace !== source.namespace) {
+      throw reviewFail(503, 'Current review policy is required to dismiss this request.', 'review-policy-unavailable')
+    }
+    const policy = authorization.policy
+    if (policy.required === 0 && await reviewStore.revisionRequestCount(source.id, db) === 1) {
+      applyRoles(source.spec, policy.roles)
+      const sameCandidate = source.publication.candidate && source.spec.candidate?.hash === source.publication.candidate
+      const edited = (thread.baseSourceHash && thread.baseSourceHash !== source.contentHash) ||
+        (source.publication.hash && source.publication.hash !== publishedHash(source.body))
+      const submitted = !sameCandidate && edited && (await db.query(`SELECT 1 FROM spec_board_revision_operations
+        WHERE note_id=$1 AND status='applied' AND receipt->>'contentHash'=$2 LIMIT 1`, [source.id, source.contentHash])).rowCount > 0
+      if (!sameCandidate && edited && !submitted) {
+        throw reviewFail(409, 'The saved spec has other edits. Submit them for review or restore the previous text before dismissing the last request.', 'review-source-changed')
+      }
+    }
+  }
+  return true
+}
+
+async function authorizeReview ({ actor, action, source, thread, authorization, payload, replayed = false, recovery = false, db = pool }) {
   if (source?.unavailable) return action === 'resolve' && recovery && isAdmin(actor)
   if (!source?.public || actor.provider !== 'github') return false
   await assertModerationAllowed(db, { id: source.id, ownerSubject: actor.subject })
   if (replayed) return true
+  if (action !== 'reply' && (payload?.kind === 'revision-request' || thread?.kind === 'revision-request')) {
+    return authorizeRevisionRequest({ actor, action, source, thread, authorization, db })
+  }
   if (action === 'reply' || (action === 'thread' && discussionOpen(source))) return true
   if (isAdmin(actor) || (source.ownerSubject && source.ownerSubject === actor.subject)) return true
   if (thread?.starter.subject === actor.subject && (action === 'resolve' ||
@@ -6775,12 +6846,24 @@ async function authorizeReview ({ actor, action, source, thread, authorization, 
   return allowed
 }
 
-async function prepareReviewAuthorization ({ actor, action, noteId }) {
+async function prepareReviewAuthorization ({ actor, action, noteId, payload }) {
   if (!['thread', 'resolve', 'reopen'].includes(action)) return null
   const source = await reviewCurrentSource(noteId)
   if (!source) throw Object.assign(new Error('Unknown spec.'), { status: 404 })
   await assertModerationAllowed(pool, { id: source.id, ownerSubject: actor.subject })
   const context = { namespace: source.namespace, subject: actor.subject, approver: false }
+  if (payload?.kind === 'revision-request' || action === 'resolve' || action === 'reopen') {
+    const revision = action === 'thread' || await reviewStore.revisionThread(noteId, payload?.threadId).catch(error => {
+      if (error.status === 404) return null
+      throw error
+    })
+    if (revision) {
+      if (!isAdmin(actor) && source.ownerSubject !== actor.subject && !await discussionApprover(actor, source)) return context
+      const policy = await reviewPolicy(source, true)
+      if (!policy) throw reviewFail(503, 'Current review policy is unavailable.', 'review-policy-unavailable')
+      return { ...context, policy, approver: authorized(actor, policy.roles.approvers) }
+    }
+  }
   if (isAdmin(actor) || (action === 'thread' && (source.ownerSubject === actor.subject || discussionOpen(source)))) return context
   context.approver = await discussionApprover(actor, source)
   return context
@@ -7027,7 +7110,7 @@ const revisionSummary = createRevisionSummary({ loadSource: summarySource, loadB
   },
   callModel: (bot, system, user, schema, tokens) => callBotJson(bot, system, user, 'revision_summary', schema, tokens) })
 
-async function reviewRecord (source, { openDiscussions, openAmendments, firstAmendment }, db = pool) {
+async function reviewRecord (source, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest }, db = pool) {
   const spec = source.spec
   let policy = await reviewPolicy(source)
   if (!policy && !rolesCache.has(source.namespace)) policy = await discussionPolicy(source)
@@ -7038,14 +7121,14 @@ async function reviewRecord (source, { openDiscussions, openAmendments, firstAme
   spec.approvalReceipts = snapshots.filter(row => row.kind === 'approval' && !excluded.has(row.subject))
   applyRoles(spec, policy ? policy.roles : undefined)
   spec.staleApprovals = spec.approvalReceipts.filter(row => row.candidate_hash !== spec.candidate?.hash || row.policy_hash !== spec.candidate?.policy).map(row => row.label)
-  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment })
+  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
   const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state }]])
   return noteRecord(source.id, [spec], state)
 }
 
 const reviewHttp = createReviewHttp({ origin: BASE_ORIGIN, service: reviewService, summary: revisionSummary,
   loadSource: reviewCurrentSource, verify: token => verifyToken(token, EDITOR_SECRET), readBody,
-  record: reviewRecord, admitSummary: actor => reviewStore.admit(actor), enabled: !!EDITOR_SECRET })
+  record: reviewRecord, admitSummary: actor => reviewStore.admit(actor), canRequestRevision: revisionRequestable, enabled: !!EDITOR_SECRET })
 
 async function pendingReviewSource (id, db = pool, options = {}) {
   const source = await reviewCurrentSource(id, db)
@@ -7148,6 +7231,43 @@ const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, r
   history: async id => {
     const { rows } = await pool.query('SELECT result FROM "SpecBoardAdminEdits" WHERE shortid=$1 ORDER BY "createdAt" DESC LIMIT 20', [id])
     return rows.map(row => row.result.audit)
+  }
+})
+
+function retagSubmittedRevision (content, current, required) {
+  const next = required === 0 ? 'approved' : 'in-review'
+  if (current === next) return content
+  const { end, meta } = frontmatter(content)
+  const start = content.slice(0, end).search(/^tags:/m)
+  const fail = () => reviewFail(409, 'The current spec cannot be moved into review. Check its status and preview again.')
+  if (end < 0 || start < 0 || !['approved', 'implemented', 'ready-for-review', 'in-review'].includes(current)) throw fail()
+  const tags = metaTags(meta)
+  const changed = content.slice(0, start) + content.slice(start, end).replace(
+    new RegExp('\\b' + current + '\\b', 'i'), next) + content.slice(end)
+  const parsed = frontmatter(changed).meta
+  if (JSON.stringify(metaTags(parsed)) !== JSON.stringify(tags.map(tag => tag === current ? next : tag)) ||
+      publicationCandidate.canonical({ ...meta, tags: null }) !== publicationCandidate.canonical({ ...parsed, tags: null })) throw fail()
+  return changed
+}
+
+const revisionRequests = createRevisionRequestService({
+  store: reviewStore, session, csrfToken, readBody, startLogin, basicPage, sign: signToken, verify: verifyToken,
+  loadSource: (id, db = pool) => reviewCurrentSource(id, db, { withEtag: true }),
+  authorizeActor: who => assertModerationAllowed(pool, { id: '', ownerSubject: who.subject }),
+  policy: async source => {
+    const policy = await reviewPolicy(source, true)
+    if (!policy) return null
+    applyRoles(source.spec, policy.roles)
+    return { required: policy.required, hash: source.spec.candidate.policy, admitted: source.spec.admitted }
+  },
+  toReview: (content, source, policy) => retagSubmittedRevision(content, source.status, policy.required),
+
+  mutateEditor: mutation => { assertPublicationLock(); return mutateEditor(mutation) },
+  readReceipt: async (id, operationId) => {
+    const { rows: [row] } = await pool.query(
+      'SELECT m.result FROM "SpecBoardMutations" m JOIN "Notes" n ON n.id=m."noteId" WHERE n.shortid=$1 AND m."operationId"=$2',
+      [id, operationId])
+    return row?.result
   }
 })
 
@@ -7268,6 +7388,13 @@ async function handleRequest (req, res) {
     const discussionRecovery = /^\/discussion\/([1-9]\d{0,18})\/recover$/.exec(url.pathname)
     if (discussionRecovery && ['GET', 'POST'].includes(req.method)) {
       await discussionRecover(req, res, url, discussionRecovery[1])
+      return
+    }
+    const revisionRequest = /^\/revision\/([\w-]{1,128})\/([1-9]\d{0,18})$/.exec(url.pathname)
+    if (revisionRequest) {
+      if (!REVISION_REQUESTS_ENABLED) { res.writeHead(503).end('Revision requests are not configured'); return }
+      if (req.method === 'POST' && rateLimited(req, ':revision-request', 12)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
+      await revisionRequests.handle(req, res, url, revisionRequest[1], revisionRequest[2])
       return
     }
     const adminEdit = /^\/admin\/specs\/([\w-]{7,14})\/edit$/.exec(url.pathname)

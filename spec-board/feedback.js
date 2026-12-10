@@ -234,4 +234,4 @@ function validateProposals (response, evidence, targets) {
 }
 
 module.exports = { FEEDBACK_SYSTEM, FEEDBACK_SCHEMA, FEEDBACK_MODEL_SCHEMA, analyzeFeedback, feedbackRunHash, canManageFeedback,
-  MAX_INPUT_CHARS, feedbackInput, feedbackBot, completeInputs, containsFinalQuote, validateProposals }
+  MAX_INPUT_CHARS, feedbackInput, feedbackBot, completeInputs, containsFinalQuote, validateProposals, anchorText }

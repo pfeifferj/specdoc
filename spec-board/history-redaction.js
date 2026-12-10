@@ -50,7 +50,7 @@ async function planRedaction (db, requested) {
 }
 
 async function assertOwner (db) {
-  const names = ['"Notes"', '"Revisions"', 'spec_board_snapshot_bodies', 'spec_board_publication_intents', 'spec_board_governance_events', 'spec_board_review_messages', 'spec_board_review_threads', 'spec_board_review_occurrences', 'spec_board_reviews']
+  const names = ['"Notes"', '"Revisions"', 'spec_board_snapshot_bodies', 'spec_board_publication_intents', 'spec_board_governance_events', 'spec_board_review_messages', 'spec_board_review_threads', 'spec_board_review_occurrences', 'spec_board_revision_operations', 'spec_board_reviews']
   const { rows } = await db.query(`SELECT name FROM unnest($1::text[]) name LEFT JOIN pg_class c ON c.oid=to_regclass(name)
     WHERE c.oid IS NULL OR NOT pg_has_role(current_user,c.relowner,'USAGE')`, [names])
   if (rows.length) throw new Error('History redaction requires an offline database owner credential for both editor and board tables')
@@ -69,7 +69,7 @@ async function redactHistory (pool, options) {
     await assertOwner(client)
     await client.query('SELECT pg_advisory_xact_lock($1)', [0x53504543])
     await client.query("SELECT pg_advisory_xact_lock(hashtext('specdoc-moderation'))")
-    await client.query('LOCK TABLE "Notes","Revisions",spec_board_snapshots,spec_board_snapshot_bodies,spec_board_publication_intents,spec_board_governance_events,spec_board_review_messages,spec_board_review_threads,spec_board_review_thread_notes,spec_board_review_occurrences,spec_board_reviews IN ACCESS EXCLUSIVE MODE')
+    await client.query('LOCK TABLE "Notes","Revisions",spec_board_snapshots,spec_board_snapshot_bodies,spec_board_publication_intents,spec_board_governance_events,spec_board_review_messages,spec_board_review_threads,spec_board_review_thread_notes,spec_board_review_occurrences,spec_board_revision_operations,spec_board_reviews IN ACCESS EXCLUSIVE MODE')
     const plan = await planRedaction(client, ids)
     if (plan.sharedWith.length) throw new Error(`Snapshot bodies are shared with other notes; include those exact IDs in the plan: ${plan.sharedWith.join(', ')}`)
     for (const note of plan.notes) {
@@ -98,6 +98,9 @@ async function redactHistory (pool, options) {
         '{"body":"","quote":"","redacted":true}'::jsonb) FROM jsonb_array_elements(evidence) item), '[]'::jsonb)
         WHERE ${key}=ANY($1::bigint[])`, [plan.discussionThreads])
     }
+    await client.query('UPDATE spec_board_review_threads SET revision_proposal=NULL WHERE id=ANY($1::bigint[])', [plan.discussionThreads])
+    await client.query(`UPDATE spec_board_revision_operations SET mutation=NULL,receipt=NULL,status='canceled'
+      WHERE note_id=ANY($1) OR thread_id=ANY($2::bigint[])`, [ids, plan.discussionThreads])
     await client.query('UPDATE spec_board_operations SET prepared=NULL,result=NULL,expired=true WHERE note_id=ANY($1)', [ids])
     await client.query(`UPDATE spec_board_feedback_proposals SET payload=NULL,stale=true,status='stale',version=version+1,changed_at=now()
       WHERE target_note=ANY($1)`, [ids])

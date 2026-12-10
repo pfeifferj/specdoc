@@ -370,6 +370,13 @@ migration and deploy the matching editor. eligible proposals still waiting
 for placement gain discussions when the worker picks them up. previously
 delivered suggestions keep their existing decision history.
 
+Board schema 12 adds pending revision requests and submission receipts. Deploy
+the matching editor before starting the new board worker. Stop the old
+publication and feedback leader before migrating and starting the new one, so
+it cannot insert an inline proposal while the new board handles it in
+Discussion. Existing inline suggestions are not rewritten. The board needs
+sign-in and its editor integration configured for the new submission action.
+
 the proposal payload expires 90 days after its decision. the Discussion and
 its replies retain the normal discussion history. resolving it clears its
 publication block and cancels a pending inline suggestion. authors can still

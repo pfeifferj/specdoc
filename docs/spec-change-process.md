@@ -187,6 +187,8 @@ rows marked proposed depend on the multi-document format.
 | unknown identity or empty required selection (proposed) | same as an invalid relation. |
 | related specs disagree | keep the pair in consistency review; a dependency does not establish agreement. |
 | text or semantic metadata changes | new candidate; old approvals stay on record without credit. |
+| revision requested or dismissed without edits | leave the earlier approval round in place. |
+| changed revision submitted for review | start a new review round for the changed text. |
 | deliberate reopen from `approved` | end the earlier approval round. |
 | edit or retraction during a publication tick | reread under the final locks and reject the stale candidate before authorization commits. |
 | edit after authorization commits | publish only the submitted bytes; the edit needs a new candidate. |

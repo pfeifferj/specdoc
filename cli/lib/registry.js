@@ -27,7 +27,7 @@ const operations = {
   'note.admin-edit': { description: 'Edit a locked public spec with browser administrator consent for this operation', flags: { ...mutation, state: text, reason: text, namespace: text, openBrowser: bool }, args: ['reference'], write: true },
   'review.get': { description: 'Read raw source and threads as a bot', flags: {}, args: ['reference'] },
   'review.comment': { description: 'Add review comments as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
-  'review.suggest': { description: 'Suggest replacements as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
+  'review.suggest': { description: 'Suggest replacements or open revision requests as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
   'review.reply': { description: 'Reply to a thread as a bot', flags: { ...mutation, expectedHash: text, thread: text }, args: ['reference'], write: true },
   'operation.get': { description: 'Recover a durable mutation result', flags: { identity: { type: 'string', enum: ['author', 'bot'], default: 'author' } }, args: ['key'] },
   'context.pin': { description: 'Pin an explicit task requirements selection from local Git sources', flags: { config: text, output: text }, args: [], write: true },

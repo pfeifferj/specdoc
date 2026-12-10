@@ -22,7 +22,7 @@ function reviewIdentity (token, noteId, action, payload, verify, now = Date.now(
     authenticatedAt: Number.isSafeInteger(who.authenticatedAt) ? who.authenticatedAt : null }
 }
 
-function createReviewHttp ({ origin, service, summary, loadSource, verify, readBody, record, admitSummary = async () => {}, enabled = true }) {
+function createReviewHttp ({ origin, service, summary, loadSource, verify, readBody, record, admitSummary = async () => {}, canRequestRevision = () => false, enabled = true }) {
   const headers = { 'Access-Control-Allow-Origin': origin, 'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' }
   const send = (res, status, body) => res.writeHead(status, headers).end(JSON.stringify(body))
@@ -48,7 +48,8 @@ function createReviewHttp ({ origin, service, summary, loadSource, verify, readB
     return { ...data, sourceHash: current.contentHash, summary: generated,
       approvals: await record(current, data),
       discussionRestricted: current.permission === 'locked' || current.status === 'approved',
-      permissions: { canComment: enabled, canGenerate: enabled },
+      permissions: { canComment: enabled, canGenerate: enabled, canRequestRevision: enabled && !!canRequestRevision(current) },
+      ...(enabled ? { capabilities: { revisionRequests: true } } : {}),
       owner: { subject: current.ownerSubject || null, login: current.ownerLogin || '' } }
   }
 

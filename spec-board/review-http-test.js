@@ -15,6 +15,10 @@ for (const change of [{ purpose: 'spec-approval' }, { noteId: 'another' }, { act
   assert.throws(() => reviewIdentity('token', 'note', 'thread', payload, () => ({ ...who, ...change }), now), { status: 401 })
 }
 assert.throws(() => reviewIdentity('token', 'note', 'thread', { ...payload, body: 'Changed body' }, () => who, now), { status: 401 })
+const revisionPayload = { ...payload, kind: 'revision-request' }
+assert.throws(() => reviewIdentity('token', 'note', 'thread', revisionPayload, () => who, now), { status: 401 })
+assert.equal(reviewIdentity('token', 'note', 'thread', revisionPayload,
+  () => ({ ...who, payloadHash: digest(JSON.stringify(revisionPayload)) }), now).subject, '1234')
 const summaryPayload = { sourceHash: 'a'.repeat(64), requestId: payload.requestId }
 const summarizer = { ...who, action: 'summarize', payloadHash: digest(JSON.stringify(summaryPayload)), sourceHash: summaryPayload.sourceHash }
 assert.equal(reviewIdentity('token', 'note', 'summarize', summaryPayload, () => summarizer, now).login, 'alice')
@@ -25,7 +29,7 @@ async function main () {
   let openAmendments = 1
   const source = { id: 'note', namespace: 'team/specs', contentHash: 'a'.repeat(64) }
   const http = createReviewHttp({ origin: 'https://notes.example.test', verify: () => who,
-    loadSource: async () => source, readBody: async () => JSON.stringify({ token: 'token', action: 'thread', payload }),
+    loadSource: async () => source, canRequestRevision: note => note.permission === 'locked', readBody: async () => JSON.stringify({ token: 'token', action: 'thread', payload }),
     record: async (_, counts) => ({ approvedBy: [], openAmendments: counts.openAmendments, firstAmendment: counts.firstAmendment }),
     service: { read: async () => ({ threads: [], activity: [], openDiscussions: 1 + openAmendments, openAmendments, firstAmendment: openAmendments ? '17' : null }),
       act: async () => { acted++; if (actionError) throw actionError; return { replayed: false } } },
@@ -37,6 +41,8 @@ async function main () {
   assert.equal(res.status, 200)
   assert.equal(res.headers['Cache-Control'], 'no-store')
   assert.equal(res.body.sourceHash, source.contentHash)
+  assert.equal(res.body.capabilities.revisionRequests, true)
+  assert.equal(res.body.permissions.canRequestRevision, false)
   assert.deepEqual([res.body.approvals.openAmendments, res.body.approvals.firstAmendment], [1, '17'])
   openAmendments = 0
   assert.equal(res.body.discussionRestricted, false)
@@ -44,6 +50,7 @@ async function main () {
   const locked = response()
   await http.handle({ method: 'GET' }, locked, 'note', new URL('https://board.example.test/api/note/note/review'))
   assert.equal(locked.body.discussionRestricted, true)
+  assert.equal(locked.body.permissions.canRequestRevision, true)
   assert.deepEqual([locked.body.openDiscussions, locked.body.approvals.openAmendments, locked.body.approvals.firstAmendment], [1, 0, null])
   source.permission = 'editable'
   assert.equal(generated, 0, 'public reads cannot start model work')
