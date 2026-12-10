@@ -88,7 +88,7 @@ test('admin edit loads escaped raw source and audit history, preserving board sc
   state.source.content += '</textarea><script>bad()</script> & "quote"\n'
   state.source.contentHash = hash(state.source.content)
   state.records.push({ actor: { username: '<admin>' }, reason: '<img src=x onerror=bad()>', createdAt: '2026-12-06T12:00:00Z' })
-  const response = await call('GET', {}, '?' + new URLSearchParams({ nextQuery: 'ns=team%2Fspecs&q=lease&layout=list&stage=in-review&redirect=https%3A%2F%2Fevil.example' }))
+  const response = await call('GET', {}, '?' + new URLSearchParams({ nextQuery: 'ns=team%2Fspecs&q=lease&layout=list&stage=in-review&implementation=ready&redirect=https%3A%2F%2Fevil.example' }))
   assert.equal(response.status, 200)
   assert.equal(response.headers['Cache-Control'], 'no-store')
   assert.equal(formFields(response.body).content, state.source.content)
@@ -96,10 +96,19 @@ test('admin edit loads escaped raw source and audit history, preserving board sc
   assert.equal(formFields(response.body).expectedHash, state.source.contentHash)
   assert.match(response.body, /data-guard/)
   assert.match(response.body, /https:\/\/editor.example\/noteA/)
-  assert.match(response.body, /\/?ns=team%2Fspecs&amp;q=lease&amp;stage=in-review&amp;layout=list#spec-noteA/)
+  assert.match(response.body, /\/?ns=team%2Fspecs&amp;q=lease&amp;stage=in-review&amp;layout=list&amp;implementation=ready#spec-noteA/)
   assert.doesNotMatch(response.body, /<script>|<img|evil\.example/)
   assert.match(response.body, /&lt;admin&gt;: &lt;img/)
   assert.equal(state.calls.length, 0)
+})
+
+test('admin edit preserves the waiting filter after a long encoded search', async () => {
+  const { call } = fixture()
+  const nextQuery = new URLSearchParams({ q: '網'.repeat(256), implementation: 'waiting' }).toString()
+  const response = await call('GET', {}, '?' + new URLSearchParams({ nextQuery }))
+  assert.equal(response.status, 200)
+  assert.equal(formFields(response.body).nextQuery, nextQuery)
+  assert.match(response.body, /&amp;implementation=waiting#spec-noteA/)
 })
 
 test('GET requires a recent verified admin and does not read source for other accounts', async () => {
@@ -332,7 +341,7 @@ test('expiry while waiting for the lock preserves the submitted save for renewed
 
 test('a signed-out POST keeps its full draft and next destination without redirecting', async () => {
   const { state, call, draft } = fixture()
-  const fields = { ...await draft(), nextQuery: 'ns=team%2Fspecs&q=lease&layout=list' }
+  const fields = { ...await draft(), nextQuery: 'ns=team%2Fspecs&q=lease&layout=list&implementation=ready' }
   state.who = null
   const response = await call('POST', fields)
   assert.equal(response.status, 401)
@@ -340,7 +349,7 @@ test('a signed-out POST keeps its full draft and next destination without redire
   assert.equal(formFields(response.body).content, fields.content)
   assert.equal(formFields(response.body).reason, fields.reason)
   assert.match(response.body, /value="preview">Retry after signing in/)
-  assert.match(response.body, /ns=team%2Fspecs&amp;q=lease&amp;layout=list#spec-noteA/)
+  assert.match(response.body, /ns=team%2Fspecs&amp;q=lease&amp;layout=list&amp;implementation=ready#spec-noteA/)
   assert.equal(state.calls.length, 0)
 })
 

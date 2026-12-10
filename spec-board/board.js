@@ -8,6 +8,12 @@
   const state = { chips: [], person: '', implemented: false, layout: 'board', status: '' }
   try { Object.assign(state, JSON.parse(localStorage.getItem(key)) || {}) } catch (e) {}
   // A key in the query string wins over the stored value, so a shared link shows the sender's board.
+  if (!params.has('saved') && ['ready', 'waiting'].includes(params.get('implementation'))) {
+    // A shared work queue does not inherit personal filters from an earlier visit.
+    state.chips = []
+    state.person = ''
+    state.status = ''
+  }
   if (params.has('chips')) {
     state.chips = params.get('chips').split(',')
     state.person = ''

@@ -18,7 +18,7 @@ const { createFeedbackService } = require('./feedback-service')
 const { createRoadmapStore } = require('./roadmap-store')
 const { createRoadmapService } = require('./roadmap-service')
 const { milestoneNotice, staleNotice, relTime } = require('./roadmap-ui')
-const { filterSpecs: filterPlanningSpecs, decorateSpecs: decoratePlanningSpecs, fail: roadmapError } = require('./roadmap')
+const { filterSpecs: filterPlanningSpecs, decorateSpecs: decoratePlanningSpecs, implementationSpecIds, fail: roadmapError } = require('./roadmap')
 const { scanCritic, resolveCritic, commentAnchorHash, SUGGESTION_TYPES } = require('./critic-markup')
 const { repairFrontmatterReview } = require('./frontmatter-review-repair')
 const { event: digestEvent, discussionState, discussionEvents, recipientDetails, renderDigest } = require('./notifications')
@@ -216,6 +216,7 @@ const COLUMNS = [
   { tag: 'approved', label: 'Approved' },
   { tag: 'implemented', label: 'Implemented' }
 ]
+const IMPLEMENTATION_FILTERS = [['', 'Any implementation status'], ['waiting', 'Waiting to be implemented'], ['ready', 'Ready to implement']]
 const STATUS_INDEX = new Map(COLUMNS.map((c, i) => [c.tag, i]))
 const IMPLEMENTED_IDX = STATUS_INDEX.get('implemented')
 const APPROVED_IDX = STATUS_INDEX.get('approved')
@@ -1046,7 +1047,7 @@ function render (buckets, q, ns, planning = {}) {
   const more = icon('<circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/>')
   const total = buckets.reduce((n, cards, i) => n + (i === IMPLEMENTED_IDX ? 0 : cards.length), 0)
   const filters = new URLSearchParams()
-  for (const [key, value] of Object.entries({ ns, q, milestone: planning.milestone, implementer: planning.implementer })) {
+  for (const [key, value] of Object.entries({ ns, q, milestone: planning.milestone, implementer: planning.implementer, implementation: planning.implementation })) {
     if (value) filters.set(key, value)
   }
   const empty = !buckets.some(b => b.length)
@@ -1226,7 +1227,8 @@ function render (buckets, q, ns, planning = {}) {
     ns: 'Project: ' + ns,
     q: 'Search: ' + q,
     milestone: 'Milestone: ' + (milestoneOptions.find(([id]) => id === planning.milestone)?.[1] || planning.milestone),
-    implementer: 'Implementer: ' + (implementerOptions.find(([id]) => id === planning.implementer)?.[1] || planning.implementer)
+    implementer: 'Implementer: ' + (implementerOptions.find(([id]) => id === planning.implementer)?.[1] || planning.implementer),
+    implementation: IMPLEMENTATION_FILTERS.find(([id]) => id === planning.implementation)?.[1]
   }
   const activeFilters = [...filters.keys()].map(key => {
     const rest = new URLSearchParams(filters)
@@ -1259,10 +1261,11 @@ function render (buckets, q, ns, planning = {}) {
         ${multiNs ? `<label>Project<select name="ns" aria-label="Filter by project">${options([['', 'All projects'], ...NAMESPACES.map(n => [n, n])], ns)}</select></label>` : ns ? `<input type="hidden" name="ns" value="${esc(ns)}">` : ''}
         <label>Milestone<select name="milestone" aria-label="Filter by milestone">${options(milestoneOptions, planning.milestone || '')}</select></label>
         <label>Implementer<select name="implementer" aria-label="Filter by implementer">${options(implementerOptions, planning.implementer || '')}</select></label>
+        <label>Implementation<select name="implementation" aria-label="Filter by implementation status">${options(IMPLEMENTATION_FILTERS, planning.implementation || '')}</select></label>
         <label data-enhanced hidden>Stage<select id="status-filter" aria-label="Filter by stage"><option value="">All stages</option>${COLUMNS.map(col => `<option value="${col.tag}">${esc(col.label)}</option>`).join('')}</select></label>
         <label data-enhanced hidden>Author or reviewer<select class="person" aria-label="Filter by author or reviewer"><option value="">Anyone</option>${personOptions}</select></label>
         <label class="toggle" data-enhanced hidden><input type="checkbox" id="toggle-impl">Show implemented</label>
-        <div class="filter-help"><p>Project, milestone and implementer reload the board. Stage and person filter it here.</p><button class="primary" type="submit" data-apply>Show these specs</button></div>
+        <div class="filter-help"><p>Project, milestone, implementer and implementation status reload the board. Stage and person filter it here.</p><button class="primary" type="submit" data-apply>Show these specs</button></div>
       </div>
     </details>
   </form>
@@ -7583,7 +7586,9 @@ async function handleRequest (req, res) {
     const ql = q.toLowerCase()
     const storedPlanning = await roadmapStore.read({ namespaces: ns ? [ns] : NAMESPACES, noteIds: view.specs.map(s => s.id) })
     const allPlannedSpecs = decoratePlanningSpecs(view.specs, storedPlanning)
+    const implementation = url.searchParams.get('implementation')
     const planning = { milestone: url.searchParams.get('milestone') || '', implementer: url.searchParams.get('implementer') || '', who: SETTINGS_ENABLED ? session(req) : null,
+      implementation: IMPLEMENTATION_FILTERS.some(([id]) => id === implementation) ? implementation : '',
       saved: url.searchParams.get('saved') || '', spec: url.searchParams.get('spec') || '',
       milestones: storedPlanning.milestones.filter(m => NAMESPACES.includes(m.namespace) && (!ns || m.namespace === ns)),
       implementers: [...new Map(allPlannedSpecs.filter(s => !ns || s.namespace === ns).flatMap(s => s.implementers).map(u => [u.id, u])).values()] }
@@ -7593,6 +7598,10 @@ async function handleRequest (req, res) {
     planning.csrf = planning.who ? csrfToken(planning.who) : ''
     if (planning.spec) planning.savedSpec = allPlannedSpecs.find(s => s.id === planning.spec)
     let specs = filterPlanningSpecs(allPlannedSpecs, planning, planning.who)
+    if (planning.implementation) {
+      const matching = implementationSpecIds(view.specs.filter(s => NAMESPACES.includes(s.namespace)), view.state, planning.implementation, canApprove)
+      specs = specs.filter(s => matching.has(s.id))
+    }
     if (ns) specs = specs.filter(s => s.namespace === ns)
     if (ql) specs = specs.filter(s => s.title.toLowerCase().includes(ql) || (s.content || '').toLowerCase().includes(ql))
     specs = specs.filter(s => !view.state.get(s.id)?.superseded_at)

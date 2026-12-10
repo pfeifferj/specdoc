@@ -36,10 +36,10 @@ administrator's correction. see [revising a merged spec](spec-lifecycle.md#revis
 
 the filter box narrows the cards already on the page as you type; enter asks
 the board for the full text of every spec instead. **Filters** holds the rest:
-project, milestone and implementer reload the board, while stage and
-author-or-reviewer filter the page you have. **My specs** and **To review**
-use the account signed in to the board, or your editor account when you are
-not signed in to the board. **To review** shows specs in **Ready for review** or
+project, milestone, implementer and implementation status reload the board,
+while stage and author-or-reviewer filter the page you have. **My specs** and
+**To review** use the account signed in to the board, or your editor account
+when you are not signed in. **To review** shows specs in **Ready for review** or
 **In review** where your GitHub account can still contribute to the required
 quorum. the approval count links to that list for the selected project.
 each filter in force shows as a token in the toolbar, and

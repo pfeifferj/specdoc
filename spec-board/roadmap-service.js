@@ -29,17 +29,19 @@ const hidden = (name, value) => `<input type="hidden" name="${esc(name)}" value=
 const count = raw => Math.min(999, Math.max(0, Math.trunc(Number(raw)) || 0))
 // The board's own view, rebuilt from the query string the card form carried.
 // Only the keys the board reads survive, so a crafted form cannot aim the
-// redirect anywhere but the board. These four are all of what render() puts in
-// nextQuery: stage, person, chips, layout and implemented are browser state
-// board.js restores on the next load, so the return address never carries them.
+// redirect anywhere but the board. Stage, person, chips, layout and implemented
+// are browser state board.js restores on the next load.
 const CARRIED = ['ns', 'q', 'milestone', 'implementer']
 function boardQuery (nextQuery) {
-  const carried = new URLSearchParams(String(nextQuery || '').slice(0, 500))
+  // Leave room for filters after the escaped search before limiting each value.
+  const carried = new URLSearchParams(String(nextQuery || '').slice(0, 4096))
   const out = new URLSearchParams()
   for (const key of CARRIED) {
     const value = carried.get(key)
-    if (value) out.set(key, value.slice(0, 200))
+    if (value) out.set(key, value.slice(0, key === 'q' ? 256 : 200))
   }
+  const implementation = carried.get('implementation')
+  if (implementation === 'ready' || implementation === 'waiting') out.set('implementation', implementation)
   return out
 }
 // The board as the card form left it. A refusal saved nothing, so the link

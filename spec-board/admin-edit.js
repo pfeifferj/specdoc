@@ -13,12 +13,15 @@ const headers = { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': '
   'X-Frame-Options': 'DENY', 'X-Content-Type-Options': 'nosniff' }
 
 function boardQuery (raw) {
-  const input = new URLSearchParams(String(raw || '').slice(0, 2000))
+  // Allow space for filters after a fully escaped board search.
+  const input = new URLSearchParams(String(raw || '').slice(0, 4096))
   const output = new URLSearchParams()
   for (const key of ['ns', 'q', 'milestone', 'implementer', 'stage', 'person', 'chips', 'layout', 'implemented']) {
     const value = input.get(key)
     if (value) output.set(key, value.slice(0, 500))
   }
+  const implementation = input.get('implementation')
+  if (implementation === 'ready' || implementation === 'waiting') output.set('implementation', implementation)
   return output.toString()
 }
 

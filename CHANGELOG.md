@@ -4,6 +4,8 @@
 
 ### changes
 
+- the board can filter to published feature specs **Waiting to be implemented**
+  or narrow the list to work that is **Ready to implement**.
 - request revisions on approved or implemented specs without unlocking them
   or making approvals stale. the owner can preview and submit the change for
   review, or dismiss the request without editing the spec.

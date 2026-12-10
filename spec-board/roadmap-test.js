@@ -1,5 +1,5 @@
 const assert = require('assert/strict')
-const { positiveId, milestoneInput, decorateSpecs, filterSpecs, roadmap: projectRoadmap } = require('./roadmap')
+const { positiveId, milestoneInput, decorateSpecs, filterSpecs, roadmap: projectRoadmap, implementationSpecIds } = require('./roadmap')
 const { roadmapPage, staleNotice } = require('./roadmap-ui')
 const { canApprove } = require('./server')
 const roadmap = (specs, state, data, now) => projectRoadmap(specs, state, data, now, canApprove)
@@ -28,6 +28,20 @@ assert.equal(model.milestones[0].percent, 0)
 const implemented = roadmap(specs, new Map([['a', { implemented_at: 'now' }]]), data)
 assert.equal(implemented.nodes.find(n => n.id === 'b').ready, true)
 assert.equal(implemented.milestones[0].implemented, 1)
+{
+  const candidates = [spec('ready'), spec('unpublished'), spec('awaiting-merge'), spec('revision-in-review', [], { statusIdx: 2 }),
+    spec('approval-needed', [], { required: 1 }), spec('blocked', ['ready']), spec('after-shipped', ['shipped']),
+    spec('shipped', [], { namespace: 'other/project', statusIdx: 2 }), spec('tagged-implemented', [], { statusIdx: 4 }),
+    spec('retired'), spec('top-level', [], { topLevel: true })]
+  const publications = new Map(candidates.map((s, i) => [s.id, { pr_number: i + 1, pr_state: 'merged' }]))
+  publications.delete('unpublished')
+  publications.get('awaiting-merge').pr_state = 'open'
+  publications.get('shipped').implemented_at = 'now'
+  publications.get('retired').superseded_at = 'now'
+  assert.deepEqual([...implementationSpecIds(candidates, publications, 'waiting', canApprove)],
+    ['ready', 'revision-in-review', 'approval-needed', 'blocked', 'after-shipped'])
+  assert.deepEqual([...implementationSpecIds(candidates, publications, 'ready', canApprove)], ['after-shipped', 'ready'])
+}
 for (const change of [specs.slice(1), specs.map(s => s.id === 'a' ? { ...s, namespace: 'other/r' } : s), specs.map(s => s.id === 'a' ? { ...s, topLevel: true } : s)]) {
   const m = roadmap(change, new Map(), data)
   assert.equal(m.milestones[0].incomplete, true)
