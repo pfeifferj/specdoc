@@ -149,6 +149,20 @@ test('a missing or unsupported authored phase cannot be submitted', async () => 
   }
 })
 
+test('revision preview asks the owner to leave one lifecycle tag before signing', async () => {
+  for (const required of [0, 2]) {
+    for (const phases of ['ready-for-review, approved', 'in-review, in-review']) {
+      const f = fixture()
+      f.state.policy.required = required
+      f.state.source.content = markdown.replace('approved', phases) + body
+      f.state.source.contentHash = contentHash(f.state.source.content)
+      await assert.rejects(f.prepare(), { status: 409, message: /leave one lifecycle tag/i })
+      assert.equal(f.state.mutations, 0)
+      assert.equal(f.state.thread.resolved, false)
+    }
+  }
+})
+
 test('dismissal, policy edits, and edited preview bytes invalidate a preview', async () => {
   for (const mutate of [f => { f.state.thread.resolved = true }, f => { f.state.policy.hash = 'policy-b' },
     f => { f.state.source.etag = '"different"' }, (_f, p) => { p.body += 'Changed without preview.' }]) {

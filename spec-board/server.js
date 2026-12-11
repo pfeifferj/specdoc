@@ -7399,7 +7399,9 @@ function retagSubmittedRevision (content, _source, { required }) {
   const next = required === 0 ? 'approved' : 'in-review'
   const { end, meta } = frontmatter(content)
   const tags = metaTags(meta)
-  const current = COLUMNS[reviewPhaseIndex(tags, 0)].tag
+  const phases = tags.filter(tag => STATUS_INDEX.has(tag))
+  if (phases.length > 1) throw reviewFail(409, 'Leave one lifecycle tag in the spec header, then preview the revision again.')
+  const [current] = phases
   const fail = () => reviewFail(409, 'The current spec cannot be moved into review. Check its status and preview again.')
   if (end < 0 || !['approved', 'implemented', 'ready-for-review', 'in-review'].includes(current)) throw fail()
   if (current === next) return content
