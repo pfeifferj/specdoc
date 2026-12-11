@@ -29,7 +29,7 @@ default. the second kind is a [top-level spec](#top-level-specs).
 |---|---|---|
 | `draft` | being written | default for any spec note |
 | `ready-for-review` | author considers it reviewable | "mark ready for review" in the editor navbar, or edit the tag |
-| `in-review` | review underway | automatic once the first comment thread appears (computed by the board; resolving every thread reverts it), or "start review" |
+| `in-review` | review underway | A ready spec moves here while it has an open inline comment or Discussion thread. Select **Start review** to keep it here after the last thread closes. |
 | `approved` | approval quorum met; publication checks still apply | the approval that meets quorum sets the tag |
 | `implemented` | implementing commit merged | an `implements` commit is detected; the card leaves the board |
 

@@ -52,7 +52,7 @@ async function main () {
     const realRequire = fixture.require.bind(fixture)
     fixture.require = name => name === 'pg' ? { Pool: class { constructor () { return db } } } : realRequire(name)
     fixture._compile(fs.readFileSync(file, 'utf8') + `
-      Object.assign(module.exports, { ensureState, authorizeSummary, reviewLimited, diffLimited, recordFeedbackDiscussion,
+      Object.assign(module.exports, { ensureState, attachOpenDiscussions, authorizeSummary, reviewLimited, diffLimited, recordFeedbackDiscussion,
         authorizeCheckpoint, checkpointSection, checkpointPreview: async () => {
           const state = await loadState()
           const roles = await feedbackRoles('team/specs', true)
@@ -194,15 +194,43 @@ async function main () {
     const service = createReviewService({ store, loadSource: (id, client = db, options) => reviewCurrentSource(id, client, options),
       authorize: async () => true })
     const actor = { provider: 'github', subject: '201', login: 'approver' }
+    const state = new Map()
+    const assertReviewLane = async (cached, expected) => {
+      const id = cached.id
+      const specs = await server.attachOpenDiscussions([cached], db)
+      assert.equal(server.noteRecord(id, specs, state).status, expected, 'the public note record follows current discussions')
+      assert.deepEqual(server.specList(specs, state, { status: expected }).map(spec => [spec.id, spec.status]), [[id, expected]])
+      const live = await reviewCurrentSource(id, db)
+      assert.equal(live.reviewStatus, expected, 'review actions see the current status')
+      assert.equal((await reviewRecord(live, await store.status(id), db)).status, expected, 'Discussion agrees with the board')
+      return specs[0]
+    }
+    let cached = await assertReviewLane(current.spec, 'ready-for-review')
     const thread = await service.act('proposal', actor, 'thread', { body: 'How does recovery work?', requestId: crypto.randomUUID() })
+    cached = await assertReviewLane(cached, 'in-review')
     current = await source()
     const blocked = await reviewRecord(current, await store.status('proposal'), db)
     assert.equal(blocked.openDiscussions, 1)
     assert.equal(canApprove(current.spec), false, 'a fresh general-discussion count blocks publication despite quorum')
+    const remaining = await service.act('proposal', actor, 'thread', { body: 'When does the checkpoint expire?', requestId: crypto.randomUUID() })
     await service.act('proposal', actor, 'resolve', { threadId: thread.threadId, version: thread.version, requestId: crypto.randomUUID() })
+    cached = await assertReviewLane(cached, 'in-review')
+    await service.act('proposal', actor, 'resolve', { threadId: remaining.threadId, version: remaining.version, requestId: crypto.randomUUID() })
+    await assertReviewLane(cached, 'ready-for-review')
     current = await source()
+    assert.equal(current.content, content, 'opening and resolving discussions leaves note tags and text intact')
     await reviewRecord(current, await store.status('proposal'), db)
     assert.equal(canApprove(current.spec), true)
+    for (const tag of ['draft', 'in-review', 'approved']) {
+      const id = 'tagged-' + tag
+      await db.query(`INSERT INTO "Notes" (id, shortid, title, content, permission, "ownerId")
+        VALUES ($1,$2,$2,$3,'editable','owner')`, [crypto.randomUUID(), id, content.replace('ready-for-review', tag)])
+      const tagged = await reviewCurrentSource(id, db)
+      const thread = await service.act(id, actor, 'thread', { body: 'Who can retry a checkpoint?', requestId: crypto.randomUUID() })
+      const open = await assertReviewLane(tagged.spec, tag)
+      await service.act(id, actor, 'resolve', { threadId: thread.threadId, version: thread.version, requestId: crypto.randomUUID() })
+      await assertReviewLane(open, tag)
+    }
     let pending = await pendingReviewSource('proposal', db)
     assert.deepEqual(pending.approved, ['201'])
     await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=\'proposal\'', [content.replace('remains available', 'expires after recovery')])

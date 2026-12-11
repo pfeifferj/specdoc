@@ -404,6 +404,12 @@ function encodeNoteId (id) {
   return Buffer.from(hex, 'hex').toString('base64url')
 }
 
+function reviewPhaseIndex (tags, inlineThreads, discussions = 0) {
+  let phase = 0
+  for (const tag of tags) if (STATUS_INDEX.has(tag)) phase = Math.max(phase, STATUS_INDEX.get(tag))
+  return phase === READY_IDX && (inlineThreads > 0 || discussions > 0) ? IN_REVIEW_IDX : phase
+}
+
 function specsFromRows (rows, state = new Map()) {
   const specs = []
   for (const r of rows) {
@@ -411,16 +417,8 @@ function specsFromRows (rows, state = new Map()) {
     const { meta } = header
     const tags = metaTags(meta)
     if (!tags.includes(SPEC_TAG)) continue
-    // ponytail: right-most (most advanced) status tag wins; no status -> Draft.
-    // Revisit if a spec legitimately needs parallel statuses.
-    let idx = 0
-    for (const t of tags) if (STATUS_INDEX.has(t)) idx = Math.max(idx, STATUS_INDEX.get(t))
-    // First comment thread means review has started: advance the effective
-    // status. The note's tag is never rewritten (content lives in HedgeDoc's
-    // server memory); this is computed, so resolving all threads reverts it.
     const comments = countCommentThreads(r.content)
     const suggestions = countSuggestions(r.content)
-    if (idx === READY_IDX && comments > 0) idx = IN_REVIEW_IDX
     const ownerProfile = parseProfile(r.owner_profile)
     const author = ownerProfile.username || ownerProfile.displayName || (meta.owner && String(meta.owner)) || ''
     // Owner's HedgeDoc display name (empty for non-GitHub accounts); the git
@@ -443,7 +441,7 @@ function specsFromRows (rows, state = new Map()) {
       title: r.title || r.shortid,
       url: `${BASE_URL}/${encodeURIComponent(r.alias || r.shortid)}`,
       changed: r.lastchangeAt,
-      statusIdx: idx,
+      statusIdx: reviewPhaseIndex(tags, comments),
       author,
       authorDisplayName,
       ownerId: r.owner_id || null,
@@ -3499,7 +3497,9 @@ async function attachOpenDiscussions (specs, db = pool) {
   const counts = new Map(rows.map(row => [row.note_id, row]))
   return specs.map(spec => {
     const row = counts.get(spec.id)
-    return { ...spec, openDiscussions: row?.count || 0, openAmendments: row?.amendments || 0,
+    const openDiscussions = row?.count || 0
+    return { ...spec, statusIdx: reviewPhaseIndex(spec.tags, spec.comments, openDiscussions),
+      openDiscussions, openAmendments: row?.amendments || 0,
       firstAmendment: row?.first_amendment || null, openRevisionRequests: row?.revisions || 0,
       firstRevisionRequest: row?.first_revision || null, openAmendmentRevisions: row?.amendment_revisions || 0 }
   })
@@ -3539,7 +3539,7 @@ function setSnapshot (specs, state) {
 async function refreshSnapshot () {
   const state = await loadState()
   const specs = await rolesForSpecs(specsFromRows(await queryNotes(), state), true)
-  setSnapshot(specs, state)
+  setSnapshot(await attachOpenDiscussions(specs), state)
 }
 
 let polling = false
@@ -5638,7 +5638,7 @@ const consistencyCache = new Map()
 
 async function consistencyInput () {
   const [rows, state] = await Promise.all([queryNotes(), loadState()])
-  return { specs: specsFromRows(rows, state), state }
+  return { specs: await attachOpenDiscussions(specsFromRows(rows, state)), state }
 }
 
 async function consistencySources (ns, { input, cacheOnly = false } = {}) {
@@ -6858,6 +6858,10 @@ async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = 
   if (!spec || (publicOnly && !spec.validNamespace)) return null
   if (publicOnly && !await currentPublicNote(id, db)) return null
   if (publicOnly) await assertModerationAllowed(db, spec)
+  if (spec.statusIdx === READY_IDX) {
+    spec.openDiscussions = await reviewStore.openCount(id, db)
+    spec.statusIdx = reviewPhaseIndex(spec.tags, spec.comments, spec.openDiscussions)
+  }
   const owner = parseProfile(rows[0].owner_profile)
   const subject = String(owner.id || '')
   const ownerSubject = owner.provider === 'github' && /^[1-9]\d{0,19}$/.test(subject) &&
@@ -7246,7 +7250,8 @@ async function reviewRecord (source, { openDiscussions, openAmendments, firstAme
   spec.approvalReceipts = snapshots.filter(row => row.kind === 'approval' && !excluded.has(row.subject))
   applyRoles(spec, policy ? policy.roles : undefined)
   spec.staleApprovals = spec.approvalReceipts.filter(row => !matchesApproval(spec.candidate, row)).map(row => row.label)
-  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
+  Object.assign(spec, { statusIdx: reviewPhaseIndex(spec.tags, spec.comments, openDiscussions),
+    openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
   const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state }]])
   return noteRecord(source.id, [spec], state)
 }
