@@ -22,7 +22,9 @@ async function main () {
   try {
     await admin.query(`CREATE SCHEMA ${schema}`)
     db = new Pool({ connectionString, options: `-c search_path=${schema}`, max: 6 })
-    await db.query('CREATE TABLE "Notes" (id uuid PRIMARY KEY, shortid text UNIQUE, content text, permission text, title text, alias text, authorship text, "lastchangeAt" timestamptz, "ownerId" uuid)')
+    await db.query(`CREATE TABLE "Notes" (id uuid PRIMARY KEY, shortid text UNIQUE, content text, permission text,
+      title text, alias text, authorship text, "lastchangeAt" timestamptz DEFAULT now(), "updatedAt" timestamptz DEFAULT now(),
+      "ownerId" uuid, "lastchangeuserId" uuid)`)
     await db.query('CREATE TABLE "Users" (id uuid PRIMARY KEY, profile text, profileid text, email text)')
     let lostResponse = false, changes = 0, lockId = null, beforeReturn = null
     const receipts = new Map()
