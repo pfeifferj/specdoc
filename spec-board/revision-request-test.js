@@ -4,6 +4,7 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { contentHash } = require('./editor-client')
 const { createRevisionRequestService, prefill, revisionBody } = require('./revision-request')
+const { retagSubmittedRevision } = require('./server')
 
 const id = 'specaaaa'
 const threadId = '14'
@@ -15,7 +16,7 @@ const changed = body.replace('old', 'new')
 function fixture () {
   const state = {
     source: { id, namespace: 'team/specs', ownerSubject: '42', public: true, permission: 'locked',
-      title: 'Fragment', url: 'https://editor.example/' + id, content: markdown + body,
+      title: 'Fragment', status: 'approved', url: 'https://editor.example/' + id, content: markdown + body,
       contentHash: contentHash(markdown + body), etag: '"' + 'a'.repeat(64) + '"',
       publication: { number: 14, commit: 'ref' } },
     thread: { id: threadId, version: 1, resolved: false, associations: [{ noteId: id, namespace: 'team/specs' }],
@@ -58,7 +59,7 @@ function fixture () {
     verify: token => token ? JSON.parse(Buffer.from(token, 'base64url').toString()) : null,
     loadSource: async () => structuredClone(state.source),
     authorizeActor: async () => {}, policy: async () => structuredClone(state.policy),
-    toReview: (content, _source, policy) => policy.required ? content.replace('approved', 'in-review') : content,
+    toReview: retagSubmittedRevision,
     readReceipt: async (_, key) => state.receipt?.audit.operationId === key ? state.receipt : null,
     mutateEditor: async input => {
       assert.ok(state.lease)
@@ -121,6 +122,31 @@ test('submitting transitions only the selected request after the author save', a
   assert.deepEqual(f.state.source.publication, originalPublication)
   await f.submit(preview)
   assert.equal(f.state.mutations, 1)
+})
+
+test('a submitted revision writes the required phase even when discussion already moved the ready spec into review', async () => {
+  for (const [required, next] of [[0, 'approved'], [1, 'in-review']]) {
+    const f = fixture()
+    const header = '---\ntags: [spec, ready-for-review-tools, "ready-for-review", "ready-for-review, notes"] # ready-for-review\nowner: ready-for-review\n---\n'
+    f.state.source.content = header + body
+    f.state.source.contentHash = contentHash(f.state.source.content)
+    f.state.source.status = 'in-review'
+    f.state.policy.required = required
+    await f.submit(await f.prepare())
+    assert.equal(f.state.source.content, header.replace('"ready-for-review"', '"' + next + '"') + changed)
+    assert.equal(f.state.thread.resolved, true)
+  }
+})
+
+test('a missing or unsupported authored phase cannot be submitted', async () => {
+  for (const tag of ['draft', 'custom']) {
+    const f = fixture()
+    f.state.source.content = markdown.replace('approved', tag) + body
+    f.state.source.contentHash = contentHash(f.state.source.content)
+    f.state.source.status = 'in-review'
+    await assert.rejects(f.prepare(), { status: 409 })
+    assert.equal(f.state.mutations, 0)
+  }
 })
 
 test('dismissal, policy edits, and edited preview bytes invalidate a preview', async () => {

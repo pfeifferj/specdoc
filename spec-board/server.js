@@ -7395,18 +7395,33 @@ const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, r
   }
 })
 
-function retagSubmittedRevision (content, current, required) {
+function retagSubmittedRevision (content, _source, { required }) {
   const next = required === 0 ? 'approved' : 'in-review'
-  if (current === next) return content
   const { end, meta } = frontmatter(content)
-  const start = content.slice(0, end).search(/^tags:/m)
-  const fail = () => reviewFail(409, 'The current spec cannot be moved into review. Check its status and preview again.')
-  if (end < 0 || start < 0 || !['approved', 'implemented', 'ready-for-review', 'in-review'].includes(current)) throw fail()
   const tags = metaTags(meta)
-  const changed = content.slice(0, start) + content.slice(start, end).replace(
-    new RegExp('\\b' + current + '\\b', 'i'), next) + content.slice(end)
+  const current = COLUMNS[reviewPhaseIndex(tags, 0)].tag
+  const fail = () => reviewFail(409, 'The current spec cannot be moved into review. Check its status and preview again.')
+  if (end < 0 || !['approved', 'implemented', 'ready-for-review', 'in-review'].includes(current)) throw fail()
+  if (current === next) return content
+
+  // Use the parsed tags to locate whole YAML values. The phase name can also
+  // appear in comments, longer tags or other metadata that must stay intact.
+  const header = content.slice(0, end)
+  const pattern = new RegExp('\\b' + current + '\\b', 'gi')
+  const locations = new Map()
+  const marked = header.replace(pattern, (_word, offset) => {
+    const key = 'p' + locations.size
+    locations.set(key, offset)
+    return key
+  })
+  const markedTags = metaTags(frontmatter(marked + '\n---').meta)
+  const offsets = new Set(tags.flatMap((tag, i) => tag === current ? [locations.get(markedTags[i])] : []))
+  if (offsets.has(undefined)) throw fail()
+  const changed = header.replace(pattern, (word, offset) => offsets.has(offset) ? next : word) + content.slice(end)
   const parsed = frontmatter(changed).meta
-  if (JSON.stringify(metaTags(parsed)) !== JSON.stringify(tags.map(tag => tag === current ? next : tag)) ||
+  const resultTags = metaTags(parsed)
+  if (COLUMNS[reviewPhaseIndex(resultTags, 0)].tag !== next ||
+      JSON.stringify(resultTags) !== JSON.stringify(tags.map(tag => tag === current ? next : tag)) ||
       publicationCandidate.canonical({ ...meta, tags: null }) !== publicationCandidate.canonical({ ...parsed, tags: null })) throw fail()
   return changed
 }
@@ -7421,7 +7436,7 @@ const revisionRequests = createRevisionRequestService({
     applyRoles(source.spec, policy.roles)
     return { required: policy.required, hash: source.spec.candidate.policy, admitted: source.spec.admitted }
   },
-  toReview: (content, source, policy) => retagSubmittedRevision(content, source.status, policy.required),
+  toReview: retagSubmittedRevision,
 
   mutateEditor: mutation => { assertPublicationLock(); return mutateEditor(mutation) },
   readReceipt: async (id, operationId) => {
@@ -7880,6 +7895,7 @@ if (require.main === module) {
 } else {
   module.exports = { appendReply, botEdit, tokenHash, placeProposals, retagInReview, recoverPublication, takeSnapshot, applySnapshotPlan, loadNoteSnapshots, snapshotBody, migrateSnapshotIntegrity, currentPublicNote, withTx, upsertState, enqueueEmails, basicPage, settingsPage, botsPage, privacyPage, unsubGet, roadmapCheckpoint, render, frontmatter, metaTags, recordedApprovals, countApprovals, snapshotPlan, voidedApprovals, revisionNote, resolveSnapshotRef, defaultFrom, changesPage, resolveCritic, fenceRanges, countCommentThreads, countSuggestions, commentAnchorHash, threadAnchors, reviewHash, injectComments, callBot, botFailed, REVIEW_SYSTEM, validateBot, specsFromRows, applyRoles, quorumMet, canApprove, canPublish, relationsValid, supersessionTarget, parseSpecRelations, commitPrefix, buildBoard, slug, numberedSlug, normSpecsDir, stripFrontmatter, specAbstract, implementsRefs, specRef, dependsOnRefs, specGraph, specRefTarget, noteRecord, mermaidMap, mapPage, namespaceMapDoc, clientIp, rateLimited, specPage, encodeCursor, specsGet, specGet, revisionsGet, revisionGet, specSummary, specList, revisionList, checkpointTags, checkpointBlockers, checkpointChanges, parseSummary, CHANGELOG_SYSTEM, checkpointMessage, checkpointsPage, inBatches, overlapCorpus, openSpecPr, revisionPlan, lockPlan, publishedBody, publishedHash, publicSpecs, shiftAuthorship, commentReviewers, reviewContext, reviewPeers, reviewLookup, refResolver, splitFindings, mergePr, renderDigest, emailFooter, profileEmail, resolveRecipients, signToken, verifyToken }
   module.exports.publishedDeltas = publishedDeltas
+  module.exports.retagSubmittedRevision = retagSubmittedRevision
   module.exports.reviewRetry = reviewRetry
   Object.assign(module.exports, { reviewCurrentSource, reviewPolicy, authorizeReview, prepareReviewAuthorization, reviewRecord,
     pendingReviewSource, pendingReviewRecipients, retractApprovalRecord, endApprovalRound, proposalMatches, proposalSummaryHtml,

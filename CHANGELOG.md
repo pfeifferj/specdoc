@@ -11,6 +11,8 @@
   spec whose implementation has merged.
 - Closing a reviewed comment in the first heading keeps the vote when the
   spec takes its title from that heading.
+- Submitting a revision on a ready spec with an open Discussion now marks it
+  **In review**, or **Approved** when the project requires no votes.
 - **Approve** now resolves the open inline comments in the version you reviewed.
   You can still read their replies under **Show resolved**. Suggestions need a
   separate **Accept** or **Reject**.
