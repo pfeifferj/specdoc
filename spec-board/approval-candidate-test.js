@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { candidate } = require('./publication-candidate')
-const { openCommentEnds, matchesApproval, matchesReviewedCandidate } = require('./approval-candidate')
+const { headingTitle, openCommentEnds, matchesApproval, matchesReviewedCandidate } = require('./approval-candidate')
 
 const marker = '{>>%%resolved%%<<}'
 const root = '{>>@reviewer: Check the wording<<}'
@@ -13,6 +13,38 @@ const spec = { id: 'one', title: 'Review', namespace: 'team/specs', permission: 
 const current = (body, fields) => candidate({ ...spec, ...fields }, body)
 const receiptFor = original => ({ candidate_hash: original.hash, policy_hash: original.policy,
   open_comment_ends: openCommentEnds(original.value.body) })
+
+test('derived titles use the text of the first rendered H1, as in the editor', () => {
+  for (const [body, title] of [
+    ['# [**Heading**](https://example.com) ' + root, 'Heading ' + root],
+    ['Term &amp; use ' + root + '\n===========', 'Term & use ' + root],
+    ['> # Child ' + root, 'Child ' + root],
+    ['# ![image-alt](https://example.com) ' + root, root],
+    ['# Already `' + marker + '` ' + root, 'Already ' + marker + ' ' + root],
+    ['Line one\nLine two ' + root + '\n===========\n\n# Later', 'Untitled'],
+    ['```\n# Example\n```\n\n## Section', 'Untitled']
+  ]) assert.equal(headingTitle(body), title)
+})
+
+test('only a proven change to a derived H1 title can follow a marker-only resolution', () => {
+  const body = '# **Heading** `' + marker + '` ' + root + '\n\nBody.'
+  const before = 'Heading ' + marker + ' ' + root
+  const original = current(body, { title: before })
+  const receipt = receiptFor(original)
+  assert.equal(receipt.open_comment_ends.length, 1)
+  const closed = body.replace(root, root + marker)
+  const after = before + marker
+  const derived = (body, title, fields = {}) => current(body, { title, titleFromHeading: true, ...fields })
+  assert.equal(derived(body, before).hash, original.hash)
+  assert.equal(matchesApproval(derived(closed, after), receipt), true)
+  assert.equal(matchesReviewedCandidate(derived(closed, after), original.value, original.hash), true)
+  for (const changed of [current(closed, { title: after }), derived(closed, 'Renamed'),
+    derived(closed + ' New text.', after), derived(closed, after, { namespace: 'another/project' })]) {
+    assert.equal(matchesApproval(changed, receipt), false)
+    assert.equal(matchesReviewedCandidate(changed, original.value, original.hash), false)
+  }
+  assert.equal(matchesApproval(derived(closed, after), { ...receipt, open_comment_ends: null }), false)
+})
 
 test('any subset of the original open threads can close, including duplicate roots and reopened threads', () => {
   const parts = [root, root, root + marker + reply, root + marker, '{>>@author: %%resolved%%<<}']

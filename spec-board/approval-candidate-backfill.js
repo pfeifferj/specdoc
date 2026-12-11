@@ -2,7 +2,7 @@
 
 const DiffMatchPatch = require('diff-match-patch')
 const { canonical, candidate, digest } = require('./publication-candidate')
-const { openCommentEnds } = require('./approval-candidate')
+const { headingTitle, openCommentEnds } = require('./approval-candidate')
 
 // HedgeDoc keeps the first document in lastContent, forward patches between
 // revisions, and a full copy of the latest document. Older rows may contain
@@ -50,7 +50,13 @@ function editorCandidates (row, content, { specsFromRows, stripFrontmatter, slug
   const value = candidate(spec, stripFrontmatter(content)).value
   const areas = new Set([row.category, spec.area, spec.area && slug(spec.area), '',
     ...spec.tags.filter(tag => /^[\w.-]+$/.test(tag))])
-  return [...areas].filter(area => typeof area === 'string').map(area => ({ ...value, area }))
+  const titles = new Set([value.title])
+  if (content !== row.content && spec.titleFromHeading && value.body.includes('{>>')) {
+    const title = headingTitle(value.body)
+    if (title !== null) titles.add(title)
+  }
+  return [...areas].filter(area => typeof area === 'string')
+    .flatMap(area => [...titles].map(title => ({ ...value, area, title })))
 }
 
 async function backfillApprovalCandidates (db, parsers) {

@@ -23,6 +23,7 @@ async function main () {
   const resolved = original.replace('Answer<<}', 'Answer<<}{>>%%resolved%%<<}')
   const later = '\n{>>@owner: New question after approval<<}'
   const mutations = []
+  const sources = new Map()
   let db, interfere
   try {
     await admin.query('CREATE SCHEMA ' + schema)
@@ -48,18 +49,21 @@ async function main () {
       const mutation = JSON.parse(options.body)
       assert.equal(mutation.operation, 'resolve-approval-comments')
       assert.equal(mutation.actor.subject, '201')
-      assert.equal(mutation.content, resolved)
+      const target = sources.get(mutation.noteId).replace('Answer<<}', 'Answer<<}{>>%%resolved%%<<}')
+      assert.equal(mutation.content, target)
       mutations.push(mutation)
       if (interfere === 'edit-before-save') await addComment(mutation.noteId)
       const before = await note(mutation.noteId)
       if (contentHash(before.content) !== mutation.expectedHash || editorNoteEtag(before) !== mutation.expectedETag) {
         return Response.json({ error: 'Review source changed' }, { status: 412 })
       }
-      await db.query('UPDATE "Notes" SET content=$1, "lastchangeAt"=now() WHERE id=$2', [resolved, before.id])
-      const afterHash = contentHash(resolved)
-      const result = { version: 1, noteId: before.shortid, permission: before.permission, contentHash: afterHash, applied: true,
+      const title = /^# (.+)$/m.exec(target)[1]
+      await db.query('UPDATE "Notes" SET content=$1, title=$2, "lastchangeAt"=now() WHERE id=$3', [target, title, before.id])
+      const afterHash = contentHash(target)
+      const result = { version: 1, noteId: before.shortid, permission: before.permission, contentHash: afterHash, titleHash: contentHash(title), applied: true,
         audit: { operationId: mutation.operationId, actor: { ...mutation.actor, id: approverId }, reason: mutation.reason,
           beforeHash: mutation.expectedHash, afterHash, createdAt: new Date().toISOString(), etag: editorNoteEtag(await note(before.shortid)) } }
+      if (interfere === 'older-editor') delete result.titleHash
       await db.query('INSERT INTO "SpecBoardMutations" VALUES ($1,$2,$3)', [mutation.operationId, before.id, result])
       if (interfere === 'lose-response') return Response.json({ error: 'Response unavailable' }, { status: 503 })
       return Response.json(result)
@@ -74,12 +78,13 @@ async function main () {
     const server = fixture.exports
     await server.ensureState()
 
-    async function create (id) {
+    async function create (id, content = original) {
+      sources.set(id, content)
       await db.query(`INSERT INTO "Notes"(id,shortid,content,permission,title,"ownerId")
-        VALUES ($1,$2,$3,'editable','Example',$4)`, [crypto.randomUUID(), id, original, ownerId])
+        VALUES ($1,$2,$3,'editable',$4,$5)`, [crypto.randomUUID(), id, content, /^# (.+)$/m.exec(content)[1], ownerId])
       await server.upsertState({ id, namespace: 'team/specs', status: 'in-review' }, db)
       const token = server.signToken({ version: 1, purpose: 'spec-approval', provider: 'github', subject: '201', username: 'reviewer',
-        noteId: id, action: 'approve', contentHash: contentHash(original), exp: Date.now() + 60000 }, process.env.EDITOR_SECRET)
+        noteId: id, action: 'approve', contentHash: contentHash(content), exp: Date.now() + 60000 }, process.env.EDITOR_SECRET)
       return async () => {
         const req = Readable.from([JSON.stringify({ action: 'approve', token })])
         const res = { writeHead (code) { this.code = code; return this }, end (body) { this.body = JSON.parse(body) } }
@@ -148,6 +153,8 @@ async function main () {
     const recover = await create('approval-three')
     assert.equal((await recover()).code, 503)
     assert.equal((await approvals('approval-three')).length, 0)
+    await db.query(`UPDATE spec_board_pending_approvals SET operation=operation-'candidateMetadata' WHERE note_id='approval-three'`)
+    await db.query(`UPDATE "SpecBoardMutations" SET result=result-'titleHash' WHERE "noteId"=(SELECT id FROM "Notes" WHERE shortid='approval-three')`)
     await addComment('approval-three')
     interfere = null
     await server.recoverPendingApprovals()
@@ -158,6 +165,39 @@ async function main () {
     assert.equal(recovered.body.approvedContentHash, contentHash(resolved))
     assert.equal(recovered.body.approvals, 0, 'the recovered approval covers the resolved version before the later comment')
     assert.equal(mutations.length, 3, 'recovery reads the committed editor receipt')
+
+    const heading = original.replace('# Example\n', '# Example ')
+    const approveHeading = await create('heading', heading)
+    const live = await approveHeading()
+    assert.equal(live.code, 200, JSON.stringify(live.body))
+    assert.equal(live.body.approvals, 1, 'closing a heading thread credits the confirmed editor title')
+
+    interfere = 'older-editor'
+    const olderEditor = await create('older-editor-heading', heading)
+    assert.equal((await olderEditor()).body.approvals, 1, 'the exact saved row also binds an older editor response')
+
+    interfere = 'lose-response'
+    const recoverHeading = await create('heading-recovery', heading)
+    assert.equal((await recoverHeading()).code, 503)
+    const confirmed = await note('heading-recovery')
+    await db.query('UPDATE "Notes" SET title=$1,content=$2,"lastchangeAt"=now() WHERE id=$3',
+      ['Later title', confirmed.content.replace(/^# .+$/m, '# Later title'), confirmed.id])
+    interfere = null
+    await server.recoverPendingApprovals()
+    assert.equal((await recoverHeading()).body.approvals, 0, 'a later heading is outside the saved approval')
+    await db.query('UPDATE "Notes" SET title=$1,content=$2,"lastchangeAt"=now() WHERE id=$3',
+      [confirmed.title, confirmed.content, confirmed.id])
+    assert.equal((await recoverHeading()).body.approvals, 1, 'recovery credited exactly the saved heading and body')
+
+    interfere = 'lose-response'
+    const unconfirmed = await create('unconfirmed-title', heading)
+    assert.equal((await unconfirmed()).code, 503)
+    await db.query(`UPDATE "SpecBoardMutations" SET result=result-'titleHash' WHERE "noteId"=(SELECT id FROM "Notes" WHERE shortid='unconfirmed-title')`)
+    await addComment('unconfirmed-title')
+    interfere = null
+    await server.recoverPendingApprovals()
+    assert.equal((await unconfirmed()).code, 409)
+    assert.equal((await approvals('unconfirmed-title')).length, 0, 'a later row cannot supply the missing title attestation')
     console.log('Approval resolution, replay, conflict and recovery checks passed.')
   } finally {
     global.fetch = savedFetch

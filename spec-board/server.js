@@ -49,7 +49,7 @@ const { createPublicationRecovery } = require('./publication-recovery')
 const { claimPublication, completePublication } = require('./publication-state')
 const { subject: githubSubject, principals, governance, authorized } = require('./security-identities')
 const publicationCandidate = require('./publication-candidate')
-const { matchesApproval, matchesReviewedCandidate, openCommentEnds } = require('./approval-candidate')
+const { headingTitle, matchesApproval, matchesReviewedCandidate, openCommentEnds } = require('./approval-candidate')
 const publicationIntents = require('./publication-intent')
 const { createPublicationAutoMerge, mergePolicy } = require('./publication-auto-merge')
 const { closePendingPublication, supersedePendingPublication, pendingInitialIntents } = require('./publication-replacement')
@@ -283,6 +283,10 @@ function metaTags (meta) {
   return normList(meta.tags).map(t => t.toLowerCase())
 }
 
+function explicitTitle (meta) {
+  return meta.title && (typeof meta.title === 'string' || typeof meta.title === 'number') ? String(meta.title) : null
+}
+
 // hedgedoc's per-character authorship: [userId, start, end, createdAt,
 // updatedAt] atoms over the document, assigned by the server from the
 // session that sent each edit. Stored as a JSON string.
@@ -439,6 +443,7 @@ function specsFromRows (rows, state = new Map()) {
       alias: r.alias || null,
       urlId: encodeNoteId(r.id),
       title: r.title || r.shortid,
+      titleFromHeading: explicitTitle(meta) === null,
       url: `${BASE_URL}/${encodeURIComponent(r.alias || r.shortid)}`,
       changed: r.lastchangeAt,
       statusIdx: reviewPhaseIndex(tags, comments),
@@ -1472,13 +1477,14 @@ async function prepareApproval (db, event, namespace, signed, roles) {
   await checkApprovalSource(db, source, namespace, event.actor, roles)
   const content = resolveInlineComments(source.content)
   const target = publicationCandidate.candidate(source.spec, stripFrontmatter(content))
+  const { body, ...candidateMetadata } = target.value
   const receipt = { provider: 'github', subject: event.actor.subject, candidate_hash: target.hash, policy_hash: target.policy,
-    open_comment_ends: openCommentEnds(target.value.body) }
+    open_comment_ends: openCommentEnds(body) }
   if (content === source.content) {
     return { saved: await recordCandidateApproval(db, event, receipt, source.body, source.contentHash) }
   }
   const operationId = crypto.randomUUID()
-  const operation = { operationId, event, receipt, beforeCandidate: source.spec.candidate.hash, round: await approvalRound(db, source.id),
+  const operation = { operationId, event, receipt, candidateMetadata, beforeCandidate: source.spec.candidate.hash, round: await approvalRound(db, source.id),
     mutation: { operation: 'resolve-approval-comments', operationId, namespace, noteId: source.id,
       expectedHash: source.contentHash, expectedETag: source.etag, expectedPermission: source.permission, content,
       reason: 'Resolve inline comments on approval', actor: { provider: 'github', subject: event.actor.subject, username: event.actor.login } } }
@@ -1486,8 +1492,29 @@ async function prepareApproval (db, event, namespace, signed, roles) {
   return { operation }
 }
 
+function confirmedApprovalReceipt (operation, saved, source) {
+  const { receipt, mutation, candidateMetadata } = operation
+  const body = stripFrontmatter(mutation.content)
+  const metadata = candidateMetadata || { ...source.spec.candidate.value, policy: receipt.policy_hash }
+  const hashWithTitle = title => publicationCandidate.digest(publicationCandidate.canonical({ ...metadata, body, title }))
+  if (candidateMetadata && hashWithTitle(metadata.title) !== receipt.candidate_hash) throw new Error('Invalid pending approval candidate')
+  // A later edit can replace the live title before recovery reads the editor's
+  // receipt. Use the saved row or verify the old title against its durable hash.
+  const sameVersion = source.etag === saved.audit.etag
+  let title = metadata.title
+  if (sameVersion) title = source.spec.title
+  else if (saved.titleHash !== contentHash(title)) title = explicitTitle(frontmatter(mutation.content).meta) ?? headingTitle(body)
+  const fail = () => approvalError(409, 'The saved title could not be confirmed. Review the current spec before approving again.')
+  if (typeof title !== 'string' || (saved.titleHash && saved.titleHash !== contentHash(title))) throw fail()
+  const hash = hashWithTitle(title)
+  // Older pending operations lack immutable metadata. Older editor receipts
+  // lack a title hash. Without both bindings a changed candidate needs a new vote.
+  if (hash !== receipt.candidate_hash && (!candidateMetadata || (!sameVersion && !saved.titleHash))) throw fail()
+  return { ...receipt, candidate_hash: hash }
+}
+
 async function settleApproval (lease, operation, roles) {
-  const { event, mutation, receipt, operationId } = operation
+  const { event, mutation, operationId } = operation
   const { noteId } = event
   // Read the editor receipt after locking the note: a save whose HTTP response
   // was lost may already have committed, even if a later edit changed the ETag.
@@ -1498,13 +1525,14 @@ async function settleApproval (lease, operation, roles) {
       if (!saved.applied) throw approvalError(503, 'The editor has not confirmed the comment resolution.')
       validateEditorResult(mutation, saved)
     }
-    let error = saved ? null : refusal
+    let receipt, error = saved ? null : refusal
     try {
       await checkApprovalSource(db, source, mutation.namespace, event.actor, roles)
       if (await approvalRound(db, noteId) !== operation.round) throw approvalError(409, 'This approval round has ended.')
       if (!saved && (source.etag !== mutation.expectedETag || source.spec.candidate.hash !== operation.beforeCandidate)) {
         throw approvalError(409, 'The spec changed. Review the current text before approving.')
       }
+      if (saved) receipt = confirmedApprovalReceipt(operation, saved, source)
     } catch (e) {
       if (![403, 404, 409].includes(e.status)) throw e
       error = e

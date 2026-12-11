@@ -9,6 +9,8 @@
   review** unless someone selected **Start review**.
 - The editor keeps the **Implemented** status when you open Discussion on a
   spec whose implementation has merged.
+- Closing a reviewed comment in the first heading keeps the vote when the
+  spec takes its title from that heading.
 - **Approve** now resolves the open inline comments in the version you reviewed.
   You can still read their replies under **Show resolved**. Suggestions need a
   separate **Accept** or **Reject**.

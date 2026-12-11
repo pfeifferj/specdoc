@@ -14,6 +14,7 @@ function validateEditorResult (mutation, result) {
   if (editNames.has(mutation.operation)) {
     const audit = result.audit
     if (result.permission !== mutation.expectedPermission || result.contentHash !== contentHash(mutation.content.replace(/\r\n?/g, '\n')) ||
+        (result.titleHash !== undefined && (typeof result.titleHash !== 'string' || !/^[a-f0-9]{64}$/.test(result.titleHash))) ||
         !audit || audit.operationId !== mutation.operationId ||
         audit.actor?.provider !== 'github' || audit.actor.subject !== mutation.actor?.subject ||
         typeof audit.actor.id !== 'string' || !/^[a-f0-9-]{36}$/i.test(audit.actor.id) ||

@@ -6,7 +6,7 @@ const DiffMatchPatch = require('diff-match-patch')
 const { Pool } = require('pg')
 const board = require('./server')
 const { canonical, digest } = require('./publication-candidate')
-const { openCommentEnds } = require('./approval-candidate')
+const { headingTitle, openCommentEnds } = require('./approval-candidate')
 const { backfillApprovalCandidates } = require('./approval-candidate-backfill')
 
 const connectionString = process.env.AUDIT_TEST_DATABASE_URL
@@ -33,19 +33,21 @@ async function main () {
     await db.query('INSERT INTO "Users" VALUES ($1,$2,$3)', [owner, '{"id":"11","provider":"github"}', 'github:11'])
     const roles = { authors: ['11'], approvers: ['42'], areas: ['design'] }
     const header = '---\ntags: [spec, design]\nnamespace: team/specs\n---\n'
-    const body = '# Requirement\n😀{>>first<<} and {>>second<<}{>>%%resolved%%<<}\n'
+    const body = '# **Requirement** 😀{>>first<<}\n\nAnother {>>second<<}{>>%%resolved%%<<}\n'
     const approved = header + body
     const resolved = approved.replace('{>>first<<}', '{>>first<<}{>>%%resolved%%<<}')
     const dmp = new DiffMatchPatch()
     const patch = (from, to) => dmp.patch_toText(dmp.patch_make(from, to))
     const baseline = openCommentEnds(body)
     assert.equal(baseline.length, 1)
+    assert.equal(headingTitle(body), 'Requirement 😀{>>first<<}')
+    assert.equal(headingTitle(board.stripFrontmatter(resolved)), 'Requirement 😀{>>first<<}{>>%%resolved%%<<}')
 
     async function fixture (id, current = approved, permission = 'editable') {
       const noteId = randomUUID()
       await db.query('INSERT INTO "Notes" (id,shortid,title,permission,content,"ownerId") VALUES ($1,$2,$3,$4,$5,$6)',
-        [noteId, id, 'Requirement', permission, current, owner])
-      const [spec] = board.specsFromRows([{ shortid: id, title: 'Requirement', permission: 'editable', content: approved,
+        [noteId, id, headingTitle(board.stripFrontmatter(current)), permission, current, owner])
+      const [spec] = board.specsFromRows([{ shortid: id, title: headingTitle(body), permission: 'editable', content: approved,
         owner_profile: '{"id":"11","provider":"github"}', owner_profileid: 'github:11' }])
       const { candidate } = board.applyRoles(spec, roles)
       const hash = digest('snapshot-' + id)

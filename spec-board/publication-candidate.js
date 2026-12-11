@@ -22,7 +22,7 @@ function candidate (spec, rawBody) {
     owner: spec.ownerSubject || null, area: spec.category || '', kind: spec.topLevel ? 'top-level' : '',
     dependsOn: sortedRefs(spec.dependsOn), supersedes: spec.supersedes || null,
     public: publicPermission(spec.permission), policy, body: rawBody }
-  return { hash: digest(canonical(value)), policy, value }
+  return { hash: digest(canonical(value)), policy, value, titleFromHeading: spec.titleFromHeading === true }
 }
 
 function publicationDocument (body, metadata) {
