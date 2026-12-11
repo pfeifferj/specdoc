@@ -5658,14 +5658,17 @@ async function consistencySources (ns, { input, cacheOnly = false } = {}) {
   const sources = specs.map(spec => {
     const st = state.get(spec.id)
     const body = publishedBody(spec)
-    return { ...spec, body, stage: COLUMNS[laneIdx(spec, st)].tag,
+    // Saving a finding can move a ready spec into review. Compare the phase
+    // from its tags and implementation record when checking for source changes.
+    const sourcePhase = laneIdx({ statusIdx: reviewPhaseIndex(spec.tags, 0) }, st)
+    return { ...spec, body, sourcePhase, stage: COLUMNS[laneIdx(spec, st)].tag,
       kind: spec.topLevel ? 'top-level' : 'feature', area: spec.category || '',
       governing: !!(spec.topLevel && st?.publication_receipt && st.pr_state === 'merged' && st.published_hash === publishedHash(body)),
       dependsOn: relationsValid(spec) ? spec.dependsOn.map(resolve).filter(Boolean) : [],
       supersedes: relationsValid(spec) && spec.supersedes ? resolve(spec.supersedes) : null }
   }).sort((a, b) => a.id.localeCompare(b.id, 'en'))
   const key = contentHash(JSON.stringify([roles, sources.map(source => [source.id, source.body, source.title, source.url,
-    source.ownerSubject, source.stage, source.kind, source.area, source.governing, source.dependsOn, source.supersedes])]))
+    source.ownerSubject, source.sourcePhase, source.kind, source.area, source.governing, source.dependsOn, source.supersedes])]))
   return { sources, key }
 }
 

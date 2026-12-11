@@ -26,18 +26,24 @@ function fixture () {
       delivery: read => { reviewCurrentSource = read; },
       bots: read => { listBotsForForm = read; },
       inputFailure: () => { if (typeof consistencyInput === 'function') consistencyInput = async () => { throw new Error('Read unavailable') }; },
-      sources: (rows, state, roles, allowed) => {
+      sources: (rows, state, roles, allowed, discussions = new Set()) => {
         const calls = { notes: 0, state: 0, policies: [] };
         queryNotes = async () => { calls.notes++; return rows; };
         loadState = async () => { calls.state++; return state; };
         feedbackRoles = async (namespace, refresh, cacheOnly) => { calls.policies.push({namespace,refresh,cacheOnly}); return roles; };
-        pool.query = async (_sql, params) => ({rows: params[0].filter(id => allowed.includes(id)).map(shortid => ({shortid}))});
+        pool.query = async (sql, [ids]) => {
+          if (sql.includes('GROUP BY n.note_id')) return {rows: ids.filter(id => discussions.has(id)).map(note_id => ({note_id, count: 1}))};
+          if (sql.startsWith('SELECT id, resolved FROM spec_board_review_threads')) return {rows: ids.map(id => ({id, resolved: false}))};
+          return {rows: ids.filter(id => allowed.includes(id)).map(shortid => ({shortid}))};
+        };
         return calls;
       },
       resolved: value => { pool.query = async (_sql, params) => ({rows: params[0].map(id => ({id,resolved:value}))}); },
       setup: (read, bot, call, save) => {
-        if (typeof consistencySources === 'function') consistencySources = read;
-        if (typeof consistencyInput === 'function') consistencyInput = async () => ({ specs: [], state: new Map() });
+        if (read) {
+          consistencySources = read;
+          consistencyInput = async () => ({ specs: [], state: new Map() });
+        }
         loadBots = async () => bot ? [bot] : [];
         callBotJson = call;
         reviewService.recordFinding = save;
@@ -149,6 +155,32 @@ test('fresh source discovery excludes withdrawn, retired and unadmitted notes an
   const revised = await api.source('team/specs')
   assert.equal(revised.sources.find(s=>s.id==='principles').governing,false)
   assert.notEqual(result.key,revised.key)
+})
+
+test('a finding starts discussion on ready specs and remains in the consistency results', async () => {
+  const api = fixture()
+  const roles = { authors: [{ id: '7', login: 'writer' }], approvers: [{ id: '8', login: 'reviewer' }], 'approvals-required': 1 }
+  const ids = ['a', 'b']
+  const rows = ids.map(shortid => ({ shortid, title: shortid, permission: 'editable', owner_profileid: 'github:7',
+    owner_profile: JSON.stringify({ provider: 'github', id: '7', username: 'writer' }),
+    content: `---\ntags: [spec, ready-for-review]\nnamespace: team/specs\n---\n\nRules for ${shortid}.\n` }))
+  const discussions = new Set()
+  api.sources(rows, new Map(), roles, ids, discussions)
+  api.setup(null, bot, async () => ({ overlaps: [{ a: 1, b: 2, kind: 'conflict', why: 'The rules disagree.',
+    aQuote: 'Rules for a.', bQuote: 'Rules for b.' }] }), async () => {
+    for (const id of ids) discussions.add(id)
+    return { threadId: '17', created: true, resolved: false }
+  })
+  const original = await api.source('team/specs')
+  assert.deepEqual(original.sources.map(spec => spec.stage), ['ready-for-review', 'ready-for-review'])
+  const result = await api.run('team/specs')
+  assert.equal(result.saved, 1)
+  assert.equal(result.stale, false)
+  assert.deepEqual(result.findings.map(finding => finding.threadId), ['17'])
+  assert.deepEqual((await api.source('team/specs')).sources.map(spec => spec.stage), ['in-review', 'in-review'])
+  assert.equal((await api.consistencyView('team/specs')).result.findings[0].threadId, '17')
+  rows[0].content = rows[0].content.replace('ready-for-review', 'in-review')
+  assert.equal((await api.consistencyView('team/specs')).result.stale, true, 'a manual phase change still invalidates the run')
 })
 
 test('the corpus omits whole oversized sources and bounds UTF-8 bytes', () => {
