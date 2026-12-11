@@ -7,6 +7,8 @@
 - Opening a Discussion thread on a ready spec moves it to **In review**, just
   like an inline comment. Closing the last thread returns it to **Ready for
   review** unless someone selected **Start review**.
+- The editor keeps the **Implemented** status when you open Discussion on a
+  spec whose implementation has merged.
 - **Approve** now resolves the open inline comments in the version you reviewed.
   You can still read their replies under **Show resolved**. Suggestions need a
   separate **Accept** or **Reject**.

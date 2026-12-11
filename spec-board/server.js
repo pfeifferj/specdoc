@@ -6875,7 +6875,7 @@ async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = 
     public: publicSpecs([spec]).length > 0, ownerId: rows[0].owner_id, ownerSubject,
     ownerLogin: ownerSubject ? String(owner.username || '') : '',
     author: owner.displayName || owner.username || '', editor: spec.editor,
-    status: COLUMNS[spec.statusIdx].tag, reviewStatus: COLUMNS[laneIdx(spec, st)].tag,
+    status: COLUMNS[spec.statusIdx].tag, reviewStatus: COLUMNS[laneIdx(spec, st)].tag, implementedAt: st?.implemented_at,
     retired: !!(st?.superseded_at && st?.supersession_receipt), url: spec.url, spec,
     publication: { number: st?.pr_number || null, revisionPr: st?.revision_pr || null,
       revision: st?.revision || 0, path: st?.spec_path || null, commit: st?.published_commit || null,
@@ -7255,7 +7255,7 @@ async function reviewRecord (source, { openDiscussions, openAmendments, firstAme
   spec.staleApprovals = spec.approvalReceipts.filter(row => !matchesApproval(spec.candidate, row)).map(row => row.label)
   Object.assign(spec, { statusIdx: reviewPhaseIndex(spec.tags, spec.comments, openDiscussions),
     openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
-  const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state }]])
+  const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state, implemented_at: source.implementedAt }]])
   return noteRecord(source.id, [spec], state)
 }
 
