@@ -22,6 +22,8 @@ function loadServer (environment = {}) {
       }] }
       if (sql.startsWith('DELETE FROM spec_board_state s')) throw afterIntake
       if (sql.startsWith('DELETE FROM spec_board_moderation_reports') ||
+          sql.startsWith('DELETE FROM spec_board_pending_approvals p WHERE NOT EXISTS') ||
+          (sql.startsWith('WITH batch AS (') && sql.includes('UPDATE spec_board_pending_approvals p SET checked_at=now()')) ||
           sql.startsWith('SELECT note_id FROM (') || sql.startsWith('DELETE FROM spec_board_review_reminders') ||
           /^DELETE FROM spec_board_review_(actor|attempt)_budget /.test(sql)) {
         return { rows: [], rowCount: 0 }
