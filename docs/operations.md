@@ -383,6 +383,15 @@ publication block and cancels a pending inline suggestion. authors can still
 act on suggestions already in the note. the ordinary database backup covers
 both the feedback and discussion tables.
 
+board schema 14 records which inline threads were open at approval. the
+migration uses saved versions that match the original approval hash. if it
+cannot recover the reviewed version, that approval still requires an exact
+candidate match.
+
+run the migration and deploy the matching editor before enabling the new
+board. the board resumes interrupted approvals on its next poll using the
+editor's saved operation receipt.
+
 ## documentation follow-ups
 
 when a documentation job stops with `docs-evidence-limit`, compare its source

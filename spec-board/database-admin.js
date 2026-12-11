@@ -1,6 +1,6 @@
 'use strict'
 
-const SCHEMA_VERSION = 12
+const SCHEMA_VERSION = 14
 const identifier = value => {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('Database role and schema names must be simple PostgreSQL identifiers')
   return '"' + value + '"'
@@ -129,7 +129,7 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
   if (schema?.version !== SCHEMA_VERSION) throw new Error(`Database schema is incompatible; run node server.js --migrate for schema ${SCHEMA_VERSION}`)
   for (const name of ['spec_board_publication_intents', 'spec_board_governance_events', 'spec_board_moderation_notes', 'spec_board_moderation_accounts', 'spec_board_moderation_uploads',
     'spec_board_review_threads', 'spec_board_review_messages', 'spec_board_review_events', 'spec_board_review_requests', 'spec_board_review_reminders',
-    'spec_board_review_thread_notes', 'spec_board_review_occurrences', 'spec_board_revision_operations', 'spec_board_reviews', 'spec_board_feedback_batches',
+    'spec_board_review_thread_notes', 'spec_board_review_occurrences', 'spec_board_revision_operations', 'spec_board_pending_approvals', 'spec_board_reviews', 'spec_board_feedback_batches',
     'spec_board_docs_sources', 'spec_board_docs_jobs', 'spec_board_docs_intents', 'spec_board_admin_cli_grants', '"SpecBoardAdminEdits"', '"SpecBoardMutations"']) {
     const { rows: [row] } = await db.query('SELECT to_regclass($1) IS NOT NULL AS present', [name])
     if (!row?.present) throw new Error(`Database schema is missing ${name}; rerun the migration job`)
@@ -140,6 +140,7 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
     ['spec_board_review_threads', ['starter_kind', 'finding_key', 'evidence', 'amendment_proposal_id', 'amendment_hash',
       'revision_kind', 'revision_disposition', 'revision_base_hash', 'revision_proposal']],
     ['spec_board_review_messages', ['actor_kind']],
+    ['spec_board_snapshots', ['open_comment_ends']],
     ['spec_board_review_events', ['actor_kind']],
     ['spec_board_feedback_jobs', ['current_run', 'manual_until']],
     ['spec_board_reviews', ['delivery']]

@@ -84,9 +84,13 @@ while discussions remain open; resolve them before publishing.
 
 approvers from the project's `.specs/roles.yml` get an approvals dropdown
 in the navbar: the full roster with each approver's state. approve shows
-while the spec is `ready-for-review` or `in-review`. clicking saves the exact
-text being reviewed, then asks the board to verify that version and record
-the approval. once the board confirms, the editor adds the name to the note's
+while the spec is `ready-for-review` or `in-review`. **Approve** resolves the
+open inline comment threads in the version the reviewer saw and records approval
+of the resulting text. the messages and replies remain under **Show resolved**.
+if someone edits the note before the editor can save the resolutions, review the
+new version and approve again. suggested edits still need **Accept** or **Reject**,
+and general discussions have their own **Resolve discussion** action.
+once the board confirms, the editor adds the name to the note's
 `approved-by` list. the roster reads the board's record, so a name typed into the list
 by hand shows as pending and is not counted until its owner approves from the
 navbar. retract works the same way in reverse.
@@ -152,16 +156,16 @@ discussion and summary permissions use cached project policy. new access can
 take up to five minutes to appear. approval and publication reload the policy
 before accepting a decision.
 
-an approval counts only for the candidate it was given on: the body with its
-review markup, title, owner, project, area, kind, relations and visibility,
-plus the project's `roles.yml`. status tags are not part of the candidate, so
-the move to `approved` keeps every approval; a change to the candidate, even
-resolving an inline thread, stops earlier approvals counting toward quorum.
-resolving a general discussion does not change the candidate. the board lists
-those approvers on the card ("changed since N approvals") and in the editor's roster
-("approved, changed since"), and mails each of them once per new candidate with
-a link to the diff from their own approval. approving again from the navbar
-counts the new candidate.
+closing an inline thread that was open when a reviewer approved keeps their
+vote. adding a reply or a new thread requires fresh approval, even if you close
+it afterward. status tags and general discussion resolutions also keep the vote.
+
+the approval covers the spec text and review markup, title, owner, project,
+area, kind, relations, visibility and the project's `roles.yml`. if any of
+these change beyond closing a reviewed thread, the board marks the reviewer's
+vote stale. the card and editor roster show whose approval is stale. each
+reviewer gets one notification per changed candidate with a link to their
+diff. they can approve the new version from the navbar.
 
 a spec that leaves `approved` or `implemented` for an earlier status (by hand,
 or because a bot suggestion or feedback proposal landed) loses the approvals

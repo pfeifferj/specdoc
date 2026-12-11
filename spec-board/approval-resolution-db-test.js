@@ -1,0 +1,168 @@
+'use strict'
+
+const assert = require('node:assert/strict')
+const crypto = require('node:crypto')
+const fs = require('node:fs')
+const Module = require('node:module')
+const path = require('node:path')
+const { Readable } = require('node:stream')
+const { Pool } = require('pg')
+const { contentHash } = require('./editor-client')
+const { editorNoteEtag } = require('./editor-note-etag')
+
+const connectionString = process.env.AUDIT_TEST_DATABASE_URL
+if (!connectionString) throw new Error('Set AUDIT_TEST_DATABASE_URL to a PostgreSQL test database.')
+
+async function main () {
+  const schema = 'approval_resolution_' + crypto.randomBytes(12).toString('hex')
+  const admin = new Pool({ connectionString, max: 1 })
+  const savedFetch = global.fetch
+  const roles = { authors: ['101'], approvers: [{ id: '201', login: 'reviewer' }], 'approvals-required': 1 }
+  const approverId = crypto.randomUUID()
+  const original = '---\ntags: [spec, in-review]\nnamespace: team/specs\n---\n# Example\n{>>@owner: Question<<}{>>@reviewer: Answer<<}\n{~~old~>new~~}'
+  const resolved = original.replace('Answer<<}', 'Answer<<}{>>%%resolved%%<<}')
+  const later = '\n{>>@owner: New question after approval<<}'
+  const mutations = []
+  let db, interfere
+  try {
+    await admin.query('CREATE SCHEMA ' + schema)
+    db = new Pool({ connectionString, options: '-c search_path=' + schema })
+    await db.query(`CREATE TABLE "Users" (id uuid PRIMARY KEY, profile text, profileid text, email text);
+      CREATE TABLE "Notes" (id uuid PRIMARY KEY, shortid text UNIQUE, alias text, title text, content text,
+        authorship text, permission text, "ownerId" uuid, "lastchangeuserId" uuid, "lastchangeAt" timestamptz DEFAULT now(), "updatedAt" timestamptz DEFAULT now());
+      CREATE TABLE "SpecBoardMutations" ("operationId" uuid PRIMARY KEY, "noteId" uuid NOT NULL, result jsonb NOT NULL)`)
+    const ownerId = crypto.randomUUID()
+    for (const [id, subject, username] of [[ownerId, '101', 'owner'], [approverId, '201', 'reviewer']]) {
+      await db.query('INSERT INTO "Users" VALUES ($1,$2,$3,$4)', [id,
+        JSON.stringify({ provider: 'github', id: subject, username }), 'github:' + subject, username + '@example.test'])
+    }
+    const note = async id => (await db.query('SELECT *, "ownerId" AS owner_id FROM "Notes" WHERE shortid=$1', [id])).rows[0]
+    const addComment = id => db.query('UPDATE "Notes" SET content=content || $1, "lastchangeAt"=now() WHERE shortid=$2', [later, id])
+    Object.assign(process.env, { NAMESPACES: 'team/specs', DEFAULT_NAMESPACE: 'team/specs', EDITOR_SECRET: 'approval-fixture',
+      HEDGEDOC_INTERNAL_URL: 'https://editor.example.test', GITHUB_TOKEN: 'approval-fixture', GITHUB_APP_ID: '', SMTP_HOST: '' })
+    global.fetch = async (url, options) => {
+      if (url === 'https://api.github.com/repos/team/specs/contents/.specs/roles.yml') {
+        return Response.json({ content: Buffer.from(JSON.stringify(roles)).toString('base64') })
+      }
+      assert.equal(url, 'https://editor.example.test/internal/spec-board/v1/mutate')
+      const mutation = JSON.parse(options.body)
+      assert.equal(mutation.operation, 'resolve-approval-comments')
+      assert.equal(mutation.actor.subject, '201')
+      assert.equal(mutation.content, resolved)
+      mutations.push(mutation)
+      if (interfere === 'edit-before-save') await addComment(mutation.noteId)
+      const before = await note(mutation.noteId)
+      if (contentHash(before.content) !== mutation.expectedHash || editorNoteEtag(before) !== mutation.expectedETag) {
+        return Response.json({ error: 'Review source changed' }, { status: 412 })
+      }
+      await db.query('UPDATE "Notes" SET content=$1, "lastchangeAt"=now() WHERE id=$2', [resolved, before.id])
+      const afterHash = contentHash(resolved)
+      const result = { version: 1, noteId: before.shortid, permission: before.permission, contentHash: afterHash, applied: true,
+        audit: { operationId: mutation.operationId, actor: { ...mutation.actor, id: approverId }, reason: mutation.reason,
+          beforeHash: mutation.expectedHash, afterHash, createdAt: new Date().toISOString(), etag: editorNoteEtag(await note(before.shortid)) } }
+      await db.query('INSERT INTO "SpecBoardMutations" VALUES ($1,$2,$3)', [mutation.operationId, before.id, result])
+      if (interfere === 'lose-response') return Response.json({ error: 'Response unavailable' }, { status: 503 })
+      return Response.json(result)
+    }
+    const file = path.join(__dirname, 'server.js')
+    const fixture = new Module(file + '.approval-resolution-test', module)
+    fixture.filename = file
+    fixture.paths = Module._nodeModulePaths(__dirname)
+    const realRequire = fixture.require.bind(fixture)
+    fixture.require = name => name === 'pg' ? { Pool: class { constructor () { return db } } } : realRequire(name)
+    fixture._compile(fs.readFileSync(file, 'utf8') + '\nObject.assign(module.exports, { ensureState, noteApprovalPost, recoverPendingApprovals });', file)
+    const server = fixture.exports
+    await server.ensureState()
+
+    async function create (id) {
+      await db.query(`INSERT INTO "Notes"(id,shortid,content,permission,title,"ownerId")
+        VALUES ($1,$2,$3,'editable','Example',$4)`, [crypto.randomUUID(), id, original, ownerId])
+      await server.upsertState({ id, namespace: 'team/specs', status: 'in-review' }, db)
+      const token = server.signToken({ version: 1, purpose: 'spec-approval', provider: 'github', subject: '201', username: 'reviewer',
+        noteId: id, action: 'approve', contentHash: contentHash(original), exp: Date.now() + 60000 }, process.env.EDITOR_SECRET)
+      return async () => {
+        const req = Readable.from([JSON.stringify({ action: 'approve', token })])
+        const res = { writeHead (code) { this.code = code; return this }, end (body) { this.body = JSON.parse(body) } }
+        await server.noteApprovalPost(req, res, { id, namespace: 'team/specs' })
+        return res
+      }
+    }
+    const approvals = async id => (await db.query("SELECT * FROM spec_board_snapshots WHERE note_id=$1 AND kind='approval'", [id])).rows
+    const approve = await create('approval-one')
+    await db.query(`WITH discussion AS (
+      INSERT INTO spec_board_review_threads(note_id,starter_subject,starter_login)
+      VALUES ('approval-one','101','owner') RETURNING id, note_id
+    ) INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace)
+      SELECT id,note_id,'team/specs' FROM discussion`)
+    const first = await approve()
+    assert.equal(first.code, 200, JSON.stringify(first.body))
+    assert.equal(first.body.approvedContentHash, contentHash(resolved))
+    assert.equal(first.body.approvals, 1)
+    assert.equal(first.body.openDiscussions, 1, 'approval leaves a general discussion open')
+    assert.equal((await note('approval-one')).content, resolved)
+    assert.equal((await approve()).code, 200)
+    assert.equal((await approvals('approval-one')).length, 1)
+    assert.equal(mutations.length, 1, 'replaying the approved version must not send a second edit')
+
+    // An existing vote predates automatic closure. Exercise the same record the
+    // editor reads after each save, with the note in the Approved lane.
+    const legacyId = 'previously-approved'
+    await create(legacyId)
+    const legacy = await server.reviewCurrentSource(legacyId, db)
+    await server.reviewRecord(legacy, { openDiscussions: 0 }, db)
+    const candidate = legacy.spec.candidate
+    await server.takeSnapshot(legacyId, 'approval', 'reviewer', legacy.body, server.publishedHash(legacy.body), db, {
+      receipt: { provider: 'github', subject: '201', candidate_hash: candidate.hash, policy_hash: candidate.policy }
+    })
+    await server.ensureState()
+    const beforeClose = (await approvals(legacyId))[0]
+    assert.equal(beforeClose.open_comment_ends.length, 1)
+    await server.upsertState({ id: legacyId, status: 'approved', prNumber: 21, prState: 'merged' }, db)
+    const approvedSource = resolved.replace('in-review', 'approved')
+    async function savedRecord (content) {
+      await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=$2', [content, legacyId])
+      const source = await server.reviewCurrentSource(legacyId, db)
+      return server.reviewRecord(source, { openDiscussions: 0 }, db)
+    }
+    const closed = await savedRecord(approvedSource)
+    assert.equal(closed.status, 'approved')
+    assert.equal(closed.prState, 'merged')
+    assert.equal(closed.approvals, 1)
+    assert.deepEqual(closed.approvedSubjects, ['201'])
+    assert.deepEqual(closed.stale, [])
+    for (const change of [approvedSource + later + '{>>%%resolved%%<<}', approvedSource.replace('Example', 'Changed')]) {
+      const changed = await savedRecord(change)
+      assert.equal(changed.approvals, 0)
+      assert.deepEqual(changed.stale, ['reviewer'])
+    }
+    assert.deepEqual((await approvals(legacyId))[0], beforeClose, 'resolving or editing never rewrites the vote')
+
+    interfere = 'edit-before-save'
+    const stale = await create('approval-two')
+    const conflict = await stale()
+    assert.ok([409, 412].includes(conflict.code), JSON.stringify(conflict.body))
+    assert.equal((await note('approval-two')).content, original + later)
+    assert.equal((await approvals('approval-two')).length, 0)
+
+    interfere = 'lose-response'
+    const recover = await create('approval-three')
+    assert.equal((await recover()).code, 503)
+    assert.equal((await approvals('approval-three')).length, 0)
+    await addComment('approval-three')
+    interfere = null
+    await server.recoverPendingApprovals()
+    assert.equal((await note('approval-three')).content, resolved + later)
+    assert.equal((await approvals('approval-three')).length, 1)
+    const recovered = await recover()
+    assert.equal(recovered.code, 200, JSON.stringify(recovered.body))
+    assert.equal(recovered.body.approvedContentHash, contentHash(resolved))
+    assert.equal(recovered.body.approvals, 0, 'the recovered approval covers the resolved version before the later comment')
+    assert.equal(mutations.length, 3, 'recovery reads the committed editor receipt')
+    console.log('Approval resolution, replay, conflict and recovery checks passed.')
+  } finally {
+    global.fetch = savedFetch
+    if (db) await db.end()
+    try { await admin.query('DROP SCHEMA IF EXISTS ' + schema + ' CASCADE') } finally { await admin.end() }
+  }
+}
+main().catch(error => { console.error(error); process.exitCode = 1 })

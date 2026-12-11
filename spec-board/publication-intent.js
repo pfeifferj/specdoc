@@ -4,7 +4,7 @@ const crypto = require('crypto')
 const { canonical, digest, publicationDocument, receiptMatches } = require('./publication-candidate')
 
 async function migrate (db) {
-  for (const [name, type] of [['candidate_hash', 'text'], ['policy_hash', 'text'], ['provider', 'text'], ['subject', 'text']]) {
+  for (const [name, type] of [['candidate_hash', 'text'], ['policy_hash', 'text'], ['provider', 'text'], ['subject', 'text'], ['open_comment_ends', 'integer[]']]) {
     await db.query(`ALTER TABLE spec_board_snapshots ADD COLUMN IF NOT EXISTS ${name} ${type}`)
   }
   for (const [name, type] of [['published_candidate_hash', 'text'], ['supersession_receipt', 'jsonb'], ['publication_receipt', 'jsonb']]) {

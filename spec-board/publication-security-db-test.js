@@ -6,6 +6,7 @@ const Module = require('node:module')
 const { Pool } = require('pg')
 const intents = require('./publication-intent')
 const { digest } = require('./publication-candidate')
+const { openCommentEnds } = require('./approval-candidate')
 const { installEditorFunctions } = require('./database-admin')
 const { migrateModeration, moderate } = require('./moderation')
 const { createReviewStore } = require('./review-store')
@@ -56,11 +57,12 @@ async function main () {
     const mod = new Module(file + '.publication-security-test', module)
     mod.filename = file
     mod.paths = Module._nodeModulePaths(__dirname)
-    mod._compile(fs.readFileSync(file, 'utf8') + '\ncommitIdentities=async()=>({author:null,reviewers:[]}); enqueueEmails=async()=>{}; module.exports.fixture={pool,authorizePublication,replaceReviewedPublication,recordPublication,recordOpenedRevision,authorizePublicationMerge,publicationMergeArtifacts,authorizeCheckpoint,authorizeMap,noteApprovalPost};\n', file)
+    mod._compile(fs.readFileSync(file, 'utf8') + '\ncommitIdentities=async()=>({author:null,reviewers:[]}); enqueueEmails=async()=>{}; module.exports.fixture={pool,matchesPublishedCandidate,authorizePublication,replaceReviewedPublication,recordPublication,recordOpenedRevision,authorizePublicationMerge,publicationMergeArtifacts,authorizeCheckpoint,authorizeMap,noteApprovalPost};\n', file)
     server = mod.exports
     const spec = () => server.applyRoles(server.specsFromRows([note])[0], { ...roles, 'specs-dir': 'specs' })
     const approve = async s => {
-      const receipt = { provider: 'github', subject: '42', candidate_hash: s.candidate.hash, policy_hash: s.candidate.policy }
+      const receipt = { provider: 'github', subject: '42', candidate_hash: s.candidate.hash, policy_hash: s.candidate.policy,
+        open_comment_ends: openCommentEnds(s.candidate.value.body) }
       await server.withTx(client => server.takeSnapshot(s.id, 'approval', 'reviewer', server.publishedBody(s), digest(server.publishedBody(s)), client, { receipt }), db)
       s.approvalReceipts = (await server.loadNoteSnapshots(s.id, db)).filter(r => r.kind === 'approval')
       server.countApprovals(s)
@@ -85,6 +87,31 @@ async function main () {
     assert.equal(retry.intent.id, claim.intent.id, 'same candidate resumes its durable submission')
     assert.notEqual(retry.generation, claim.generation)
     await assert.rejects(db.query("UPDATE spec_board_publication_intents SET document='tampered' WHERE id=$1", [claim.intent.id]), /immutable/)
+
+    note.content = text + '{>>@reviewer: I checked the wording.<<}'
+    await db.query('UPDATE "Notes" SET content=$1', [note.content])
+    const discussed = await approve(spec())
+    await assert.rejects(authorize(discussed), /quorum/)
+    note.content += '{>>%%resolved%%<<}'
+    await db.query('UPDATE "Notes" SET content=$1', [note.content])
+    const closed = spec()
+    closed.approvalReceipts = await server.loadNoteSnapshots(closed.id, db)
+    server.countApprovals(closed)
+    assert.deepEqual(server.noteRecord(closed.id, [closed], new Map()).approvedSubjects, ['42'])
+    const afterClosure = await authorize(closed)
+    assert.equal(afterClosure.intent.approvals[0].candidate, discussed.candidate.hash)
+    assert.equal(afterClosure.intent.candidate_hash, closed.candidate.hash)
+    assert.notEqual(closed.candidate.hash, discussed.candidate.hash)
+    const legacyIntent = await server.withTx(client => intents.createIntent(client,
+      { ...discussed, publicationBody: server.publishedBody(discussed) }, discussed.candidate, [], {}), db)
+    await db.query('UPDATE spec_board_publication_intents SET pr_number=77 WHERE id=$1', [legacyIntent.id])
+    const published = { pr_number: 77, published_candidate_hash: discussed.candidate.hash }
+    assert.equal(await server.fixture.matchesPublishedCandidate(closed, published, db), true)
+    assert.equal(await server.fixture.matchesPublishedCandidate(closed, { ...published, pr_number: 78 }, db), false)
+    assert.equal(await server.fixture.matchesPublishedCandidate(closed, { pr_number: 77 }, db), false)
+    note.content = text
+    await db.query('UPDATE "Notes" SET content=$1', [text])
+    await approve(original)
 
     await db.query('UPDATE "Notes" SET content=$1', [text + 'Owner edit after authorization.'])
     assert.equal((await db.query('SELECT document FROM spec_board_publication_intents WHERE id=$1', [claim.intent.id])).rows[0].document, claim.intent.document)

@@ -1,0 +1,57 @@
+'use strict'
+
+const { scanCritic, RESOLVED_MARK } = require('./critic-markup')
+const { canonical, digest } = require('./publication-candidate')
+
+const marker = '{>>' + RESOLVED_MARK + '<<}'
+
+// Work in the same frontmatter-stripped source coordinates as candidate.value.body.
+function openCommentEnds (body) {
+  return scanCritic(body)
+    .filter(span => span.type === 'comment' && !span.resolved && span.messages.length)
+    .map(span => span.to)
+}
+
+function matchesApproval (current, receipt) {
+  if (!current?.hash || !current.policy || !receipt?.candidate_hash || current.policy !== receipt.policy_hash) return false
+  if (current.hash === receipt.candidate_hash) return true
+
+  const body = current.value?.body
+  const ends = receipt.open_comment_ends
+  if (typeof body !== 'string' || !Array.isArray(ends) || !ends.length) return false
+
+  // Removing one exact Resolve insertion shifts every subsequent offset back
+  // by its length. Earlier replies and markers stay in the hashed source.
+  const parts = []
+  let from = 0
+  let previous = 0
+  let added = 0
+  for (const end of ends) {
+    if (!Number.isSafeInteger(end) || end <= previous || end > body.length - added) return false
+    previous = end
+    const at = end + added
+    if (body.startsWith(marker, at)) {
+      parts.push(body.slice(from, at))
+      from = at + marker.length
+      added += marker.length
+    }
+  }
+  if (!added) return false
+  parts.push(body.slice(from))
+  const original = parts.join('')
+  if (digest(canonical({ ...current.value, body: original })) !== receipt.candidate_hash) return false
+
+  // A corrupt offset could point into example code or an already closed thread.
+  // Authenticate the offsets against the exact source recovered from the receipt.
+  const expected = openCommentEnds(original)
+  return expected.length === ends.length && expected.every((end, i) => end === ends[i])
+}
+
+function matchesReviewedCandidate (current, original, originalHash) {
+  if (!current?.hash || !current.policy || original?.policy !== current.policy || typeof original.body !== 'string') return false
+  if (digest(canonical(original)) !== originalHash) return false
+  if (current.hash === originalHash) return true
+  return matchesApproval(current, { candidate_hash: originalHash, policy_hash: original.policy, open_comment_ends: openCommentEnds(original.body) })
+}
+
+module.exports = { openCommentEnds, matchesApproval, matchesReviewedCandidate }

@@ -56,6 +56,7 @@ function createReviewStore (pool) {
 
   async function migrate () {
     await tx(async db => {
+      await require('./approval-resolution-store').migrate(db)
       await db.query(`CREATE TABLE IF NOT EXISTS spec_board_review_threads (
         id bigserial PRIMARY KEY, note_id text NOT NULL,
         starter_subject text NOT NULL, starter_login text NOT NULL,
@@ -747,6 +748,8 @@ function createReviewStore (pool) {
   }
 
   async function cleanup ({ limit = 100 } = {}) {
+    await pool.query(`DELETE FROM spec_board_pending_approvals p WHERE NOT EXISTS
+      (SELECT 1 FROM "Notes" n WHERE n.shortid=p.note_id)`)
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) throw new Error('Invalid review cleanup limit')
     const { rows } = await pool.query(`SELECT note_id FROM (
       SELECT t.note_id FROM spec_board_review_threads t WHERE NOT EXISTS

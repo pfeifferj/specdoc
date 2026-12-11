@@ -20,7 +20,7 @@ function repairFrontmatterReview (content, authorship) {
       maxDepth: 16,
       listener: (event, state) => { if (event === 'close' && state.anchor !== null) throw new Error('YAML anchors are not supported') }
     })
-  } catch { return null }
+  } catch (err) { return null }
   const tags = meta && (Array.isArray(meta.tags) ? meta.tags : String(meta.tags || '').split(','))
   if (!tags || !tags.some(tag => String(tag).trim().toLowerCase() === 'spec')) return null
 

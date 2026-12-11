@@ -1,6 +1,7 @@
 'use strict'
 
 const { canonical, digest, policyHash, publicationMetadata, receiptMatches } = require('./publication-candidate')
+const { matchesReviewedCandidate } = require('./approval-candidate')
 
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40,64}$/.test(value)
 const safePath = value => typeof value === 'string' && value.length <= 1024 && value.split('/').every(part => part && part !== '.' && part !== '..' && !/[\x00-\x1f\\]/.test(part))
@@ -46,7 +47,7 @@ function assertPr (pr, intent) {
 }
 
 function assertAuthorization (current, intent) {
-  if (!current || current.authorized !== true || current.candidate?.hash !== intent.candidate_hash ||
+  if (!current || current.authorized !== true || !matchesReviewedCandidate(current.candidate, intent.candidate, intent.candidate_hash) ||
       current.candidate.policy !== intent.policy_hash || policyHash(current.roles) !== intent.policy_hash) {
     throw new Error('Publication approval or policy changed before merge')
   }

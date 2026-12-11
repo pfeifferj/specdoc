@@ -43,6 +43,8 @@ async function main () {
     const thread = (await db.query(`INSERT INTO spec_board_review_threads(note_id,starter_subject,starter_login,revision_kind,revision_proposal)
       VALUES('first','42','reviewer','revision-request',$1) RETURNING id`, [{ quote: sensitive, replacement: sensitive, rationale: sensitive }])).rows[0].id
     const revisionOperationId = crypto.randomUUID()
+    await db.query(`INSERT INTO spec_board_pending_approvals(note_id,operation_id,operation)
+      VALUES('first',$1,$2),('untouched',$3,$4)`, [crypto.randomUUID(), { content: sensitive }, crypto.randomUUID(), {}])
     await db.query(`INSERT INTO spec_board_revision_operations(operation_id,note_id,thread_id,actor,fingerprint,mutation)
       VALUES($1,'first',$2,'{"subject":"42","login":"reviewer"}',$3,$4)`, [revisionOperationId, thread, bodyHash, { content: sensitive }])
     await db.query(`INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace) VALUES($1,'first','team/specs')`, [thread])
@@ -142,6 +144,7 @@ async function main () {
     await db.query('DROP TRIGGER reject_redaction_audit ON spec_board_governance_events')
     const applied = await redactHistory(db, options)
     assert.equal(applied.applied, true)
+    assert.deepEqual((await db.query('SELECT note_id FROM spec_board_pending_approvals')).rows, [{ note_id: 'untouched' }])
     assert.deepEqual((await db.query('SELECT shortid,content,permission FROM "Notes" ORDER BY shortid')).rows,
       [{ shortid: 'first', content: 'Corrected first', permission: 'private' }, { shortid: 'other', content: 'Corrected other', permission: 'private' }, { shortid: 'untouched', content: 'Unchanged', permission: 'editable' }])
     assert.equal((await db.query('SELECT count(*)::int AS n FROM "Revisions" WHERE "noteId"=$1', [first])).rows[0].n, 0)

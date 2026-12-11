@@ -166,8 +166,13 @@ identifies the first such thread. older records can omit both fields.
 approval; the token is the version-1 assertion the editor signs after
 confirming persistence. it binds
 `purpose: spec-approval`, github provider and subject, username, canonical note
-shortid, action, content hash and expiry. approval fails with `409` if the text
-changed before the board records it. unversioned assertions are refused.
+shortid, action, content hash and expiry. an approval resolves the open inline
+comments in the asserted version. its response includes `approvedContentHash`,
+the hash of the source after those resolutions and before the editor updates the
+approval metadata. closing a thread that was open at approval keeps the
+reviewer in `approvedSubjects`. a new comment, reply or wording edit moves
+the reviewer to `stale`. approval fails with `409` if the text changed before
+the board records it. unversioned assertions are refused.
 both routes name the editor origin alone
 in their cors header and follow the editor fork's shape, so they are not a
 contract for other tools; everything above is.

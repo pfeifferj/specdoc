@@ -19,11 +19,12 @@ const { createRoadmapStore } = require('./roadmap-store')
 const { createRoadmapService } = require('./roadmap-service')
 const { milestoneNotice, staleNotice, relTime } = require('./roadmap-ui')
 const { filterSpecs: filterPlanningSpecs, decorateSpecs: decoratePlanningSpecs, implementationSpecIds, fail: roadmapError } = require('./roadmap')
-const { scanCritic, resolveCritic, commentAnchorHash, SUGGESTION_TYPES } = require('./critic-markup')
+const { scanCritic, resolveCritic, resolveInlineComments, commentAnchorHash, SUGGESTION_TYPES } = require('./critic-markup')
+const approvalResolutions = require('./approval-resolution-store')
 const { repairFrontmatterReview } = require('./frontmatter-review-repair')
 const { event: digestEvent, discussionState, discussionEvents, recipientDetails, renderDigest } = require('./notifications')
 const { migrateNotifications, visibleNotifications, insertNotifications } = require('./notification-store')
-const { createEditorClient, contentHash } = require('./editor-client')
+const { createEditorClient, contentHash, validateEditorResult } = require('./editor-client')
 const { editorNoteEtag } = require('./editor-note-etag')
 const { createAdminEditService } = require('./admin-edit')
 const { createRevisionRequestService } = require('./revision-request')
@@ -48,6 +49,7 @@ const { createPublicationRecovery } = require('./publication-recovery')
 const { claimPublication, completePublication } = require('./publication-state')
 const { subject: githubSubject, principals, governance, authorized } = require('./security-identities')
 const publicationCandidate = require('./publication-candidate')
+const { matchesApproval, matchesReviewedCandidate, openCommentEnds } = require('./approval-candidate')
 const publicationIntents = require('./publication-intent')
 const { createPublicationAutoMerge, mergePolicy } = require('./publication-auto-merge')
 const { closePendingPublication, supersedePendingPublication, pendingInitialIntents } = require('./publication-replacement')
@@ -507,7 +509,7 @@ function applyRoles (spec, roles) {
 function countApprovals (spec, suspended) {
   const current = spec.candidate
   const receipts = (spec.approvalReceipts || []).filter(row => current && row.provider === 'github' && githubSubject(row.subject) &&
-    !suspended?.has(row.subject) && row.candidate_hash === current.hash && row.policy_hash === current.policy)
+    !suspended?.has(row.subject) && matchesApproval(current, row))
   const approved = new Set(receipts.map(row => row.subject))
   spec.approvals = (spec.approverPrincipals || []).filter(entry => approved.has(entry.subject)).length
   const missing = (spec.approverPrincipals || []).filter(entry => !suspended?.has(entry.subject) && !approved.has(entry.subject))
@@ -805,8 +807,7 @@ function noteRecord (id, specs, state) {
     // with what the board will act on; the note's own list is display.
     approvedBy: s.approvedBy,
     approverSubjects: (s.approverPrincipals || []).map(person => person.subject),
-    approvedSubjects: (s.approvalReceipts || []).filter(receipt => receipt.candidate_hash === s.candidate?.hash &&
-      receipt.policy_hash === s.candidate?.policy && receipt.provider === 'github').map(receipt => receipt.subject),
+    approvedSubjects: (s.approvalReceipts || []).filter(receipt => receipt.provider === 'github' && matchesApproval(s.candidate, receipt)).map(receipt => receipt.subject),
     approvals: s.approvals,
     required: s.required,
     rolesUnknown: !!s.rolesUnknown,
@@ -1314,7 +1315,7 @@ const reviewKey = (noteId, botName) => noteId + '\0' + botName
 async function loadSnapshots () {
   const { rows } = await pool.query(`SELECT * FROM (
     SELECT DISTINCT ON (note_id, kind, CASE WHEN kind = 'approval' THEN lower(label) ELSE '' END)
-      id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject
+      id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject, open_comment_ends
     FROM spec_board_snapshots
     ORDER BY note_id, kind, CASE WHEN kind = 'approval' THEN lower(label) ELSE '' END, id DESC
   ) latest ORDER BY id`)
@@ -1329,7 +1330,7 @@ async function loadSnapshots () {
 // Original approval receipts, grouped by note in click order.
 async function loadApprovals (noteIds, db = pool) {
   const scope = noteIds ? ' AND note_id=ANY($1::text[])' : ''
-  const { rows } = await db.query(`SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject
+  const { rows } = await db.query(`SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject, open_comment_ends
     FROM spec_board_snapshots WHERE kind = 'approval'${scope} ORDER BY id`, noteIds ? [noteIds] : [])
   const map = new Map()
   for (const r of rows) {
@@ -1377,11 +1378,11 @@ async function takeSnapshot (noteId, kind, label, body, hash, db = null, { inser
   // Pin reused bodies until their reference commits; GC may run concurrently.
   await db.query('INSERT INTO spec_board_snapshot_bodies (hash, body) VALUES ($1, $2) ON CONFLICT (hash) DO UPDATE SET hash = EXCLUDED.hash', [hash, body])
   const { rows } = await db.query(
-    `INSERT INTO spec_board_snapshots (note_id, kind, label, hash, candidate_hash, policy_hash, provider, subject) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+    `INSERT INTO spec_board_snapshots (note_id, kind, label, hash, candidate_hash, policy_hash, provider, subject, open_comment_ends) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
      ON CONFLICT (note_id, kind, lower(label)) WHERE kind <> 'status'
-     ${insertOnly ? 'DO NOTHING' : 'DO UPDATE SET label = EXCLUDED.label, hash = EXCLUDED.hash, taken_at = now(), notified_hash = NULL, candidate_hash=EXCLUDED.candidate_hash, policy_hash=EXCLUDED.policy_hash, provider=EXCLUDED.provider, subject=EXCLUDED.subject'}
-     RETURNING id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject`,
-    [noteId, kind, label, hash, receipt?.candidate_hash || null, receipt?.policy_hash || null, receipt?.provider || null, receipt?.subject || null])
+     ${insertOnly ? 'DO NOTHING' : 'DO UPDATE SET label = EXCLUDED.label, hash = EXCLUDED.hash, taken_at = now(), notified_hash = NULL, candidate_hash=EXCLUDED.candidate_hash, policy_hash=EXCLUDED.policy_hash, provider=EXCLUDED.provider, subject=EXCLUDED.subject, open_comment_ends=EXCLUDED.open_comment_ends'}
+     RETURNING id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject, open_comment_ends`,
+    [noteId, kind, label, hash, receipt?.candidate_hash || null, receipt?.policy_hash || null, receipt?.provider || null, receipt?.subject || null, receipt?.open_comment_ends ?? null])
   return rows[0]
 }
 
@@ -1394,7 +1395,7 @@ async function applySnapshotPlan (noteId, rows, plan, body, hash, db = pool) {
 }
 
 async function loadNoteSnapshots (noteId, db = pool) {
-  const { rows } = await db.query('SELECT id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject FROM spec_board_snapshots WHERE note_id = $1 ORDER BY id', [noteId])
+  const { rows } = await db.query('SELECT id, note_id, kind, label, hash, notified_hash, taken_at, candidate_hash, policy_hash, provider, subject, open_comment_ends FROM spec_board_snapshots WHERE note_id = $1 ORDER BY id', [noteId])
   return rows
 }
 
@@ -1427,8 +1428,130 @@ async function retractApprovalRecord (db, event) {
   return { replayed: false, changed: rowCount > 0 }
 }
 
-// The editor attests persisted text; the row lock prevents another save from
-// landing between the version check and its approval snapshot.
+const approvalError = (status, message) => Object.assign(new Error(message), { status })
+
+async function recordCandidateApproval (db, event, receipt, text, approvedContentHash) {
+  const { noteId, actor } = event
+  const bodyHash = publishedHash(text)
+  const previous = await db.query(`SELECT * FROM spec_board_snapshots WHERE note_id=$1 AND kind='approval'
+    AND (subject=$2 OR lower(label)=lower($3)) FOR UPDATE`, [noteId, actor.subject, actor.login])
+  await publicationIntents.recordEvent(db, noteId, 'github:' + actor.subject, 'approved', { ...receipt, label: actor.login, bodyHash })
+  for (const row of previous.rows) await publicationIntents.recordEvent(db, noteId, 'github:' + actor.subject, 'approval-replaced', row)
+  await db.query("DELETE FROM spec_board_snapshots WHERE note_id=$1 AND kind='approval' AND subject=$2", [noteId, actor.subject])
+  await takeSnapshot(noteId, 'approval', actor.login, text, bodyHash, db, { receipt })
+  await reviewStore.recordApproval(db, { ...event, bodyHash })
+  return reviewStore.saveApprovalReceipt(db, event, { changed: true, approvedContentHash })
+}
+
+async function approvalRound (db, noteId) {
+  const { rows: [row] } = await db.query(`SELECT MAX(id) AS id FROM spec_board_snapshots WHERE note_id=$1
+    AND kind='status' AND label IN ('approved','implemented')`, [noteId])
+  return row.id
+}
+
+async function checkApprovalSource (db, source, namespace, actor, roles) {
+  if (!source?.public || source.namespace !== namespace || !NAMESPACES.includes(namespace)) throw approvalError(404, 'Unknown spec.')
+  if (!REVIEW_STATUSES.has(source.status)) throw approvalError(409, 'The spec is not under review.')
+  if (!governance(roles)) throw approvalError(503, 'Current numeric approver identities could not be verified.')
+  if (!authorized({ provider: 'github', subject: actor.subject }, roles.approvers)) throw approvalError(403, 'Your GitHub account ID is not an approver in roles.yml.')
+  applyRoles(source.spec, roles)
+  if (!source.spec.admitted) throw approvalError(403, 'The note owner has not been admitted to this project.')
+  await assertModerationAllowed(db, source.spec)
+  await assertModerationAllowed(db, { id: source.id, ownerSubject: actor.subject })
+}
+
+async function prepareApproval (db, event, namespace, signed, roles) {
+  const source = await reviewCurrentSource(event.noteId, db, { lock: true, withEtag: true })
+  if (!source) throw approvalError(404, 'Unknown spec.')
+  await assertModerationAllowed(db, { id: source.id, ownerSubject: event.actor.subject })
+  const saved = await reviewStore.readApprovalReceipt(db, event)
+  if (saved) return { saved }
+  if (event.action === 'retract') {
+    await retractApprovalRecord(db, event)
+    return { saved: { changed: true } }
+  }
+  if (source.contentHash !== signed.contentHash) throw approvalError(409, 'The note changed after saving. Review the current text and try again.')
+  await checkApprovalSource(db, source, namespace, event.actor, roles)
+  const content = resolveInlineComments(source.content)
+  const target = publicationCandidate.candidate(source.spec, stripFrontmatter(content))
+  const receipt = { provider: 'github', subject: event.actor.subject, candidate_hash: target.hash, policy_hash: target.policy,
+    open_comment_ends: openCommentEnds(target.value.body) }
+  if (content === source.content) {
+    return { saved: await recordCandidateApproval(db, event, receipt, source.body, source.contentHash) }
+  }
+  const operationId = crypto.randomUUID()
+  const operation = { operationId, event, receipt, beforeCandidate: source.spec.candidate.hash, round: await approvalRound(db, source.id),
+    mutation: { operation: 'resolve-approval-comments', operationId, namespace, noteId: source.id,
+      expectedHash: source.contentHash, expectedETag: source.etag, expectedPermission: source.permission, content,
+      reason: 'Resolve inline comments on approval', actor: { provider: 'github', subject: event.actor.subject, username: event.actor.login } } }
+  await approvalResolutions.save(db, source.id, operation)
+  return { operation }
+}
+
+async function settleApproval (lease, operation, roles) {
+  const { event, mutation, receipt, operationId } = operation
+  const { noteId } = event
+  // Read the editor receipt after locking the note: a save whose HTTP response
+  // was lost may already have committed, even if a later edit changed the ETag.
+  const inspect = (editorResult, refusal) => lease.transaction(async db => {
+    const source = await reviewCurrentSource(noteId, db, { lock: true, publicOnly: false, withEtag: true })
+    const saved = editorResult || await approvalResolutions.receipt(db, noteId, operationId)
+    if (saved) {
+      if (!saved.applied) throw approvalError(503, 'The editor has not confirmed the comment resolution.')
+      validateEditorResult(mutation, saved)
+    }
+    let error = saved ? null : refusal
+    try {
+      await checkApprovalSource(db, source, mutation.namespace, event.actor, roles)
+      if (await approvalRound(db, noteId) !== operation.round) throw approvalError(409, 'This approval round has ended.')
+      if (!saved && (source.etag !== mutation.expectedETag || source.spec.candidate.hash !== operation.beforeCandidate)) {
+        throw approvalError(409, 'The spec changed. Review the current text before approving.')
+      }
+    } catch (e) {
+      if (![403, 404, 409].includes(e.status)) throw e
+      error = e
+    }
+    if (error) {
+      await reviewStore.saveApprovalReceipt(db, event, { changed: false, refused: true })
+      await approvalResolutions.remove(db, noteId, operationId)
+      return { error }
+    }
+    if (!saved) return null
+    const result = await recordCandidateApproval(db, event, receipt, publishedBody({ content: mutation.content }), saved.contentHash)
+    await approvalResolutions.remove(db, noteId, operationId)
+    return { saved: result }
+  })
+  let outcome = await inspect()
+  if (!outcome) {
+    let editorResult, refusal
+    try {
+      lease.assertHeld()
+      editorResult = await mutateEditor(mutation)
+    } catch (e) {
+      if (![400, 401, 403, 404, 409, 412, 413, 422, 428].includes(e.status)) {
+        throw approvalError(503, 'The editor has not confirmed this approval. SpecDoc will check its result again.')
+      }
+      refusal = e
+    }
+    outcome = await inspect(editorResult, refusal)
+  }
+  if (outcome.error) throw outcome.error
+  return outcome.saved
+}
+
+async function recoverPendingApprovals () {
+  for (const id of await approvalResolutions.pending(pool)) {
+    try {
+      await reviewStore.withPublicationLock(id, async lease => {
+        const op = await lease.transaction(db => approvalResolutions.load(db, id))
+        if (op) await settleApproval(lease, op, await feedbackRoles(op.mutation.namespace, true))
+      })
+    } catch (e) {
+      if (e.code !== 'review-busy') console.warn('approval recovery:', id, e.message)
+    }
+  }
+}
+
 async function noteApprovalPost (req, res, spec) {
   const cors = { 'Access-Control-Allow-Origin': BASE_ORIGIN, 'Content-Type': 'application/json' }
   const fail = (code, msg) => { res.writeHead(code, cors).end(JSON.stringify({ error: msg })) }
@@ -1443,61 +1566,37 @@ async function noteApprovalPost (req, res, spec) {
   }
   if (!['approve', 'retract'].includes(body.action)) return fail(400, 'action must be approve or retract')
   if (!NAMESPACES.includes(spec.namespace)) return fail(403, 'The project is not configured for approvals')
-  const roles = await feedbackRoles(spec.namespace, true)
-  if (body.action === 'approve' && !governance(roles)) return fail(503, 'Current numeric approver identities could not be verified')
-  if (body.action === 'approve' && !authorized(who, roles.approvers)) return fail(403, 'Your GitHub account ID is not an approver in roles.yml')
   const event = { noteId: spec.id, actor: { subject: who.subject, login: who.username }, action: body.action,
     requestId: contentHash(body.token) }
-  let approvedSpec, approvalReceipts
-  const result = await withTx(async client => {
-    await reviewStore.lockReview(client, spec.id)
-    const rows = await lockedNoteRows(client, spec.id)
-    if (!rows.length || !publicationCandidate.publicPermission(rows[0].permission)) return [404, 'unknown note']
-    const { rows: [pinned] } = await client.query('SELECT namespace, pr_number FROM spec_board_state WHERE note_id=$1 FOR UPDATE', [spec.id])
-    const previous = (await client.query("SELECT * FROM spec_board_snapshots WHERE note_id=$1 AND kind='approval' FOR UPDATE", [spec.id])).rows
-    await require('./moderation').assertModerationAllowed(client, { id: spec.id, ownerSubject: who.subject })
-    if (await reviewStore.readApprovalReceipt(client, event)) return { replayed: true }
-    if (body.action === 'approve') {
-      if (contentHash(rows[0].content) !== who.contentHash) return [409, 'The note changed after saving. Review the current text and try again.']
-      const current = specsFromRows(rows, new Map(pinned ? [[spec.id, pinned]] : []))[0]
-      if (!current || current.namespace !== spec.namespace || !REVIEW_STATUSES.has(COLUMNS[current.statusIdx].tag)) return [409, 'the spec is not under review']
-      applyRoles(current, roles)
-      await require('./moderation').assertModerationAllowed(client, current)
-      if (!current.admitted) return [403, 'The note owner has not been admitted to this project']
-      const text = publishedBody(current)
-      const receipt = { provider: 'github', subject: who.subject, candidate_hash: current.candidate.hash, policy_hash: current.candidate.policy }
-      await publicationIntents.recordEvent(client, spec.id, `github:${who.subject}`, 'approved',
-        { ...receipt, label: who.username, bodyHash: publishedHash(text) })
-      for (const row of previous.filter(row => row.subject === who.subject || row.label.toLowerCase() === who.username.toLowerCase())) {
-        await publicationIntents.recordEvent(client, spec.id, `github:${who.subject}`, 'approval-replaced', row)
+  try {
+    const roles = await feedbackRoles(spec.namespace, true)
+    if (body.action === 'approve' && !governance(roles)) throw approvalError(503, 'Current numeric approver identities could not be verified.')
+    if (body.action === 'approve' && !authorized(who, roles.approvers)) throw approvalError(403, 'Your GitHub account ID is not an approver in roles.yml.')
+    const result = await reviewStore.withPublicationLock(spec.id, async lease => {
+      const pending = await lease.transaction(db => approvalResolutions.load(db, spec.id))
+      if (pending && (event.action === 'approve' || pending.event.actor.subject === event.actor.subject) &&
+          !await lease.transaction(db => reviewStore.readApprovalReceipt(db, event))) {
+        try {
+          await settleApproval(lease, pending, pending.mutation.namespace === spec.namespace
+            ? roles : await feedbackRoles(pending.mutation.namespace, true))
+        } catch (error) {
+          // A superseded earlier operation does not prevent a new decision.
+          if (pending.event.requestId === event.requestId || await lease.transaction(db => approvalResolutions.load(db, spec.id))) throw error
+        }
       }
-      await client.query("DELETE FROM spec_board_snapshots WHERE note_id=$1 AND kind='approval' AND subject=$2", [spec.id, who.subject])
-      await takeSnapshot(spec.id, 'approval', who.username, text, publishedHash(text), client, { receipt })
-      await reviewStore.recordApproval(client, { ...event, bodyHash: publishedHash(text) })
-      await reviewStore.saveApprovalReceipt(client, event, { changed: true })
-      approvedSpec = current
-    } else {
-      await retractApprovalRecord(client, event)
-    }
-    approvalReceipts = (await loadNoteSnapshots(spec.id, client)).filter(row => row.kind === 'approval')
-    return null
-  }).catch(error => error.status ? [error.status, error.message] : Promise.reject(error))
-  if (result?.replayed) {
+      const { saved, operation } = await lease.transaction(db => prepareApproval(db, event, spec.namespace, who, roles))
+      return saved || settleApproval(lease, operation, roles)
+    })
+    if (result.refused) throw approvalError(409, 'This approval was superseded. Review the current version before approving.')
     const current = await reviewCurrentSource(spec.id)
     if (!current) return fail(404, 'unknown note')
-    res.writeHead(200, cors).end(JSON.stringify(await reviewRecord(current, await reviewStore.status(spec.id))))
-    return
+    const record = await reviewRecord(current, await reviewStore.status(spec.id))
+    Object.assign(spec, current.spec)
+    res.writeHead(200, cors).end(JSON.stringify({ ...record, ...(result.approvedContentHash ? { approvedContentHash: result.approvedContentHash } : {}) }))
+  } catch (error) {
+    if (error.status) return fail(error.status, error.message)
+    throw error
   }
-  if (result) return fail(...result)
-  if (approvedSpec) Object.assign(spec, approvedSpec)
-  spec.approvalReceipts = approvalReceipts
-  const counts = await reviewStore.status(spec.id)
-  const { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest } = counts
-  Object.assign(spec, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
-  countApprovals(spec)
-  spec.staleApprovals = (spec.approvalReceipts || []).filter(row => row.candidate_hash !== spec.candidate?.hash).map(row => row.label)
-  console.log(`approval: ${body.action} github:${who.subject} on ${spec.id} (${spec.approvals}/${spec.required})`)
-  res.writeHead(200, cors).end(JSON.stringify(noteRecord(spec.id, snapshot.specs, snapshot.state)))
 }
 
 // A ref names one text of a note: a row id, `current` (the live note in its
@@ -1652,10 +1751,11 @@ async function changesApiGet (res, spec, url) {
 // Once per new text per approver, after the note has settled, so a live edit
 // is one mail rather than one a minute. Nothing is recorded when no channel
 // exists.
-async function notifyStaleApprovals (spec, rows, hash) {
+async function notifyStaleApprovals (spec, rows) {
   if ((!mailer && !WEBHOOK_URL) || !settled(spec)) return
+  const hash = spec.candidate.hash
   for (const r of rows) {
-    if (r.kind !== 'approval' || r.candidate_hash === hash || r.notified_hash === hash) continue
+    if (r.kind !== 'approval' || matchesApproval(spec.candidate, r) || r.notified_hash === hash) continue
     const link = changesUrl(spec.id, `?from=approval:${encodeURIComponent(r.label)}`)
     const line = `"${spec.title}" changed since ${r.label}'s approval: ${link || spec.url}`
     try {
@@ -2016,6 +2116,7 @@ async function ensureState () {
   await publicationIntents.migrate(pool)
   await require('./database-admin').installEditorFunctions(pool)
   await require('./history-redaction').migrateRedaction(pool)
+  await require('./approval-candidate-backfill').backfillApprovalCandidates(pool, { specsFromRows, stripFrontmatter, slug })
   publicationSchema = await publicationGuard(pool)
   await feedbackStore.migrate()
   await documentationStore.migrate()
@@ -2658,7 +2759,7 @@ async function commitIdentities (spec) {
     spec.author || (authorEmail && authorEmail.split('@')[0]) || ''
   const author = authorEmail ? { name: authorName, email: authorEmail } : null
   const approvers = (spec.approvalReceipts || [])
-    .filter(row => row.candidate_hash === spec.candidate?.hash && row.policy_hash === spec.candidate?.policy &&
+    .filter(row => matchesApproval(spec.candidate, row) &&
       (spec.approverPrincipals || []).some(p => p.subject === row.subject))
     .map(row => spec.approverUsers && spec.approverUsers.get(row.subject))
     .filter(Boolean)
@@ -2702,6 +2803,16 @@ async function lockedNoteRows (db, id) {
     FROM specdoc_lock_note($1,true) n LEFT JOIN "Users" u ON u.id=n."ownerId"`, [id])).rows
 }
 
+async function matchesPublishedCandidate (spec, state, db = pool) {
+  const hash = state.published_candidate_hash
+  if (!hash) return false
+  if (spec.candidate.hash === hash) return true
+  const { rows } = await db.query(`SELECT candidate FROM spec_board_publication_intents
+    WHERE note_id=$1 AND namespace=$2 AND candidate_hash=$3 AND pr_number IN ($4,$5)
+      AND redacted_at IS NULL LIMIT 1`, [spec.id, spec.namespace, hash, state.pr_number, state.revision_pr])
+  return rows.length > 0 && matchesReviewedCandidate(spec.candidate, rows[0].candidate, hash)
+}
+
 async function authorizePublication (spec, prev, revision = null, replacement = null) {
   const roles = await feedbackRoles(spec.namespace, true)
   if (!governance(roles)) throw new Error('Current governance is required for publication')
@@ -2729,18 +2840,21 @@ async function authorizePublication (spec, prev, revision = null, replacement = 
         : state.pr_number) {
       throw new Error('The publication identity changed')
     }
+    if (revision && await matchesPublishedCandidate(current, state, client)) {
+      throw new Error('This candidate is already published')
+    }
     if (replacement) {
       const { rows: [active] } = await client.query(`SELECT i.* FROM spec_board_publication_intents i
         WHERE id=$1 AND redacted_at IS NULL AND merged_commit IS NULL AND revision=0
           AND NOT EXISTS (SELECT 1 FROM spec_board_governance_events e
             WHERE e.action='publication-superseded' AND e.evidence->>'submission'=i.id::text) FOR SHARE`, [replacement.id])
       if (!active || active.note_id !== spec.id || active.namespace !== spec.namespace || active.pr_number !== state.pr_number ||
-          active.candidate_hash === current.candidate.hash) throw new Error('A changed candidate and active unmerged submission are required')
+          matchesReviewedCandidate(current.candidate, active.candidate, active.candidate_hash)) throw new Error('A changed candidate and active unmerged submission are required')
       replacement = active
     }
     const claim = await claimPublication(client, spec.id, assertWorkAllowed)
     current.publicationBody = publishedBody(current)
-    const receipts = current.approvalReceipts.filter(row => row.candidate_hash === current.candidate.hash && row.policy_hash === current.candidate.policy &&
+    const receipts = current.approvalReceipts.filter(row => matchesApproval(current.candidate, row) &&
       authorized(row, roles.approvers))
       .map(row => ({ subject: row.subject, provider: row.provider, label: row.label, candidate: row.candidate_hash, policy: row.policy_hash }))
     const intent = await publicationIntents.createIntent(client, current, current.candidate, receipts, identities, revision?.n || 0, revision?.path || replacement?.path || null)
@@ -2828,16 +2942,16 @@ async function authorizePublicationMerge (intent, evidence, reviewStore) {
       [current.approvalReceipts.map(row => row.subject).filter(Boolean)])).rows.map(row => row.subject))
     current.approvalReceipts = current.approvalReceipts.filter(row => !suspended.has(row.subject))
     applyRoles(current, roles)
-    if (!canPublish(current) || current.openDiscussions !== 0 || current.candidate.hash !== intent.candidate_hash ||
+    if (!canPublish(current) || current.openDiscussions !== 0 || !matchesReviewedCandidate(current.candidate, stored.candidate, stored.candidate_hash) ||
         current.candidate.policy !== intent.policy_hash) throw new Error('Current candidate, governance, approval quorum and resolved discussion are required for merging')
     if (evidence) {
       assertWorkAllowed()
       const approvals = current.approvalReceipts
-        .filter(row => row.candidate_hash === current.candidate.hash && row.policy_hash === current.candidate.policy && authorized(row, roles.approvers))
+        .filter(row => matchesApproval(current.candidate, row) && authorized(row, roles.approvers))
         .map(row => ({ subject: row.subject, provider: row.provider, label: row.label, candidate: row.candidate_hash, policy: row.policy_hash }))
       await publicationIntents.recordEvent(client, intent.note_id, 'service',
         evidence.operation === 'merge' ? 'publication-merge-authorized' : 'publication-branch-update-authorized',
-        { submission: intent.id, candidate: current.candidate.hash, policy: current.candidate.policy, ...evidence, approvals })
+        { submission: intent.id, candidate: stored.candidate_hash, policy: stored.policy_hash, ...evidence, approvals })
     }
     return { authorized: true, candidate: current.candidate, roles }
   })
@@ -3356,7 +3470,7 @@ async function currentBoardApprovals (specs, state, db = pool) {
     const current = { ...spec, approvalReceipts: receipts.get(spec.id) || [] }
     countApprovals(current, suspended)
     current.staleApprovals = current.approvalReceipts.filter(row => !suspended.has(row.subject) &&
-      (row.candidate_hash !== current.candidate.hash || row.policy_hash !== current.candidate.policy)).map(row => row.label)
+      !matchesApproval(current.candidate, row)).map(row => row.label)
     if (suspended.has(spec.ownerSubject)) current.missingApproverSubjects = []
     updates.set(spec.id, current)
   }
@@ -4598,6 +4712,7 @@ async function pollTick () {
   reviewedNamespaces.clear()
   await expireReports(pool)
   await reviewStore.cleanup()
+  await recoverPendingApprovals()
   await cleanupDocumentation()
   await reviewReminders.cleanup()
   reviewFailedBots.clear()
@@ -4689,8 +4804,8 @@ async function pollTick () {
       // Stale receipts remain evidence but cannot contribute to quorum.
       spec.approvalReceipts = snaps.filter(row => row.kind === 'approval')
       countApprovals(spec)
-      spec.staleApprovals = snaps.filter(r => r.kind === 'approval' && r.candidate_hash !== spec.candidate.hash).map(r => r.label)
-      if (prev && spec.admitted) await notifyStaleApprovals(spec, snaps, spec.candidate.hash)
+      spec.staleApprovals = snaps.filter(r => r.kind === 'approval' && !matchesApproval(spec.candidate, r)).map(r => r.label)
+      if (prev && spec.admitted) await notifyStaleApprovals(spec, snaps)
       if (!prev) {
         // First sighting: seed silently so a fresh deploy doesn't spam
         // notifications or open PRs for the existing backlog.
@@ -4786,9 +4901,10 @@ async function pollTick () {
         console.warn(`withholding PR for "${spec.title}": ${spec.approvals}/${spec.required} approved, ${spec.comments} unresolved comments, ${spec.suggestions} pending suggestions, ${(spec.relationIssues || []).length} relation issues`)
       }
       await reconcilePermission(spec, prev, status)
-      const replacePending = prev.pr_number && prev.pr_state !== 'merged' && !prev.published_commit &&
-        !prev.publication_receipt && prev.published_candidate_hash !== spec.candidate?.hash
-      if (publicationGeneration !== null && status === 'approved' && canPublish(spec) && (!prev.pr_number || replacePending) && publishReady(spec.id)) {
+      const readyToPublish = publicationGeneration !== null && status === 'approved' && canPublish(spec) && publishReady(spec.id)
+      const replacePending = readyToPublish && prev.pr_number && prev.pr_state !== 'merged' && !prev.published_commit &&
+        !prev.publication_receipt && !await matchesPublishedCandidate(spec, prev)
+      if (readyToPublish && (!prev.pr_number || replacePending)) {
         const cat = prev.category != null ? prev.category : spec.category
         try {
           const { opened, authorization: authorized } = replacePending
@@ -4829,7 +4945,7 @@ async function pollTick () {
           idx && publishReady(spec.id) && publicationKnown &&
           (!prev.namespace || prev.namespace === spec.namespace)) {
         const plan = revisionPlan({ ...prev, published_hash: prev.published_candidate_hash || 'legacy' }, spec.candidate.hash, n => idx.byNumber.get(n))
-        if (plan) {
+        if (plan && !await matchesPublishedCandidate(spec, prev)) {
           try {
             const specsDir = spec.roles && spec.roles['specs-dir'] != null ? spec.roles['specs-dir'] : SPECS_DIR
             let path = prev.spec_path
@@ -5954,6 +6070,7 @@ function privacyPage (who = null) {
     <li><b>Recipient email addresses</b>, queued only while a digest is batched, selected from verified addresses in your linked GitHub profile. Unverified local account addresses do not receive digests; verification is checked again before sending.</li>
     <li><b>Queued activity details</b>: spec titles, observed times, links, recipient reasons, and short public discussion excerpts with their author or visible signature. Digests omit notes that are private, limited, protected or deleted when delivery is checked.</li>
     <li><b>Discussion fingerprints</b>, one-way hashes of comment messages, to detect discussion changes without retaining a second copy of their full text.</li>
+    <li>When an approval resolves inline comments, the board keeps the proposed note text, reviewer identity and source hashes until the editor confirms the edit or the operation is cancelled. The editor retains an operation receipt with the reviewer and before and after hashes.</li>
     <li><b>General review discussions</b>: messages, GitHub account IDs and display logins or configured automation identities, timestamps, and resolution history. Shared findings also retain source quotes and frozen source text. A shared thread and its sources are readable only while both notes remain publicly available in the same project.</li>
     <li><b>Approval activity</b>: who approved, retracted or ended a review round, with the hash of the reviewed text.</li>
     <li><b>Review reminder state</b>: the pending review version, reviewer account ID, and reminder timing, to avoid repeated mail.</li>
@@ -5963,7 +6080,7 @@ function privacyPage (who = null) {
     <li><b>Your chosen notification email</b>, a global default and optional per-project override, when you pick a delivery address other than your account default in settings.</li>
     <li><b>Your verified GitHub email addresses</b>, fetched with email permission at editor or board sign-in and saved in your linked SpecDoc account profile, with the primary address first. The board also holds them in your signed session cookie for the settings pickers. Account defaults use the primary verified address unless you choose an override.</li>
     <li><b>A one-way hash</b> of any address that unsubscribed, so the opt-out is honored without keeping a readable list of who you are.</li>
-    <li><b>Review and publication receipts</b>: copies of reviewed text, semantic metadata, candidate and policy hashes, immutable GitHub account IDs and display logins. Approvals count only for the current candidate. Publication intents retain the exact authorized document and reviewer identities for recovery and audit.</li>
+    <li><b>Review and publication receipts</b>: copies of reviewed text, semantic metadata, candidate and policy hashes, immutable GitHub account IDs and display logins. Approval receipts also store the positions of inline threads open when the reviewer approved, so closing them later can preserve the approval. Publication intents retain the exact authorized document and reviewer identities for recovery and audit.</li>
     <li><b>administrator corrections</b>: the administrator's github ID, login and editor account ID, note and owner IDs, reason, time, before/after content hashes, saved-version identifiers and result. board administrators can read the edit history. the corrected text remains in the note and its normal revision history.</li>
     <li><b>Moderation reports and decisions</b>: reporter and moderator GitHub account IDs, note IDs, attachment filenames, reasons, categories, timestamps, and previous restriction state. Reports are visible only to moderators. Report, account, upload and model quotas retain bounded counters to prevent abuse.</li>
     <li><b>Personal access token hashes and metadata</b> in the editor: the owning account, token name, permissions, creation and expiry times, last use, and revocation time. The token secret is displayed once when created and is not stored.</li>
@@ -6532,7 +6649,8 @@ async function authorizeBoardArtifact (namespace, inputs, who, kind, build, amen
 async function authorizeMap (namespace, sources, destination, who, projection = null) {
   if (who && !isAdmin(who)) throw new Error('Recent administrator authentication required')
   return authorizeBoardArtifact(namespace, sources, who, 'map', (current, state) => {
-    if (projection && !current.some(source => source.id === projection.spec.id && source.candidate.hash === projection.spec.candidate?.hash)) throw new Error('Publication map candidate changed')
+    if (projection && !current.some(source => source.id === projection.spec.id &&
+      matchesReviewedCandidate(source.candidate, projection.spec.candidate?.value, projection.spec.candidate?.hash))) throw new Error('Publication map candidate changed')
     const document = projection ? namespaceMapDoc(current, state, projection.spec, projection.number) : mermaidMap(specGraph(current, state), namespace)
     require('./sensitive-content').assertNoCredentials(document)
     return { ...destination, document, documentHash: publishedHash(document) }
@@ -6814,13 +6932,17 @@ async function authorizeRevisionRequest ({ actor, action, source, thread, author
     }
     const policy = authorization.policy
     if (policy.required === 0 && await reviewStore.revisionRequestCount(source.id, db) === 1) {
-      applyRoles(source.spec, policy.roles)
-      const sameCandidate = source.publication.candidate && source.spec.candidate?.hash === source.publication.candidate
+      const published = source.publication
       const edited = (thread.baseSourceHash && thread.baseSourceHash !== source.contentHash) ||
-        (source.publication.hash && source.publication.hash !== publishedHash(source.body))
-      const submitted = !sameCandidate && edited && (await db.query(`SELECT 1 FROM spec_board_revision_operations
+        (published.hash && published.hash !== publishedHash(source.body))
+      if (!edited) return true
+      applyRoles(source.spec, policy.roles)
+      if (await matchesPublishedCandidate(source.spec, {
+        published_candidate_hash: published.candidate, pr_number: published.number, revision_pr: published.revisionPr
+      }, db)) return true
+      const submitted = (await db.query(`SELECT 1 FROM spec_board_revision_operations
         WHERE note_id=$1 AND status='applied' AND receipt->>'contentHash'=$2 LIMIT 1`, [source.id, source.contentHash])).rowCount > 0
-      if (!sameCandidate && edited && !submitted) {
+      if (!submitted) {
         throw reviewFail(409, 'The saved spec has other edits. Submit them for review or restore the previous text before dismissing the last request.', 'review-source-changed')
       }
     }
@@ -7123,7 +7245,7 @@ async function reviewRecord (source, { openDiscussions, openAmendments, firstAme
   const excluded = new Set(suspended.map(row => row.subject))
   spec.approvalReceipts = snapshots.filter(row => row.kind === 'approval' && !excluded.has(row.subject))
   applyRoles(spec, policy ? policy.roles : undefined)
-  spec.staleApprovals = spec.approvalReceipts.filter(row => row.candidate_hash !== spec.candidate?.hash || row.policy_hash !== spec.candidate?.policy).map(row => row.label)
+  spec.staleApprovals = spec.approvalReceipts.filter(row => !matchesApproval(spec.candidate, row)).map(row => row.label)
   Object.assign(spec, { openDiscussions, openAmendments, firstAmendment, openRevisionRequests, firstRevisionRequest })
   const state = new Map([[source.id, { pr_number: source.publication.number, pr_state: source.publication.state }]])
   return noteRecord(source.id, [spec], state)
@@ -7150,7 +7272,7 @@ async function pendingReviewSource (id, db = pool, options = {}) {
   const excluded = new Set(suspended.map(person => person.subject))
   return { ...source, status: source.reviewStatus, policyKnown: true, policySnapshot: { namespace: source.namespace, roles: policy.roles },
     approvers: policy.approvers.map(person => person.subject).filter(id => !excluded.has(id)), required: policy.required,
-    approved: snapshots.filter(row => row.kind === 'approval' && row.provider === 'github' && row.candidate_hash === source.spec.candidate.hash && row.policy_hash === source.spec.candidate.policy).map(row => row.subject),
+    approved: snapshots.filter(row => row.kind === 'approval' && row.provider === 'github' && matchesApproval(source.spec.candidate, row)).map(row => row.subject),
     policyHash: source.spec.candidate.policy,
     candidateHash: source.spec.candidate.hash,
     blocked: source.spec.comments > 0 || source.spec.suggestions > 0 || await reviewStore.openCount(id, db) > 0,

@@ -35,19 +35,21 @@ are the accounts in `BOARD_ADMIN_IDS` that signed in within the last hour.
 
 ## candidates and approvals
 
-an approval counts only for the candidate it was given on. a note's candidate
-is a SHA-256 over its note id, project, title, owner account, area, kind,
-relations, visibility, body with review markup, and a hash of the project's
-`roles.yml`. status tags and the note's `approved-by` list are not part of it,
-so moving from `in-review` to `approved` keeps every approval. changes to the
-candidate need fresh approvals, including a resolved inline thread, an edit
-to `depends-on` or `supersedes` alone, or an edit to `roles.yml`. earlier approvals
-stay on record and count for nothing, as do approvals without a candidate, policy
-hash and account id.
+a note's candidate is a SHA-256 over its note id, project, title, owner
+account, area, kind, relations, visibility, body with review markup, and a
+hash of the project's `roles.yml`. moving a note from `in-review` to
+`approved` keeps every vote because the status tags and `approved-by` list
+are outside the candidate.
+
+a reviewer keeps their vote if the only edits close inline threads that were
+open when they approved. adding or editing a message, changing a relation
+or editing `roles.yml` requires fresh approval. older votes stay on record.
+the board counts only votes bound to a candidate, policy and reviewer account.
 
 the editor signs the approver's github account id and the hash of the saved
-note. the board records the approval only if the locked note still has that
-hash, and binds it to the current candidate.
+note. the board checks that hash under lock. if approval closes inline
+threads, the board binds the vote to the resulting candidate once the editor
+confirms the save.
 
 ## submission and merge
 
@@ -70,7 +72,7 @@ publication.
 
 | receipt | records |
 | --- | --- |
-| approval: what the approver saw | github account id and login, candidate hash, policy hash, published-text hash, decision and time |
+| approval: what the approver saw | github account id and login, candidate hash, policy hash, published-text hash, positions of open thread ends, decision and time |
 | submission: what the board sent | submission id, note, project, candidate and policy hashes, credited approvals, exact document and its hash, relations, path, branch, base commit, revision and pr number |
 | merge: what was accepted | submission id, candidate hash, pr number, merged commit, and the relations, title, area and kind it published |
 
@@ -186,7 +188,8 @@ rows marked proposed depend on the multi-document format.
 | invalid relation | show a diagnostic and withhold publication; drafting continues. |
 | unknown identity or empty required selection (proposed) | same as an invalid relation. |
 | related specs disagree | keep the pair in consistency review; a dependency does not establish agreement. |
-| text or semantic metadata changes | new candidate; old approvals stay on record without credit. |
+| close a thread that was open at approval | keep the vote and the existing submission. |
+| add a comment or reply, edit spec text or change semantic metadata | require fresh approval. |
 | revision requested or dismissed without edits | leave the earlier approval round in place. |
 | changed revision submitted for review | start a new review round for the changed text. |
 | deliberate reopen from `approved` | end the earlier approval round. |

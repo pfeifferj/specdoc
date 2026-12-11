@@ -16,7 +16,7 @@ async function main () {
     await db.query('CREATE TABLE spec_board_snapshot_bodies (hash text PRIMARY KEY, body text NOT NULL, redacted_at timestamptz)')
     await db.query(`CREATE TABLE spec_board_snapshots (id serial PRIMARY KEY, note_id text NOT NULL,
       kind text NOT NULL, label text NOT NULL CHECK (label <> 'reject'), hash text NOT NULL,
-      notified_hash text, taken_at timestamptz DEFAULT now(), candidate_hash text, policy_hash text, provider text, subject text)`)
+      notified_hash text, taken_at timestamptz DEFAULT now(), candidate_hash text, policy_hash text, provider text, subject text, open_comment_ends integer[])`)
     await db.query(`CREATE UNIQUE INDEX spec_board_snapshots_one
       ON spec_board_snapshots (note_id, kind, lower(label)) WHERE kind <> 'status'`)
     const { rows: legacy } = await db.query("INSERT INTO spec_board_snapshots (note_id,kind,label,hash) VALUES ('legacy','approval','alice','missing') RETURNING id")

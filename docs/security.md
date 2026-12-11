@@ -28,14 +28,19 @@ for the protected `roles.yml` format.
 
 ## publication authority
 
-an approval counts only for the candidate it was given for: the note id, owner
-subject, title, namespace, area and kind, dependencies, supersession relation,
-public visibility, review body and policy hash. workflow tag transitions do not
-invalidate approval; semantic edits do. missing or malformed governance, hidden
-or non-public notes, unadmitted authors, suspended accounts, blockers and stale
-approvals prevent publication.
+the approved candidate includes the note id, owner account id, title,
+namespace, area, kind, dependencies, supersession relation, public
+visibility, review body and policy hash. workflow tag transitions preserve
+the approval. to check a later thread closure, the board removes only the
+resolution markers added at recorded open thread ends and compares the
+result with the original candidate hash. new messages, edits to a thread
+and policy changes require fresh approval.
 
-approvals need the approver's account id and the current candidate and policy
+missing or malformed governance, hidden or non-public notes, unadmitted
+authors, suspended accounts, blockers and stale approvals prevent
+publication.
+
+approvals need the approver's account id and the reviewed candidate and policy
 hashes. records without those bindings do not count.
 
 the final database transaction locks and rereads current state, then records

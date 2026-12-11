@@ -4,6 +4,11 @@
 
 ### changes
 
+- **Approve** now resolves the open inline comments in the version you reviewed.
+  You can still read their replies under **Show resolved**. Suggestions need a
+  separate **Accept** or **Reject**.
+- Closing an inline thread that was open at approval keeps the reviewer's vote.
+  New replies, comments and wording edits still need review.
 - the board can filter to published feature specs **Waiting to be implemented**
   or narrow the list to work that is **Ready to implement**.
 - request revisions on approved or implemented specs without unlocking them

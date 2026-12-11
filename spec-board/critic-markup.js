@@ -1,6 +1,7 @@
 'use strict'
 
 const { renderedSpans, projectComments, literalRanges, lineStarts, lineAt } = require('./critic-source')
+const { repairFrontmatterReview } = require('./frontmatter-review-repair')
 
 // Shared CriticMarkup scanner used by the markdown-it plugin, the editor
 // styling pass and accept/reject resolution. Patterns are tempered-greedy:
@@ -160,6 +161,21 @@ function findCommentSpan (text, raw, ordinal) {
   return prefixed.length === 1 ? prefixed[0] : null
 }
 
+function resolveInlineComments (text) {
+  const legacy = repairFrontmatterReview(text, null)
+  if (legacy) {
+    return resolveInlineComments(text.slice(0, legacy.start)) + resolveInlineComments(text.slice(legacy.start))
+  }
+  let result = ''
+  let offset = 0
+  for (const span of scanCritic(text)) {
+    if (span.type !== 'comment' || span.resolved || !span.messages.length) continue
+    result += text.slice(offset, span.to) + '{>>' + RESOLVED_MARK + '<<}'
+    offset = span.to
+  }
+  return result + text.slice(offset)
+}
+
 /**
  * Replacement text for a span when a suggestion is accepted or rejected.
  * Comments resolve to '' either way; highlights keep their text.
@@ -190,4 +206,4 @@ function resolveCritic (text) {
   return out + text.slice(pos)
 }
 
-module.exports = { scanCritic, resolveCritic, resolvedText, parseComment, findCommentSpan, escapeCriticText, commentAnchorHash, projectComments, literalRanges, SUGGESTION_TYPES, RESOLVED_MARK }
+module.exports = { scanCritic, resolveCritic, resolveInlineComments, resolvedText, parseComment, findCommentSpan, escapeCriticText, commentAnchorHash, projectComments, literalRanges, SUGGESTION_TYPES, RESOLVED_MARK }

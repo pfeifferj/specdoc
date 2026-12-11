@@ -5,17 +5,17 @@ const { test } = require('node:test')
 const { candidate, digest, publicationDocument } = require('./publication-candidate')
 const { mergePolicy, createPublicationAutoMerge } = require('./publication-auto-merge')
 
-function fixture (change = {}) {
+function fixture (change = {}, reviewedBody = 'Reviewed body.') {
   const base = 'a'.repeat(40), head = 'b'.repeat(40), tree = 'c'.repeat(40), directory = 'd'.repeat(40), blob = 'e'.repeat(40)
   const roles = change.roles || { approvers: ['42'], authors: ['42'], 'approvals-required': 1,
     'auto-merge': { method: 'merge', checks: [{ name: 'validate', 'app-id': 15368 }] } }
   const spec = { id: 'note', namespace: 'team/specs', title: 'A requirement', permission: 'editable', ownerSubject: '42', roles }
-  const value = candidate(spec, 'Reviewed body.')
+  const value = candidate(spec, reviewedBody)
   const id = '11111111-2222-4333-8444-555555555555'
   const relations = { supersedes: null, dependsOn: [] }
   const document = publicationDocument('Reviewed body.', { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,
     candidate: value.hash, bodyHash: digest('Reviewed body.'), relations })
-  const intent = { id, note_id: spec.id, namespace: spec.namespace, candidate_hash: value.hash, policy_hash: value.policy,
+  const intent = { id, note_id: spec.id, namespace: spec.namespace, candidate: value.value, candidate_hash: value.hash, policy_hash: value.policy,
     document, document_hash: digest(document), relations, path: 'specs/001-requirement.md', base_sha: base,
     branch: 'specdoc/note-submission', base_branch: 'main', pr_number: 3 }
   const pr = { number: 3, state: 'open', draft: false, mergeable: true, mergeable_state: 'clean',
@@ -100,7 +100,7 @@ function fixture (change = {}) {
       if (state.onAuthorize) state.onAuthorize(evidence)
       return { authorized: state.authorized, candidate: state.candidate, roles: state.roles }
     }, artifacts: async () => state.extras, recover: async () => state.receipt })
-  return { state, calls, authorizations, merge: () => merge(state.intent, 'token') }
+  return { spec, state, calls, authorizations, merge: () => merge(state.intent, 'token') }
 }
 
 test('merge policy is opt-in and requires explicit check names and App IDs', () => {
@@ -120,6 +120,18 @@ test('merges only the reviewed head after two current authorization reads', asyn
   assert.equal(f.state.lockCount, 1)
   assert.equal(f.authorizations.length, 2)
   assert.deepEqual(f.authorizations[1], { operation: 'merge', head: 'b'.repeat(40), checks: [{ id: 9, name: 'validate', appId: 15368, head: 'b'.repeat(40) }] })
+})
+
+test('closing a reviewed inline comment keeps the original publication eligible to merge', async () => {
+  const reviewedBody = 'Reviewed body.{>>@alice: Check wording<<}'
+  const closed = fixture({}, reviewedBody)
+  closed.state.candidate = candidate(closed.spec, reviewedBody + '{>>%%resolved%%<<}')
+  assert.equal((await closed.merge()).state, 'merged')
+
+  const replied = fixture({}, reviewedBody)
+  replied.state.candidate = candidate(replied.spec, reviewedBody + '{>>@bob: Changed the wording<<}{>>%%resolved%%<<}')
+  await assert.rejects(replied.merge(), /approval or policy changed/)
+  assert.equal(replied.state.putCount, 0)
 })
 
 test('disabled projects make no GitHub requests and redacted intents cannot run', async () => {

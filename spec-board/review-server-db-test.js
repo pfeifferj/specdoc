@@ -400,8 +400,26 @@ async function main () {
     assert.equal((await reviewRecord(dismissed, await store.status(revision), db)).approvals, 1)
 
     roleDocument = JSON.stringify({ ...JSON.parse(initialRoles), 'approvals-required': 0 })
+    const withThread = approved + '{>>@approver: Confirm the recovery case.<<}'
+    await db.query('UPDATE "Notes" SET content=$2 WHERE shortid=$1', [revision, withThread])
+    const published = await revisionSource()
+    const { policySnapshot } = await pendingReviewSource(revision, db, { refreshPolicy: true })
+    const candidate = server.applyRoles(published.spec, policySnapshot.roles).candidate
+    await server.withTx(async client => {
+      const intent = await require('./publication-intent').createIntent(client, { id: revision,
+        namespace: published.namespace, publicationBody: published.body }, candidate, [], {})
+      await client.query('UPDATE spec_board_publication_intents SET pr_number=73 WHERE id=$1', [intent.id])
+      await client.query('UPDATE spec_board_state SET published_candidate_hash=$2,published_hash=$3 WHERE note_id=$1',
+        [revision, candidate.hash, publishedHash(published.body)])
+    }, db)
+    const cleanup = await create(actor)
+    const closedThread = withThread + '{>>%%resolved%%<<}'
+    await db.query('UPDATE "Notes" SET content=$2 WHERE shortid=$1', [revision, closedThread])
+    await dismiss(cleanup)
+    assert.equal((await store.status(revision)).openRevisionRequests, 0,
+      'closing a published inline thread allows dismissal of the last revision request on a zero-quorum spec')
     const kept = await create(actor)
-    const changed = approved.replace('remains available', 'expires after recovery')
+    const changed = closedThread.replace('remains available', 'expires after recovery')
     await db.query('UPDATE "Notes" SET content=$2 WHERE shortid=$1', [revision, changed])
     await assert.rejects(dismiss(kept), { status: 409, code: 'review-source-changed' },
       'dismissing the last request must not publish other edits on a zero-quorum spec')
