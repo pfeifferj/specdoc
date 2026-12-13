@@ -180,6 +180,36 @@ const shown = buildBoard(specs, new Map([['abc', { pr_number: 9 }]]))
 }
 assert.strictEqual(shown[3][0].pr, 9)
 assert.strictEqual(shown[3][0].prState, 'open')
+
+{
+  const spec = applyRoles(specs[0], { approvers: ['alice'] })
+  const approved = Array.from({ length: 7 }, (_, i) => ({
+    ...spec, id: 'approved-' + i, changed: new Date(Date.UTC(2026, 0, i + 1)).toISOString()
+  }))
+  const drafts = approved.map((card, i) => ({ ...card, id: 'draft-' + i, statusIdx: 0 }))
+  const board = (cards, q = '', planning = {}) => render(buildBoard([...drafts, ...cards], new Map()), q, 'o/r', planning)
+  const disclosure = /<details class="older-approved"[^>]*>/
+  const ids = html => [...html.matchAll(/<article\b[^>]*\bid="spec-([^"]+)"/g)].map(match => match[1])
+  const page = board(approved)
+  const lane = /<section[^>]*data-status="approved"[^>]*>([\s\S]*?)<\/section>/.exec(page)[1]
+  const [preview, older] = lane.split(disclosure)
+  assert.ok(older, 'older approved specs are grouped on a project board')
+  assert.doesNotMatch(lane.match(disclosure)[0], /\bopen\b/, 'the overview starts collapsed')
+  assert.match(lane, /class="count">7<\/span>/)
+  assert.deepStrictEqual(ids(preview), ['approved-6', 'approved-5', 'approved-4', 'approved-3', 'approved-2'])
+  assert.deepStrictEqual(ids(older), ['approved-1', 'approved-0'])
+  assert.match(older, /<summary\b[^>]*>[\s\S]*?2 older approved specs/i)
+  assert.match(older, /<\/article>\s*<\/details>/, 'the disclosure contains the older cards')
+  assert.ok(older.includes('aria-label="Actions for'), 'older cards retain their actions')
+  assert.ok(!disclosure.test(board(approved.slice(0, 5))), 'five approved specs and seven drafts need no disclosure')
+  assert.match(board(approved.slice(0, 6)), /1 older approved spec\b/i)
+  for (const result of [board(approved, 'search term'), board(approved, '', { implementation: 'ready' }),
+    board(approved, '', { milestone: 'none' })]) {
+    assert.ok(!disclosure.test(result), 'explicit search and work queues show all matching cards')
+    assert.strictEqual(ids(result).length, drafts.length + approved.length)
+  }
+}
+
 // a revised spec carries its revision PR onto the card alongside the original
 const revised = buildBoard(specs, new Map([['abc', { pr_number: 9, pr_state: 'merged', revision: 2, revision_pr: 31 }]]))
 assert.strictEqual(revised[3][0].pr, 9)

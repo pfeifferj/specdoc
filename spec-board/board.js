@@ -28,6 +28,8 @@
   state.implemented = state.implemented === true
   state.layout = state.layout === 'list' ? 'list' : 'board'
   const board = document.querySelector('.board')
+  const olderApproved = board.querySelector('.older-approved')
+  let openBeforeFilter = false
   const columns = [...board.querySelectorAll('.col')]
   const cards = [...board.querySelectorAll('.card')]
   const chips = [...document.querySelectorAll('.mefilters .chip')]
@@ -187,6 +189,15 @@
     picker.value = state.person
     status.value = state.status
     implemented.checked = state.implemented
+    if (olderApproved) {
+      const summary = olderApproved.querySelector('summary')
+      const searching = !!(query || selected.length || state.person || state.status === 'approved')
+      if (summary.hidden !== searching) {
+        if (searching) openBeforeFilter = olderApproved.open
+        summary.hidden = searching
+        olderApproved.open = searching || openBeforeFilter
+      }
+    }
     let visible = 0
     columns.forEach(column => {
       const items = [...column.querySelectorAll('.card')]
@@ -279,6 +290,14 @@
     searchBox.select()
   })
   narrow.addEventListener('change', apply)
+  if (olderApproved) {
+    const revealTarget = () => {
+      const target = document.querySelector(':target')
+      if (target && olderApproved.contains(target)) olderApproved.open = true
+    }
+    revealTarget()
+    addEventListener('hashchange', revealTarget)
+  }
   save()
   apply()
   // The notice keys are wanted for the browser's own jump to #spec-<id>, and
@@ -383,6 +402,10 @@
   } catch (e) {}
   if (marked.size) {
     const found = cards.filter(card => marked.has(cardKey(card)))
+    if (olderApproved && found.some(card => olderApproved.contains(card))) {
+      olderApproved.open = true
+      openBeforeFilter = true
+    }
     for (const card of found) {
       card.classList.add('updated')
       const line = document.createElement('p')

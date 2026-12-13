@@ -50,8 +50,12 @@
 [data-status="approved"] .status-dot { border-color: var(--success); background: var(--success-soft); }
 [data-status="implemented"] .status-dot { border-color: var(--success); background: var(--success); }
 .count { margin-left: auto; color: var(--muted); font-size: 12px; font-weight: 400; font-variant-numeric: tabular-nums; }
+.older-approved > summary { list-style: revert; padding: 8px; border-radius: 4px; color: var(--accent); }
+.older-approved[open] > summary { margin-bottom: 10px; }
+.older-approved > summary::-webkit-details-marker { display: revert; }
+.older-approved > summary:hover { background: var(--hover); }
 .card { --menu-edge: -7px; --title-gutter: 22px; position: relative; display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; gap: 12px; padding: 14px; margin-bottom: 10px; border: 1px solid var(--border); border-radius: 7px; background: var(--surface); box-shadow: 0 1px 2px #00004; overflow-wrap: anywhere; }
-.card:last-of-type { margin-bottom: 0; }
+.card:last-of-type:not(:has(+ .older-approved)) { margin-bottom: 0; }
 .card:hover { border-color: light-dark(#aab1bd, #697282); }
 .card.stale { border-left: 3px solid var(--warning); padding-left: 12px; }
 /* --accent and --warning are the same gold, so the two marks are told apart by
