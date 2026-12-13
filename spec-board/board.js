@@ -28,10 +28,14 @@
   state.implemented = state.implemented === true
   state.layout = state.layout === 'list' ? 'list' : 'board'
   const board = document.querySelector('.board')
-  const olderApproved = board.querySelector('.older-approved')
-  let openBeforeFilter = false
-  const columns = [...board.querySelectorAll('.col')]
-  const cards = [...board.querySelectorAll('.card')]
+  const lanes = [...board.querySelectorAll('.col')].map(column => {
+    const older = column.querySelector('.older-specs')
+    const limit = Number(older?.dataset.previewLimit)
+    return { column, older, limit, previewEnd: limit, items: [...column.querySelectorAll('.card')] }
+  })
+  const openBeforeFilter = new Set()
+  const cards = lanes.flatMap(lane => lane.items)
+  let pendingTarget = board.querySelector('.card:target')
   const chips = [...document.querySelectorAll('.mefilters .chip')]
   const picker = document.querySelector('.person')
   const status = document.querySelector('#status-filter')
@@ -161,6 +165,44 @@
     })
     personal.append(button)
   }
+  function updatePreview (lane, shown, filtered) {
+    const { items, older, limit, previewEnd } = lane
+    if (!older) return
+    const summary = older.querySelector('summary')
+    if (filtered !== summary.hidden) {
+      if (filtered) {
+        if (older.open) openBeforeFilter.add(older)
+        else openBeforeFilter.delete(older)
+      }
+      summary.hidden = filtered
+      older.open = filtered || openBeforeFilter.has(older)
+    }
+    older.hidden = !filtered && shown.length <= limit
+    if (filtered || !shown.length) return
+    // The default Implemented view can have hidden cards between amendments.
+    // Keep the preview in source order even when the visible cards span that gap.
+    const end = items.indexOf(shown[Math.min(limit, shown.length) - 1]) + 1
+    if (end > previewEnd) older.before(...items.slice(previewEnd, end))
+    if (end < previewEnd) summary.after(...items.slice(end, previewEnd))
+    lane.previewEnd = end
+    if (!older.hidden) {
+      const count = shown.length - limit
+      const label = count + (count === 1 ? ' older spec' : ' older specs')
+      if (summary.textContent !== label) summary.textContent = label
+    }
+  }
+  function revealOlder (card) {
+    if (!card || card.hidden || card.closest('.col').hidden) return false
+    const older = card.closest('.older-specs')
+    if (older) {
+      older.open = true
+      openBeforeFilter.add(older)
+    }
+    return true
+  }
+  function revealTarget () {
+    if (revealOlder(pendingTarget)) pendingTarget = null
+  }
   function apply () {
     if (state.person && ![...picker.options].some(o => o.value === state.person)) {
       state.person = ''
@@ -189,21 +231,14 @@
     picker.value = state.person
     status.value = state.status
     implemented.checked = state.implemented
-    if (olderApproved) {
-      const summary = olderApproved.querySelector('summary')
-      const searching = !!(query || selected.length || state.person || state.status === 'approved')
-      if (summary.hidden !== searching) {
-        if (searching) openBeforeFilter = olderApproved.open
-        summary.hidden = searching
-        olderApproved.open = searching || openBeforeFilter
-      }
-    }
     let visible = 0
-    columns.forEach(column => {
-      const items = [...column.querySelectorAll('.card')]
+    lanes.forEach(lane => {
+      const { column, items } = lane
       const onlyAmendments = column.dataset.status === 'implemented' && !state.implemented
       for (const card of items) card.hidden = (onlyAmendments && !card.hasAttribute('data-amendment')) || !matches(card, selected)
-      const count = items.filter(card => !card.hidden).length
+      const shown = items.filter(card => !card.hidden)
+      const count = shown.length
+      updatePreview(lane, shown, !!(query || selected.length || state.person || state.status === column.dataset.status))
       column.hidden = (onlyAmendments && !count) || (!!state.status && column.dataset.status !== state.status)
       column.querySelector('.count').textContent = count
       const empty = column.querySelector('.empty')
@@ -230,6 +265,7 @@
     noMatches.hidden = visible > 0 || (!cards.length && !filtered)
     document.querySelector('#no-specs').hidden = cards.length > 0 || !active.hidden
     board.hidden = !visible
+    revealTarget()
     showMarks()
   }
 
@@ -290,16 +326,12 @@
     searchBox.select()
   })
   narrow.addEventListener('change', apply)
-  if (olderApproved) {
-    const revealTarget = () => {
-      const target = document.querySelector(':target')
-      if (target && olderApproved.contains(target)) olderApproved.open = true
-    }
-    revealTarget()
-    addEventListener('hashchange', revealTarget)
-  }
   save()
   apply()
+  addEventListener('hashchange', () => {
+    pendingTarget = board.querySelector('.card:target')
+    revealTarget()
+  })
   // The notice keys are wanted for the browser's own jump to #spec-<id>, and
   // only then.
   requestAnimationFrame(() => { painted = true; save() })
@@ -402,10 +434,6 @@
   } catch (e) {}
   if (marked.size) {
     const found = cards.filter(card => marked.has(cardKey(card)))
-    if (olderApproved && found.some(card => olderApproved.contains(card))) {
-      olderApproved.open = true
-      openBeforeFilter = true
-    }
     for (const card of found) {
       card.classList.add('updated')
       const line = document.createElement('p')
@@ -431,7 +459,9 @@
     // see pays none of it: a spec that reached Implemented sits in a lane the
     // board keeps closed, a filtered card is hidden, and a deleted one has no
     // card at all.
+    const pendingMarks = new Set(found)
     showMarks = () => {
+      for (const card of pendingMarks) if (revealOlder(card)) pendingMarks.delete(card)
       const lane = card => card.closest('.col')
       const hidden = found.filter(card => card.hidden || (lane(card) && lane(card).hidden))
       // Ticking the box is the whole act only when nothing else is in the way:

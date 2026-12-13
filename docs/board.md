@@ -11,9 +11,9 @@ five lanes: **Draft**, **Ready for review**, **In review**, **Approved** and
 appears by default. select **Show implemented** in **Filters** to see all
 implemented specs. **Board** and **List** beside the heading switch the layout.
 
-the **Approved** lane shows the five most recently edited specs on the page.
-expand **older approved specs** to see the rest, or choose **Approved** in
-the stage filter to see the whole lane. search includes the older cards.
+each lane shows up to five of its most recently edited specs on the page.
+expand **older specs** in a lane to see the rest. selecting a stage shows
+all its cards, and search includes folded cards.
 
 a card puts its review state below the title: an approval count whose tooltip
 names the reviewers it is waiting on, one **unresolved** count for open comment

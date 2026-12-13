@@ -183,30 +183,44 @@ assert.strictEqual(shown[3][0].prState, 'open')
 
 {
   const spec = applyRoles(specs[0], { approvers: ['alice'] })
-  const approved = Array.from({ length: 7 }, (_, i) => ({
-    ...spec, id: 'approved-' + i, changed: new Date(Date.UTC(2026, 0, i + 1)).toISOString()
-  }))
-  const drafts = approved.map((card, i) => ({ ...card, id: 'draft-' + i, statusIdx: 0 }))
-  const board = (cards, q = '', planning = {}) => render(buildBoard([...drafts, ...cards], new Map()), q, 'o/r', planning)
-  const disclosure = /<details class="older-approved"[^>]*>/
+  const stages = ['draft', 'ready-for-review', 'in-review', 'approved', 'implemented']
+  const cards = stages.map((stage, statusIdx) => Array.from({ length: 7 }, (_, i) => ({
+    ...spec, statusIdx, id: stage + '-' + i, changed: new Date(Date.UTC(2026, 0, i + 1)).toISOString()
+  })))
+  const board = (lanes, q = '', planning = {}) => render(buildBoard(lanes.flat(), new Map()), q, 'o/r', planning)
+  const laneFor = (page, stage) => new RegExp('<section[^>]*data-status="' + stage + '"[^>]*>[\\s\\S]*?</section>').exec(page)[0]
+  const disclosure = /<details class="older-specs"[^>]*>/
   const ids = html => [...html.matchAll(/<article\b[^>]*\bid="spec-([^"]+)"/g)].map(match => match[1])
-  const page = board(approved)
-  const lane = /<section[^>]*data-status="approved"[^>]*>([\s\S]*?)<\/section>/.exec(page)[1]
-  const [preview, older] = lane.split(disclosure)
-  assert.ok(older, 'older approved specs are grouped on a project board')
-  assert.doesNotMatch(lane.match(disclosure)[0], /\bopen\b/, 'the overview starts collapsed')
-  assert.match(lane, /class="count">7<\/span>/)
-  assert.deepStrictEqual(ids(preview), ['approved-6', 'approved-5', 'approved-4', 'approved-3', 'approved-2'])
-  assert.deepStrictEqual(ids(older), ['approved-1', 'approved-0'])
-  assert.match(older, /<summary\b[^>]*>[\s\S]*?2 older approved specs/i)
-  assert.match(older, /<\/article>\s*<\/details>/, 'the disclosure contains the older cards')
-  assert.ok(older.includes('aria-label="Actions for'), 'older cards retain their actions')
-  assert.ok(!disclosure.test(board(approved.slice(0, 5))), 'five approved specs and seven drafts need no disclosure')
-  assert.match(board(approved.slice(0, 6)), /1 older approved spec\b/i)
-  for (const result of [board(approved, 'search term'), board(approved, '', { implementation: 'ready' }),
-    board(approved, '', { milestone: 'none' })]) {
+  const page = board(cards)
+  for (const stage of stages) {
+    const lane = laneFor(page, stage)
+    const [preview, older] = lane.split(disclosure)
+    assert.ok(older, stage + ' groups older cards')
+    const toggle = lane.match(disclosure)[0]
+    assert.match(toggle, /data-preview-limit="5"/)
+    assert.doesNotMatch(toggle, /\bopen\b/, stage + ' starts collapsed')
+    assert.match(lane, /class="count">7<\/span>/)
+    assert.deepStrictEqual(ids(preview), [6, 5, 4, 3, 2].map(i => stage + '-' + i))
+    assert.deepStrictEqual(ids(older), [stage + '-1', stage + '-0'])
+    assert.match(older, new RegExp('<summary[^>]*aria-describedby="stage-' + stage + '"[^>]*>2 older specs', 'i'))
+    assert.match(older, /<\/article>\s*<\/details>/, 'the disclosure contains the older cards')
+    assert.ok(older.includes('aria-label="Actions for'), 'older cards retain their actions')
+  }
+  assert.match(laneFor(page, 'implemented'), /^<section[^>]*\bhidden\b[^>]*>/)
+  const sizes = [0, 5, 6, 1, 7]
+  const mixed = board(cards.map((items, i) => items.slice(0, sizes[i])))
+  for (const [i, stage] of stages.entries()) {
+    const lane = laneFor(mixed, stage)
+    assert.strictEqual(disclosure.test(lane), sizes[i] > 5, stage + ' uses its own count')
+    assert.strictEqual(ids(lane).length, sizes[i])
+  }
+  assert.match(laneFor(mixed, 'draft'), /<p class="empty">No specs in this stage/)
+  assert.match(laneFor(mixed, 'in-review'), /1 older spec\b/i)
+  for (const result of [board(cards, 'search term'), board(cards, '', { implementation: 'ready' }),
+    board(cards, '', { milestone: 'none' }), board(cards, '', { implementer: 'me' }),
+    board(cards, '', { reviewFilter: '42||' })]) {
     assert.ok(!disclosure.test(result), 'explicit search and work queues show all matching cards')
-    assert.strictEqual(ids(result).length, drafts.length + approved.length)
+    assert.strictEqual(ids(result).length, cards.flat().length)
   }
 }
 

@@ -223,7 +223,7 @@ const IMPLEMENTATION_FILTERS = [['', 'Any implementation status'], ['waiting', '
 const STATUS_INDEX = new Map(COLUMNS.map((c, i) => [c.tag, i]))
 const IMPLEMENTED_IDX = STATUS_INDEX.get('implemented')
 const APPROVED_IDX = STATUS_INDEX.get('approved')
-const APPROVED_PREVIEW_LIMIT = 5
+const LANE_PREVIEW_LIMIT = 5
 // GitHub's implemented mark overlays the lane unless the tag was put back
 // into review: a shipped spec under re-review is under review.
 const laneIdx = (s, st) => st && st.implemented_at && !REVIEW_STATUSES.has(COLUMNS[s.statusIdx].tag) ? IMPLEMENTED_IDX : s.statusIdx
@@ -1256,10 +1256,10 @@ function render (buckets, q, ns, planning = {}) {
       </article>`
     })
     const impl = i === IMPLEMENTED_IDX
-    if (i === APPROVED_IDX && cards.length > APPROVED_PREVIEW_LIMIT &&
+    if (cards.length > LANE_PREVIEW_LIMIT &&
         !q && !planning.reviewFilter && !planning.milestone && !planning.implementer && !planning.implementation) {
-      const older = cards.splice(APPROVED_PREVIEW_LIMIT)
-      cards.push(`<details class="older-approved"><summary>${older.length} older approved ${older.length === 1 ? 'spec' : 'specs'}</summary>${older.join('')}</details>`)
+      const older = cards.splice(LANE_PREVIEW_LIMIT)
+      cards.push(`<details class="older-specs" data-preview-limit="${LANE_PREVIEW_LIMIT}"><summary aria-describedby="stage-${col.tag}">${older.length} older ${older.length === 1 ? 'spec' : 'specs'}</summary>${older.join('')}</details>`)
     }
     return `<section class="col${impl ? ' implemented' : ''}" data-status="${col.tag}" aria-labelledby="stage-${col.tag}"${impl && !buckets[i].some(card => card.openAmendments || card.openRevisionRequests) ? ' hidden' : ''}>
       <h2 id="stage-${col.tag}"><span class="status-dot" aria-hidden="true"></span>${esc(col.label)} <span class="count">${buckets[i].length}</span></h2>

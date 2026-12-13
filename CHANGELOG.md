@@ -4,8 +4,8 @@
 
 ### changes
 
-- The Approved lane shows the five most recently edited specs. Expand the
-  older specs to browse them, or search to see matching cards directly.
+- Each board lane shows its five most recently edited specs. Expand older
+  specs in any lane or search across the board.
 - Switching the project's `feedback-bot` preserves votes on the same spec.
   After an upgrade, the board counts a stale vote again if it can verify
   that only the bot changed, using the previous bot name if one was set.
