@@ -9,6 +9,7 @@ const { createTwoFilesPatch } = require('diff')
 const { readGit } = require('./git')
 const { readRegular } = require('./access')
 const { sections } = require('./sections')
+const { specRef } = require('./refs')
 const { OperationError, usage } = require('../errors')
 
 const MAX_BYTES = 256 * 1024
@@ -319,7 +320,7 @@ function previewBundle (input, base = process.cwd(), options = {}) {
     requirements.push({ ...entry, consumer: consumer || entry.consumer, providers: choices, resolved: options.length > 0 && choices.length === 1, declarationOnly: true })
   }
   const relations = []
-  const relationKeys = new Set()
+  const relationLocations = new Map()
   const addRelation = (entry, location) => {
     if (!object(entry) || Object.keys(entry).some(key => !['type', 'from', 'to'].includes(key)) || !['normative', 'implementation', 'publication', 'supersedes'].includes(entry.type) || typeof entry.from !== 'string' || typeof entry.to !== 'string') {
       diagnostic('INVALID_RELATION', 'error', 'Relation needs a supported type, from and to source reference', location)
@@ -334,11 +335,11 @@ function previewBundle (input, base = process.cwd(), options = {}) {
       return
     }
     const key = `${entry.type}\0${from}\0${to}`
-    if (relationKeys.has(key)) {
+    if (relationLocations.has(key)) {
       diagnostic('DUPLICATE_RELATION', 'error', `Repeated ${entry.type} relation ${from} -> ${to}`, location)
       return
     }
-    relationKeys.add(key)
+    relationLocations.set(key, location)
     relations.push({ type: entry.type, from, to })
   }
   bundle.relations.forEach((entry, index) => addRelation(entry, { field: 'relations', index }))
@@ -361,26 +362,94 @@ function previewBundle (input, base = process.cwd(), options = {}) {
       diagnostic('INVALID_FRONTMATTER', 'error', 'Candidate frontmatter must be a mapping', location)
       continue
     }
-    if (Object.hasOwn(metadata, 'depends-on')) {
-      if (!Array.isArray(metadata['depends-on']) || metadata['depends-on'].length > 512) diagnostic('INVALID_RELATION', 'error', 'depends-on must be an array of at most 512 entries; no value was silently discarded', { ...location, field: 'depends-on' })
-      else metadata['depends-on'].forEach((to, index) => addRelation({ type: 'implementation', from: source.id, to }, { ...location, field: 'depends-on', index }))
+    const pinnedNamespace = specRef(source.reference)?.ns
+    const declaredNamespace = typeof metadata.namespace === 'string' ? metadata.namespace.trim() : metadata.namespace
+    const namespace = declaredNamespace ?? pinnedNamespace
+    const hasNamespace = typeof namespace === 'string' && /^[\w.-]+\/[\w.-]+$/.test(namespace) &&
+      (!pinnedNamespace || namespace === pinnedNamespace)
+    const body = lines.slice(1, end)
+    const firstKey = body.find(line => /^\s*[^\s#]/.test(line))
+    const indent = firstKey?.match(/^[ \t]*/)[0]
+    for (const field of ['depends-on', 'supersedes']) {
+      if (!Object.hasOwn(metadata, field)) continue
+      const raw = metadata[field]
+      const fieldLocation = { ...location, field }
+      if (raw == null || (typeof raw === 'string' && !raw.trim())) {
+        const commented = body.some(line => {
+          const match = /^([ \t]*)["']?(depends-on|supersedes)["']?[ \t]*:[ \t]*#\d+(?:[\s,]|$)/.exec(line)
+          return match && match[1] === indent && match[2] === field
+        })
+        if (commented) {
+          diagnostic('INVALID_RELATION', 'error', `${field} contains a YAML comment. Quote the # reference or write a number.`, fieldLocation)
+        }
+        continue
+      }
+      let entries = [raw]
+      if (field === 'depends-on' && typeof raw === 'string') entries = raw.split(',', 513)
+      if (field === 'depends-on' && Array.isArray(raw)) entries = raw
+      if (entries.length > 512) {
+        diagnostic('INVALID_RELATION', 'error', 'depends-on permits at most 512 entries', fieldLocation)
+        continue
+      }
+      entries.forEach((value, index) => {
+        const at = field === 'depends-on' ? { ...fieldLocation, index } : fieldLocation
+        let to = typeof value === 'string' || typeof value === 'number' ? String(value).trim() : ''
+        if (!to || (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 1))) {
+          diagnostic('INVALID_RELATION', 'error', `${field} needs a source reference or positive publication number`, at)
+          return
+        }
+        if (to.includes('#') || /^-?\d+$/.test(to)) {
+          const ref = specRef(to)
+          if (to.includes('##') || !Number.isSafeInteger(ref?.n) || ref.n < 1) {
+            diagnostic('INVALID_RELATION', 'error', `Invalid publication reference ${to}`, at)
+            return
+          }
+          if (!ref.ns && !hasNamespace) {
+            diagnostic('UNRESOLVED_RELATION', 'error', `Cannot resolve ${to} without a unique declaring namespace for ${source.id}`, at)
+            return
+          }
+          to = `${ref.ns || namespace}#${ref.n}`
+        }
+        addRelation({ type: field === 'depends-on' ? 'implementation' : 'supersedes', from: source.id, to }, at)
+      })
     }
-    if (Object.hasOwn(metadata, 'supersedes')) addRelation({ type: 'supersedes', from: source.id, to: metadata.supersedes }, { ...location, field: 'supersedes' })
   }
   for (const type of ['normative', 'implementation', 'publication', 'supersedes']) {
-    const edges = relations.filter(edge => edge.type === type)
-    const visiting = new Set(), visited = new Set(), trail = []
+    const outgoing = Map.groupBy(relations.filter(edge => edge.type === type), edge => edge.from)
+    const reachable = new Map()
+    const visiting = new Set(), trail = []
     const visit = node => {
       if (visiting.has(node)) {
         diagnostic('RELATION_CYCLE', type === 'normative' ? 'warning' : 'error', `${type} cycle: ${[...trail.slice(trail.indexOf(node)), node].join(' -> ')}${type === 'normative' ? '; review coordinated references' : ''}`, { field: 'relations', type })
-        return
+        return null
       }
-      if (visited.has(node)) return
+      if (reachable.has(node)) return reachable.get(node)
       visiting.add(node); trail.push(node)
-      for (const edge of edges.filter(edge => edge.from === node)) visit(edge.to)
-      trail.pop(); visiting.delete(node); visited.add(node)
+      let targets = type === 'implementation' ? new Set() : null
+      for (const edge of outgoing.get(node) || []) {
+        const inherited = visit(edge.to)
+        if (!inherited) targets = null
+        if (targets) {
+          targets.add(edge.to)
+          for (const target of inherited) targets.add(target)
+        }
+      }
+      trail.pop(); visiting.delete(node)
+      reachable.set(node, targets)
+      return targets
     }
-    for (const edge of edges) visit(edge.from)
+    for (const source of outgoing.keys()) visit(source)
+    if (type !== 'implementation') continue
+    for (const [from, edges] of outgoing) {
+      // A cycle has no defined direct prerequisites. Let the author fix it first.
+      if (edges.length < 2 || !reachable.get(from)) continue
+      const direct = edges.filter(edge => !edges.some(other => reachable.get(other.to).has(edge.to)))
+      for (const { to } of edges) {
+        const via = direct.find(edge => reachable.get(edge.to).has(to))
+        if (via) diagnostic('REDUNDANT_DEPENDENCY', 'error', `${from} already requires ${to} through ${via.to}. Remove the direct dependency on ${to}.`,
+          relationLocations.get(`${type}\0${from}\0${to}`))
+      }
+    }
   }
   const checkedRules = require('./preview-rules').checkRules({ rules: bundle.rules, exceptions: bundle.exceptions, stage: bundle.stage, asOf: bundle.asOf }, {
     candidateIds: [...sourceMap.values()].filter(source => source.candidate).map(source => source.id), relations,

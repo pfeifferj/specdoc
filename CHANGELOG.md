@@ -4,6 +4,8 @@
 
 ### changes
 
+- Spec maps show direct prerequisites. Before publication, the board flags
+  a `depends-on` entry already covered by another listed prerequisite.
 - Opening a Discussion thread on a ready spec moves it to **In review**, just
   like an inline comment. Closing the last thread returns it to **Ready for
   review** unless someone selected **Start review**.

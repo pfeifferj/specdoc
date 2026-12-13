@@ -324,6 +324,63 @@ async function main () {
     assert.deepEqual((await db.query("SELECT id,hash,kind FROM spec_board_snapshots WHERE note_id='note' ORDER BY id")).rows, snapshotsBeforeDeletion)
     assert.equal((await db.query('SELECT count(*)::integer AS n FROM spec_board_snapshot_bodies')).rows[0].n,
       new Set(snapshotsBeforeDeletion.map(row => row.hash)).size)
+
+    // The wrapper's last published version needs the bridge; its edited draft does not.
+    const dependencyNote = async (id, references) => {
+      const row = { ...note, id: crypto.randomUUID(), shortid: id,
+        content: `---\nnamespace: team/specs\ntags: [spec, approved]\ndepends-on: [${references}]\n---\nRequirement.\n` }
+      await db.query('INSERT INTO "Notes"(id,shortid,title,content,permission,"ownerId") VALUES ($1,$2,$3,$4,$5,$6)',
+        [row.id, id, row.title, row.content, row.permission, row.owner_id])
+      await db.query('INSERT INTO spec_board_state(note_id,namespace) VALUES ($1,$2)', [id, 'team/specs'])
+      return server.applyRoles(server.specsFromRows([row])[0], { ...roles, 'specs-dir': 'specs' })
+    }
+    await dependencyNote('foundation', '')
+    await dependencyNote('bridge', 'foundation')
+    await dependencyNote('wrapper', '')
+    const wrapperReceipt = { noteId: 'wrapper', namespace: 'team/specs', number: 18, commit: 'd'.repeat(40),
+      relations: { dependsOn: [{ noteId: 'bridge' }], supersedes: null } }
+    await db.query("UPDATE spec_board_state SET pr_number=18,pr_state='merged',publication_receipt=$1 WHERE note_id='wrapper'", [wrapperReceipt])
+    const dependent = await approve(await dependencyNote('dependent', 'foundation, 18'))
+    const dependentState = (await db.query("SELECT * FROM spec_board_state WHERE note_id='dependent'")).rows[0]
+    const authorizeDependent = () => server.fixture.authorizePublication(dependent, dependentState)
+    await assert.rejects(authorizeDependent(), { code: 'invalid-spec-relations' })
+    assert.equal((await db.query("SELECT count(*)::integer AS count FROM spec_board_publication_intents WHERE note_id='dependent'")).rows[0].count, 0)
+
+    await moderate(db, actor, 'hide', 'bridge', 'Restricted dependency note')
+    const dependentIntent = (await authorizeDependent()).intent
+    assert.deepEqual(dependentIntent.relations.dependsOn, dependent.candidate.value.dependsOn)
+    await db.query("UPDATE spec_board_publication_intents SET path='specs/dependent.md',base_sha=$2,base_branch='main',pr_number=19 WHERE id=$1",
+      [dependentIntent.id, 'a'.repeat(40)])
+    await db.query("UPDATE spec_board_state SET pr_number=19,pr_state='open' WHERE note_id='dependent'")
+    const submission = (await db.query('SELECT * FROM spec_board_publication_intents WHERE id=$1', [dependentIntent.id])).rows[0]
+    const mergeDependent = () => server.fixture.authorizePublicationMerge(submission, null, reviewStore)
+    assert.equal((await mergeDependent()).authorized, true)
+    await moderate(db, actor, 'restore', 'bridge', 'Dependency now visible')
+    await assert.rejects(mergeDependent(), { code: 'invalid-spec-relations' }, 'a newly provable inherited edge blocks a pending merge')
+    await db.query(`UPDATE "Notes" SET permission='private' WHERE shortid='bridge'`)
+    assert.equal((await mergeDependent()).authorized, true, 'authorization does not traverse a private dependency')
+    const bridgeOwner = crypto.randomUUID()
+    await db.query('INSERT INTO "Users"(id,profile,profileid) VALUES ($1,$2,$3)', [
+      bridgeOwner, JSON.stringify({ provider: 'github', id: '60' }), 'github:60'
+    ])
+    await db.query(`UPDATE "Notes" SET permission='editable',"ownerId"=$1 WHERE shortid='bridge'`, [bridgeOwner])
+    await moderate(db, actor, 'suspend', '60', 'Account under review')
+    assert.equal((await mergeDependent()).authorized, true, 'a suspended account cannot establish a publication blocker')
+    await moderate(db, actor, 'unsuspend', '60', 'Account restored')
+    await assert.rejects(mergeDependent(), { code: 'invalid-spec-relations' })
+    const bridgeHeader = '---\ntags: [spec]\nnamespace: team/specs\ndepends-on: [foundation]\n#'
+    const boundaryHeader = bridgeHeader.padEnd(8192, 'x')
+    const setBridgeSource = source => db.query('UPDATE "Notes" SET content=$1 WHERE shortid=\'bridge\'', [source])
+    for (const valid of [`\uFEFF${boundaryHeader}\n---\n`, `\uFEFF{>>${'x'.repeat(9000)}<<}\n${bridgeHeader}\n---\n`]) {
+      await setBridgeSource(valid)
+      await assert.rejects(mergeDependent(), { code: 'invalid-spec-relations' }, 'the graph honors maximum-size and legacy headers')
+    }
+    for (const invalid of [`${boundaryHeader}x\n---\n`, `${bridgeHeader}\n`, `${bridgeHeader.replace('[foundation]', '[foundation')}\n---\n`,
+      `${bridgeHeader.replace('team/specs', 'unknown/project')}\n---\n`]) {
+      await setBridgeSource(invalid)
+      assert.equal((await mergeDependent()).authorized, true, 'an unreadable or unconfigured intermediary cannot establish a dependency')
+    }
+
     console.log('publication security database: immutable claims, retraction races, confidentiality, moderation, verified retirement, reversal and checkpoint manifests passed')
   } finally {
     global.fetch = oldFetch

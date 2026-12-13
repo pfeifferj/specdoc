@@ -925,6 +925,96 @@ const mapNote = (id, fm, body = 'Abstract line.') =>
 const mapSpecs = rows => specsFromRows(rows).map(s => applyRoles(s, { areas: ['networking', 'storage'] }))
 
 {
+  const { withDirectDependencies } = require('./server')
+  const specs = mapSpecs([
+    mapNote('base', {}),
+    mapNote('bridge', { deps: 'base' }),
+    mapNote('middle', { deps: 'bridge' }),
+    mapNote('sibling', { deps: 'base' }),
+    mapNote('consumer', { deps: 'base, middle, sibling', status: 'draft' })
+  ])
+  const state = new Map()
+  const editorSource = specs.find(s => s.id === 'consumer')
+  const authored = JSON.parse(JSON.stringify(editorSource))
+  const visible = withDirectDependencies(specs, state)
+  const entry = specList(visible, state).find(s => s.id === 'consumer')
+  assert.deepStrictEqual(entry.dependsOn, ['middle', 'sibling'])
+  assert.strictEqual(entry.relationIssues.length, 1)
+  assert.deepStrictEqual([entry.relationIssues[0].code, entry.relationIssues[0].field, entry.relationIssues[0].severity],
+    ['REDUNDANT_DEPENDENCY', 'depends-on', 'error'])
+  assert.ok(entry.relationIssues[0].message.includes('base'))
+  assert.ok(['middle', 'sibling'].some(id => entry.relationIssues[0].message.includes(id)))
+  const editor = noteRecord('consumer', visible, state)
+  assert.deepStrictEqual(editor.relationIssues, entry.relationIssues)
+  assert.deepStrictEqual(editor.declaredDependsOn, ['base', 'middle', 'sibling'])
+  assert.deepStrictEqual(editorSource.dependsOn, authored.dependsOn)
+  assert.strictEqual(editorSource.content, authored.content)
+  assert.strictEqual(editorSource.candidate.hash, authored.candidate.hash)
+  assert.deepStrictEqual(editorSource.relationIssues, [])
+
+  // A hidden intermediate cannot prove that a visible prerequisite is redundant.
+  // Keep the visible references even when a numbered state row survived the filter.
+  const filtered = visible.filter(s => s.id !== 'bridge' && s.id !== 'sibling')
+  const hiddenState = new Map([['bridge', { namespace: 'o/r', pr_number: 17 }]])
+  const limited = withDirectDependencies(filtered, hiddenState)
+  const summary = specList(limited, hiddenState).find(s => s.id === 'consumer')
+  assert.deepStrictEqual(summary.dependsOn, ['base', 'middle', 'sibling'])
+  assert.deepStrictEqual(summary.relationIssues, [])
+  assert.ok(!JSON.stringify(noteRecord('consumer', limited, hiddenState)).includes('bridge'))
+}
+
+{
+  const merged = mapSpecs([
+    mapNote('base', {}),
+    mapNote('facility', { deps: '1' }),
+    mapNote('independent', {}),
+    mapNote('consumer', { deps: '1, 2, 3', supersedes: '5' }),
+    mapNote('retired', {})
+  ])
+  const state = receiptState(merged, new Map(merged.map((s, i) => [s.id, {
+    namespace: 'o/r', pr_number: i + 1, pr_state: 'merged'
+  }])))
+  state.get('retired').superseded_at = '2026-09-01'
+  const original = JSON.stringify([...state])
+  const live = mapSpecs([
+    mapNote('base', {}),
+    mapNote('facility', { deps: '3' }),
+    mapNote('independent', {}),
+    mapNote('consumer', { deps: '3' }),
+    mapNote('retired', {})
+  ])
+  const graph = specGraphActual(live, state)
+  const node = id => graph.find(n => n.id === id)
+  assert.deepStrictEqual(node('consumer').dependsOn.map(r => r.id), ['facility', 'independent'])
+  assert.deepStrictEqual(node('base').neededBy.map(r => r.id), ['facility'])
+  assert.deepStrictEqual(node('independent').neededBy.map(r => r.id), ['consumer'])
+  const projected = require('./server').withDirectDependencies(merged, state)
+  const replacement = projected.find(s => s.id === 'consumer')
+  assert.ok(replacement.relationIssues.some(issue => issue.code === 'REDUNDANT_DEPENDENCY'))
+  const checkpointGraph = specGraphActual(projected, state)
+  assert.deepStrictEqual(checkpointGraph.find(n => n.id === 'consumer').retired.map(r => r.id), ['retired'],
+    'a current dependency diagnostic cannot undo a supersession recorded when the replacement merged')
+  assert.strictEqual(JSON.stringify([...state]), original, 'projecting old declarations must preserve the recorded receipts')
+}
+
+for (const status of ['draft', 'approved']) {
+  // Even an approved note without a publication number is absent from the
+  // committed map. It cannot provide that map's only path to a published spec.
+  const specs = mapSpecs([
+    mapNote('base', {}),
+    mapNote('unpublished', { status, deps: '1' }),
+    mapNote('consumer', { deps: 'unpublished, 1' })
+  ])
+  const state = receiptState(specs, new Map([
+    ['base', { namespace: 'o/r', pr_number: 1, pr_state: 'merged' }],
+    ['consumer', { namespace: 'o/r', pr_number: 2, pr_state: 'merged' }]
+  ]))
+  const nodes = specGraphActual(specs, state)
+  assert.ok(mermaidMap(nodes, 'o/r').includes('no_r_2 --> no_r_1'),
+    `a ${status} note without a publication cannot hide the edge to the published base`)
+}
+
+{
   const state = new Map([
     ['old', { namespace: 'o/r', pr_number: 12 }],
     ['replacement', { namespace: 'o/r', pr_number: 13, pr_state: 'open' }]

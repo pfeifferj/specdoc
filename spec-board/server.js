@@ -9,6 +9,7 @@ const metadataYaml = { schema: yaml.CORE_SCHEMA, maxDepth: 16, listener: (event,
 } }
 const { implementsRefs, validSpecPath, specPathMatches, specRef } = require('./refs')
 const { parseSpecRelations } = require('./spec-relations')
+const { dependencyGraph } = require('./direct-dependencies')
 const { consistencyCorpus, CONSISTENCY_SYSTEM } = require('./consistency-corpus')
 const { renderConsistency } = require('./consistency-view')
 const { libraryGraph } = require('./library-graph')
@@ -253,6 +254,10 @@ async function cleanupDocumentation () {
 }
 const roadmapStore = createRoadmapStore(pool)
 
+const MAX_FRONTMATTER_BYTES = 8192
+const LEGACY_HEADER_PATTERNS = ['{>>%', '\uFEFF{>>%']
+const SPEC_HEADER_PATTERNS = ['---%', '\uFEFF---%', ...LEGACY_HEADER_PATTERNS]
+
 // Returns { meta, end } where end is the offset of the closing delimiter, so
 // callers can reuse it instead of re-scanning for the frontmatter boundary.
 function frontmatter (content) {
@@ -264,7 +269,7 @@ function frontmatter (content) {
   }
   const end = content.indexOf('\n---', start + 3)
   if (end === -1) return { meta: {}, end: -1 }
-  if (Buffer.byteLength(content.slice(start, end)) > 8192) return { meta: {}, end, invalid: true }
+  if (Buffer.byteLength(content.slice(start, end)) > MAX_FRONTMATTER_BYTES) return { meta: {}, end, invalid: true }
   try {
     const meta = yaml.load(content.slice(start + 3, end), metadataYaml)
     return { meta: meta && typeof meta === 'object' && !Array.isArray(meta) ? meta : {}, end }
@@ -414,13 +419,26 @@ function reviewPhaseIndex (tags, inlineThreads, discussions = 0) {
   return phase === READY_IDX && (inlineThreads > 0 || discussions > 0) ? IN_REVIEW_IDX : phase
 }
 
+function specRelationMetadata (row, pinned) {
+  const header = frontmatter(row.content)
+  const { meta } = header
+  const tags = metaTags(meta)
+  if (!tags.includes(SPEC_TAG)) return null
+  const declaredNamespace = meta.namespace ? String(meta.namespace).trim() : DEFAULT_NAMESPACE
+  const namespace = pinned?.pr_number && pinned.namespace ? pinned.namespace : declaredNamespace
+  const relations = parseSpecRelations(meta, namespace, row.shortid, {
+    selfNumber: pinned?.pr_number, content: row.content,
+    start: header.start == null ? (row.content.startsWith('\uFEFF') ? 1 : 0) : header.start, end: header.end
+  })
+  return { meta, tags, namespace, relations }
+}
+
 function specsFromRows (rows, state = new Map()) {
   const specs = []
   for (const r of rows) {
-    const header = frontmatter(r.content)
-    const { meta } = header
-    const tags = metaTags(meta)
-    if (!tags.includes(SPEC_TAG)) continue
+    const metadata = specRelationMetadata(r, state.get(r.shortid))
+    if (!metadata) continue
+    const { meta, tags, namespace, relations } = metadata
     const comments = countCommentThreads(r.content)
     const suggestions = countSuggestions(r.content)
     const ownerProfile = parseProfile(r.owner_profile)
@@ -428,13 +446,6 @@ function specsFromRows (rows, state = new Map()) {
     // Owner's HedgeDoc display name (empty for non-GitHub accounts); the git
     // author name falls back to the GitHub login's real name when this is blank.
     const authorDisplayName = ownerProfile.displayName || ''
-    const declaredNamespace = meta.namespace ? String(meta.namespace).trim() : DEFAULT_NAMESPACE
-    const pinned = state.get(r.shortid)
-    const namespace = pinned && pinned.pr_number && pinned.namespace ? pinned.namespace : declaredNamespace
-    const relations = parseSpecRelations(meta, namespace, r.shortid, {
-      selfNumber: pinned && pinned.pr_number, content: r.content,
-      start: header.start == null ? (r.content.startsWith('\uFEFF') ? 1 : 0) : header.start, end: header.end
-    })
     specs.push({
       id: r.shortid,
       // The editor addresses a note by the segment its URL carries: the alias if
@@ -640,6 +651,12 @@ function specGraph (specs, state) {
     return { ...spec, ...(receipt?.metadata || {}), dependsOn: receipt?.relations?.dependsOn || [],
       supersedes: receipt?.relations?.supersedes || null }
   })
+  // Draft targets can still be linked, but cannot establish an indirect path in the approved map.
+  const librarySpecs = specs.map(spec => laneIdx(spec, state.get(spec.id) || {}) < APPROVED_IDX
+    ? { ...spec, dependencyWitness: false } : spec)
+  const libraryDependencies = dependencyGraph(librarySpecs, state)
+  // A numbered spec's committed map cannot follow links through an unpublished note.
+  let publishedDependencies
   const { byId, resolve } = refResolver(specs, state)
   // An unresolvable ref still renders, so a typo is visible to its author
   // instead of silently vanishing from the map.
@@ -661,7 +678,9 @@ function specGraph (specs, state) {
     // The visited set is what terminates the chain: two notes can name each other.
     const retired = []
     const seen = new Set([s.id])
-    for (let cur = s; cur && relationsValid(cur) && cur.supersedes;) {
+    for (let cur = s; cur && cur.supersedes;) {
+      // A redundant prerequisite has no bearing on a verified replacement.
+      if (cur.relationIssues?.some(issue => issue.severity === 'error' && issue.code !== 'REDUNDANT_DEPENDENCY')) break
       const id = resolve(cur.supersedes)
       if (!id || seen.has(id)) break
       if (state.get(id)?.supersession_receipt?.noteId !== cur.id) break
@@ -688,8 +707,13 @@ function specGraph (specs, state) {
 
   const nodeById = new Map(nodes.map(n => [n.id, n]))
   for (const node of nodes) {
-    for (const ref of byId.get(node.id).dependsOn) {
-      const id = resolve(ref)
+    if (node.n && !publishedDependencies) {
+      publishedDependencies = dependencyGraph(librarySpecs.map(spec => state.get(spec.id)?.pr_number
+        ? spec : { ...spec, dependencyWitness: false }), state)
+    }
+    const dependencies = node.n ? publishedDependencies : libraryDependencies
+    for (const ref of dependencies.direct(byId.get(node.id))) {
+      const id = dependencies.resolve(ref)
       // Self-reference by number: only resolvable now that the note's own PR
       // number is in hand.
       if (id && id === node.id) continue
@@ -710,6 +734,32 @@ function specGraph (specs, state) {
 const findSpec = (specs, id) => specs.find(x => x.id === id || x.alias === id || x.urlId === id) || null
 
 const refLabel = ref => ref.noteId || `${ref.ns}#${ref.n}`
+
+function directDependencyIssues (spec, graph) {
+  return graph.redundant(spec).map(({ reference, via }) => ({
+    code: 'REDUNDANT_DEPENDENCY', severity: 'error', field: 'depends-on',
+    message: `Remove ${refLabel(reference)} from depends-on. It is already required through ${refLabel(via)}.`
+  }))
+}
+
+function eligibleDependencyOwner (row) {
+  if (!row.suspended_subject) return true
+  const owner = parseProfile(row.owner_profile)
+  return owner.provider !== 'github' || String(owner.id) !== row.suspended_subject
+}
+
+function withDirectDependencies (specs, state, graph = dependencyGraph(specs, state)) {
+  return specs.map(spec => {
+    const issues = directDependencyIssues(spec, graph)
+    if (!issues.length && !spec.directDependsOn) return spec
+    // A narrower view can lose the intermediate that established a prior diagnostic.
+    const relationIssues = (spec.relationIssues || []).filter(issue => issue.code !== 'REDUNDANT_DEPENDENCY')
+    const projected = { ...spec, relationIssues: relationIssues.concat(issues) }
+    if (issues.length) projected.directDependsOn = graph.direct(spec)
+    else delete projected.directDependsOn
+    return projected
+  })
+}
 
 const specStatus = (s, st) => COLUMNS[laneIdx(s, st)].tag
 
@@ -743,7 +793,7 @@ function specSummary (s, state) {
     abstract: s.abstract || '',
     // The graph resolves references only for approved specs, and a draft's are
     // the ones worth reading.
-    dependsOn: s.dependsOn.map(refLabel),
+    dependsOn: (s.directDependsOn || s.dependsOn).map(refLabel),
     relationIssues: s.relationIssues || [],
     milestone: s.milestone ? { id: s.milestone.id, title: s.milestone.title, dueDate: s.milestone.dueDate, state: s.milestone.state } : null,
     implementers: (s.implementers || []).map(u => ({ id: u.id, login: u.login, name: u.name })),
@@ -816,6 +866,7 @@ function noteRecord (id, specs, state) {
     rolesUnknown: !!s.rolesUnknown,
     openDiscussions: s.openDiscussions || 0,
     discussionBlocksPublication: true,
+    ...(s.directDependsOn ? { dependsOn: s.directDependsOn.map(refLabel), declaredDependsOn: s.dependsOn.map(refLabel) } : {}),
     ...(s.openAmendments !== undefined ? { openAmendments: s.openAmendments, firstAmendment: s.firstAmendment } : {}),
     ...(s.openRevisionRequests !== undefined ? { openRevisionRequests: s.openRevisionRequests, firstRevisionRequest: s.firstRevisionRequest } : {}),
     relationIssues: s.relationIssues || [],
@@ -967,6 +1018,8 @@ function checkpointBlockers ({ ns, specsDir, nodes, specs, state, paths, committ
     const spec = byId.get(n.id)
     if (!spec) continue
     for (const issue of spec.relationIssues || []) {
+      // Existing publications keep their authored declarations until a new revision.
+      if (issue.code === 'REDUNDANT_DEPENDENCY' && state.get(spec.id)?.pr_state === 'merged') continue
       if (issue.severity === 'error') push('invalid-relation', { n: n.n, detail: `${issue.field}${issue.line ? ` at line ${issue.line}` : ''}: ${issue.message}` })
     }
     for (const ref of spec.dependsOn) {
@@ -1293,7 +1346,7 @@ async function queryNotes () {
     FROM "Notes" n
     LEFT JOIN "Users" ou ON ou.id = n."ownerId"
     LEFT JOIN "Users" eu ON eu.id = n."lastchangeuserId"
-    WHERE n.content LIKE ANY($2::text[]) AND n.content ILIKE $1`, [`%${SPEC_TAG}%`, ['---%', '{>>%', '\uFEFF---%', '\uFEFF{>>%']])
+    WHERE n.content LIKE ANY($2::text[]) AND n.content ILIKE $1`, [`%${SPEC_TAG}%`, SPEC_HEADER_PATTERNS])
   return rows
 }
 
@@ -2839,6 +2892,40 @@ async function matchesPublishedCandidate (spec, state, db = pool) {
   return rows.length > 0 && matchesReviewedCandidate(spec.candidate, rows[0].candidate, hash)
 }
 
+async function assertDirectPrerequisites (db, current) {
+  if (current.dependsOn.length < 2) return
+  // Read edges, publication receipts and visibility in the same database snapshot.
+  // Only legacy notes with comments before the header need more than its size limit.
+  const { rows } = await db.query(`SELECT n.shortid,n.id,n.alias,
+    CASE WHEN n.content LIKE ANY($1::text[]) THEN n.content ELSE left(n.content,$2) END AS content,
+    s.namespace,s.pr_number,s.publication_receipt,
+    CASE WHEN s.supersession_receipt IS NOT NULL THEN s.superseded_at END AS superseded_at,
+    a.subject AS suspended_subject, CASE WHEN a.subject IS NOT NULL THEN u.profile END AS owner_profile
+    FROM "Notes" n LEFT JOIN spec_board_state s ON s.note_id=n.shortid
+    LEFT JOIN "Users" u ON u.id=n."ownerId"
+    LEFT JOIN spec_board_moderation_accounts a ON a.state='suspended' AND a.provider='github'
+      AND u.profileid IN (a.subject,'github:' || a.subject)
+    WHERE n.content LIKE ANY($3::text[]) AND n.content ILIKE $4
+      AND (n.permission IS NULL OR n.permission IN ('freely','editable','locked'))
+      AND NOT EXISTS (SELECT 1 FROM spec_board_moderation_notes m WHERE m.note_id=n.shortid AND m.state='hidden')`,
+  [LEGACY_HEADER_PATTERNS, MAX_FRONTMATTER_BYTES + 5, SPEC_HEADER_PATTERNS, `%${SPEC_TAG}%`])
+  const specs = []
+  const state = new Map()
+  for (const row of rows) {
+    const metadata = specRelationMetadata(row, row)
+    if (!metadata) continue
+    const { namespace, relations } = metadata
+    specs.push({ id: row.shortid, alias: row.alias, urlId: encodeNoteId(row.id), namespace,
+      validNamespace: NAMESPACES.includes(namespace),
+      dependencyWitness: eligibleDependencyOwner(row),
+      dependsOn: relations.dependsOn, relationIssues: relations.issues })
+    if (row.pr_number || row.superseded_at) state.set(row.shortid, row)
+  }
+  const issues = directDependencyIssues(current, dependencyGraph(specs, state))
+  if (issues.length) throw Object.assign(new Error(issues.map(issue => issue.message).join(' ')),
+    { code: 'invalid-spec-relations', relationIssues: issues })
+}
+
 async function authorizePublication (spec, prev, revision = null, replacement = null) {
   const roles = await feedbackRoles(spec.namespace, true)
   if (!governance(roles)) throw new Error('Current governance is required for publication')
@@ -2860,6 +2947,7 @@ async function authorizePublication (spec, prev, revision = null, replacement = 
     current.openDiscussions = await reviewStore.openCount(spec.id, client)
     if (!canPublish(current)) throw new Error('Current candidate, admission, visibility and approval quorum are required')
     if (current.candidate.hash !== spec.candidate?.hash) throw new Error('The publication candidate or governance changed')
+    await assertDirectPrerequisites(client, current)
     if (revision ? state.pr_number !== prev.pr_number || state.pr_state !== 'merged' || revision.n < (state.revision || 0)
       : replacement ? state.pr_number !== replacement.pr_number || state.namespace !== replacement.namespace ||
         state.pr_state === 'merged' || state.published_commit || state.publication_receipt || state.implemented_at
@@ -2970,6 +3058,7 @@ async function authorizePublicationMerge (intent, evidence, reviewStore) {
     applyRoles(current, roles)
     if (!canPublish(current) || current.openDiscussions !== 0 || !matchesReviewedCandidate(current.candidate, stored.candidate, stored.candidate_hash) ||
         current.candidate.policy !== intent.policy_hash) throw new Error('Current candidate, governance, approval quorum and resolved discussion are required for merging')
+    await assertDirectPrerequisites(client, current)
     if (evidence) {
       assertWorkAllowed()
       const approvals = current.approvalReceipts
@@ -3466,14 +3555,20 @@ async function currentPublicNote (id, db = pool) {
 
 async function currentVisibleSpecs (specs, db = pool) {
   if (!specs.length) return []
-  const { rows } = await db.query(`SELECT shortid, permission FROM "Notes" WHERE shortid=ANY($1::text[])
-    AND (permission IS NULL OR permission IN ('freely', 'editable', 'locked'))
-    AND NOT EXISTS (SELECT 1 FROM spec_board_moderation_notes m WHERE m.note_id="Notes".shortid AND m.state='hidden')`, [specs.map(s => s.id)])
-  const permissions = new Map(rows.map(r => [r.shortid, r.permission]))
-  return specs.filter(s => permissions.has(s.id)).map(spec => {
-    const permission = permissions.get(spec.id)
-    if (!Object.hasOwn(spec, 'permission') || permission === spec.permission) return spec
-    const current = { ...spec, permission }
+  const { rows } = await db.query(`SELECT n.shortid, n.permission, a.subject AS suspended_subject,
+    CASE WHEN a.subject IS NOT NULL THEN u.profile END AS owner_profile
+    FROM "Notes" n LEFT JOIN "Users" u ON u.id=n."ownerId"
+    LEFT JOIN spec_board_moderation_accounts a ON a.state='suspended' AND a.provider='github'
+      AND u.profileid IN (a.subject,'github:' || a.subject)
+    WHERE n.shortid=ANY($1::text[]) AND (n.permission IS NULL OR n.permission IN ('freely', 'editable', 'locked'))
+    AND NOT EXISTS (SELECT 1 FROM spec_board_moderation_notes m WHERE m.note_id=n.shortid AND m.state='hidden')`, [specs.map(s => s.id)])
+  const visible = new Map(rows.map(row => [row.shortid, row]))
+  return specs.filter(s => visible.has(s.id)).map(spec => {
+    const row = visible.get(spec.id)
+    const { permission } = row
+    const witness = eligibleDependencyOwner(row)
+    if (permission === spec.permission && witness === (spec.dependencyWitness !== false)) return spec
+    const current = { ...spec, permission, dependencyWitness: witness }
     if (spec.candidate && publicationCandidate.publicPermission(permission) !== publicationCandidate.publicPermission(spec.permission)) {
       current.candidate = publicationCandidate.candidate(current, stripFrontmatter(current.content || ''))
       countApprovals(current)
@@ -3509,7 +3604,8 @@ async function visibleSnapshot (forBoard = false) {
   const specs = await attachOpenDiscussions(forBoard ? await currentBoardApprovals(visible, cached.state) : visible)
   const ids = new Set(specs.map(s => s.id))
   const state = new Map([...cached.state].filter(([id]) => ids.has(id)))
-  return { ...cached, specs, state, graph: specGraph(specs, state) }
+  const dependencies = dependencyGraph(specs, state)
+  return { ...cached, specs: withDirectDependencies(specs, state, dependencies), state, graph: specGraph(specs, state) }
 }
 
 async function attachOpenDiscussions (specs, db = pool) {
@@ -3537,7 +3633,8 @@ function automationSnapshot (visible) {
   const specs = automationSpecs(visible.specs).filter(spec => publicationCandidate.publicPermission(spec.permission))
   const ids = new Set(specs.map(spec => spec.id))
   const state = new Map([...visible.state].filter(([id]) => ids.has(id)))
-  return { ...visible, specs, state, graph: specGraph(specs, state) }
+  const dependencies = dependencyGraph(specs, state)
+  return { ...visible, specs: withDirectDependencies(specs, state, dependencies), state, graph: specGraph(specs, state) }
 }
 
 // Board data served to every request: rebuilt by the poller (or, on replicas
@@ -7903,4 +8000,5 @@ if (require.main === module) {
     pendingReviewSource, pendingReviewRecipients, retractApprovalRecord, endApprovalRound, proposalMatches, proposalSummaryHtml,
     reviewStore, authorizePublication, publishReviewedSpec, summaryBaseline })
   module.exports.automationSnapshot = automationSnapshot
+  module.exports.withDirectDependencies = withDirectDependencies
 }

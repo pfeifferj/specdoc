@@ -58,7 +58,7 @@ async function main () {
     assert.match(sql, /n\.content LIKE ANY\(\$2::text\[\]\)/)
     assert.match(sql, /n\.content ILIKE \$1/)
     assert.equal(args[0], '%spec%')
-    assert.deepEqual(args[1], ['---%', '{>>%', '\uFEFF---%', '\uFEFF{>>%'])
+    assert.deepEqual([...args[1]].sort(), ['---%', '{>>%', '\uFEFF---%', '\uFEFF{>>%'])
     return { rows: [row(broken)] }
   }
   try {

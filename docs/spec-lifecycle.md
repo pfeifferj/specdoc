@@ -122,14 +122,16 @@ declaring a relation does not suppress a conflict finding. read the cited text
 to decide whether the change is intentional and whether the replacement leaves
 any requirements uncovered.
 
-a `supersedes` or `depends-on` the board cannot use (malformed, commented out,
-pointing at the spec itself, repeated, or a `supersedes` in another project)
-shows on the board card and as `relationIssues` in [`/api/specs`](api.md).
-until it is fixed the spec does not publish, so it cannot retire the spec it
-replaces. blank template fields, lists, comma-separated references and numbers
-are valid. frontmatter that does not parse as yaml, or exceeds 8 KiB, leaves the
-board unable to read the `spec` tag, so the note drops off the board instead of
-showing an issue.
+A malformed, commented-out, self-referencing or repeated relation, or a
+`supersedes` in another project, appears on the board card and in
+`/api/specs` under `relationIssues`. The board also flags a `depends-on`
+entry when it can trace that prerequisite through another listed
+prerequisite. Remove the inherited entry before publication. [Dependency examples](#the-map)
+
+Relation errors block publication until corrected. Blank template fields,
+lists, comma-separated references and numbers are valid. When frontmatter
+exceeds 8 KiB or fails to parse as YAML, the board cannot read the `spec`
+tag and the note drops off the board.
 
 ## what changed
 
@@ -455,16 +457,22 @@ differences:
 
 ## the map
 
-`depends-on` records what a spec builds on. it takes the same reference forms
-as `supersedes`, but a list of them:
+`depends-on` lists only the spec's direct prerequisites. Suppose #12 needs #7.
+A new spec that needs #12 lists only #12, since #12 already brings in #7.
+If the new spec needs only #7, list only #7 even though #12 also uses it.
 
 ```yaml
-depends-on: [12, 7]           # spec numbers in this project
+depends-on: [12]              # spec number in this project
 # depends-on: [owner/repo#12] # or in another project
 ```
 
-the same yaml gotcha applies, so prefer bare numbers. a reference that matches
-no tracked spec is drawn and marked unknown.
+List multiple specs when each supplies a separate prerequisite. Use a bare
+number for a published spec in the same project, or the note ID for a spec
+awaiting publication.
+
+The map omits a link when another prerequisite already leads to the same
+spec. It keeps the declared link when the path cannot be verified and marks
+untracked targets as unknown.
 
 from `depends-on`, `supersedes` and the area each spec declares, the board
 derives a map of the approved and implemented specs. it appears in two places.

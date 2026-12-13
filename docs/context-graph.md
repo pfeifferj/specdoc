@@ -65,7 +65,7 @@ flowchart LR
 
 | edge | from | to | source |
 |---|---|---|---|
-| depends on, needed by | spec | spec | `depends-on:` in the frontmatter as the board resolves it. the inverse is computed locally |
+| depends on, needed by | spec | spec | Direct prerequisites from the board's `dependsOn` field. The context graph computes the inverse locally. |
 | supersedes, superseded by | spec | spec | `supersedes:` in the frontmatter |
 | implements | commit | spec | the `Implements: owner/repo#N` grammar, parsed by `spec-board/refs.js` so board and server agree. a bare `#N` resolves to the origin repo |
 | contributes to | commit | spec | a `Spec: <path>` trailer, matched by path to exactly one in-scope board spec (its `specPath`) or manifest source (its `path`) |

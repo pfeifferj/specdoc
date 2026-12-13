@@ -174,12 +174,21 @@ publication cycles need a separately reviewed coordination design.
 `consistencyReview` lists related pairs whose requirements a reviewer should
 compare.
 
-candidate frontmatter adds relations: each `depends-on` entry becomes an
-`implementation` relation from that source, and `supersedes` becomes a
-`supersedes` relation. values must be strings that name a bundle source by `id`
-or `reference`, with at most 512 `depends-on` entries; numeric shorthands such
-as `supersedes: 12` are `INVALID_RELATION`. a relation declared both in
-frontmatter and in `relations` is `DUPLICATE_RELATION`.
+Each `depends-on` entry in candidate frontmatter adds an `implementation`
+relation. The field accepts a single reference, a comma-separated string or a
+YAML list, with up to 512 entries. `supersedes` accepts one reference. Both
+fields accept a selected source's ID or reference. For a publication number
+such as `12` or `"#12"`, the preview uses the declaring candidate's
+`namespace` or the project in its source `reference`. When both identify a
+project, they must agree. The resulting reference, such as `owner/repo#12`,
+must identify exactly one selected source. In the bundle's `relations`
+array, use string IDs or references for `from` and `to`.
+
+Declare each relation once. Repeating it in frontmatter and in the bundle
+produces `DUPLICATE_RELATION`. If one listed prerequisite already depends
+on another, remove the inherited entry. The preview reports it as
+`REDUNDANT_DEPENDENCY` when it can trace the path through `implementation`
+relations among the selected candidates.
 
 ## rules and exceptions
 

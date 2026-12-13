@@ -21,6 +21,7 @@ let permission = 'editable'
 let databaseFailure = false
 const otherVisibleNotes = new Set(['companion'])
 const suspended = new Set()
+const dependencyOwners = new Map()
 const reviewReceipts = new Map()
 const visible = () => permission !== 'deleted' && (permission == null || ['freely', 'editable', 'locked'].includes(permission))
 const rows = [
@@ -34,10 +35,10 @@ class FakePool extends EventEmitter {
   async query (sql, args) {
     queries.push(sql)
     if (databaseFailure) throw Object.assign(new Error('fixture database unavailable'), { code: 'ECONNREFUSED' })
-    if (sql.includes('SELECT shortid, permission FROM "Notes"')) {
+    if (sql.includes('SELECT n.shortid, n.permission, a.subject AS suspended_subject')) {
       assert.ok(sql.includes('permission'), 'bulk visibility must query current permissions')
       return { rows: args[0].filter(id => otherVisibleNotes.has(id) || (id === 'fixture' && visible()))
-        .map(shortid => ({ shortid, permission: shortid === 'fixture' ? permission : 'editable' })) }
+        .map(shortid => ({ shortid, permission: shortid === 'fixture' ? permission : 'editable', ...dependencyOwners.get(shortid) })) }
     }
     if (sql.includes('SELECT subject FROM spec_board_moderation_accounts')) {
       return { rows: args[0].filter(id => suspended.has(id)).map(subject => ({ subject })) }
@@ -171,6 +172,31 @@ async function checkReviewQueue () {
   assert.match(firstPage.body, /value="another-author">another-author<\/option>/, 'the selected person is retained across pages')
   assert.deepEqual(await board(union + '&page=2'), { cards: ['authored', 'pending200'], count: 201 })
 }
+async function checkDependencyVisibility () {
+  const rows = [
+    note('base', 'Base', 'Base.'),
+    note('adapter', 'Adapter', 'Adapter.', 'depends-on: [base]\n'),
+    note('consumer', 'Consumer', 'Consumer.', 'depends-on: [base, adapter]\n')
+  ]
+  for (const row of rows) otherVisibleNotes.add(row.shortid)
+  const specs = mod.exports.specsFromRows(rows)
+  // A cached restriction also has to clear immediately after an account is restored.
+  specs.find(spec => spec.id === 'adapter').dependencyWitness = false
+  fixture.cache(specs, new Map())
+  const summary = async () => {
+    const response = await request('/api/specs/consumer')
+    assert.equal(response.code, 200)
+    return JSON.parse(response.body)
+  }
+  dependencyOwners.set('adapter', { suspended_subject: '17', owner_profile: JSON.stringify({ provider: 'github', id: '17' }) })
+  assert.deepEqual((await summary()).dependsOn, ['base', 'adapter'])
+  assert.equal((await request('/api/specs/adapter')).code, 200, 'the note stays visible while its owner is suspended')
+  dependencyOwners.delete('adapter')
+  assert.deepEqual((await summary()).dependsOn, ['adapter'])
+  dependencyOwners.set('adapter', { suspended_subject: '17', owner_profile: 'legacy malformed profile' })
+  assert.deepEqual((await summary()).dependsOn, ['adapter'], 'an unrelated account cannot restrict a note')
+  dependencyOwners.clear()
+}
 async function main () {
   try {
     for (const next of ['editable', 'private', 'locked', 'limited', 'protected', null, 'deleted', 'unexpected', 'freely']) {
@@ -250,6 +276,7 @@ async function main () {
         `${script} and "${moment}" on /privacy disagree`)
     }
     await checkReviewQueue()
+    await checkDependencyVisibility()
     console.log('privacy route tests passed')
   } finally { global.fetch = originalFetch }
 }

@@ -29,6 +29,30 @@ const implemented = roadmap(specs, new Map([['a', { implemented_at: 'now' }]]), 
 assert.equal(implemented.nodes.find(n => n.id === 'b').ready, true)
 assert.equal(implemented.milestones[0].implemented, 1)
 {
+  const { withDirectDependencies } = require('./server')
+  const candidates = [spec('base'), spec('adapter', ['base']), spec('format'), spec('client', ['base', 'adapter', 'format'])]
+  function client (finished) {
+    const state = new Map(finished.map(id => [id, { implemented_at: 'now' }]))
+    const visible = withDirectDependencies(candidates, state)
+    return roadmap(visible, state, { milestones: [], assignments: [] }).nodes.find(n => n.id === 'client')
+  }
+  const waiting = client([])
+  assert.deepEqual(waiting.dependencies.map(d => d.id), ['adapter', 'format'])
+  assert.equal(waiting.wave, 2)
+  assert.equal(waiting.ready, false)
+  // Some historical notes mark the intermediate complete before its prerequisite.
+  // The shortened display must not let that move a candidate into the ready queue.
+  const early = client(['adapter', 'format'])
+  assert.deepEqual(early.dependencies.map(d => d.id), ['adapter', 'format'])
+  assert.equal(early.ready, false)
+  assert.ok(early.blockers.includes('Waiting for prerequisite implementation'))
+  assert.equal(client(['base', 'adapter']).ready, false)
+  assert.equal(client(['base', 'adapter', 'format']).ready, true)
+  const legacy = candidates.map(s => ({ ...s, dependsOn: s.dependsOn.map(ref => ref.noteId) }))
+  assert.deepEqual(roadmap(legacy, new Map(), { milestones: [], assignments: [] }).nodes
+    .find(n => n.id === 'client').dependencies.map(d => d.id), ['adapter', 'format'])
+}
+{
   const candidates = [spec('ready'), spec('unpublished'), spec('awaiting-merge'), spec('revision-in-review', [], { statusIdx: 2 }),
     spec('approval-needed', [], { required: 1 }), spec('blocked', ['ready']), spec('after-shipped', ['shipped']),
     spec('shipped', [], { namespace: 'other/project', statusIdx: 2 }), spec('tagged-implemented', [], { statusIdx: 4 }),

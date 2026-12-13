@@ -1,4 +1,5 @@
 const { specRef } = require('./refs')
+const { dependencyGraph } = require('./direct-dependencies')
 
 const STATUSES = ['draft', 'ready-for-review', 'in-review', 'approved', 'implemented']
 const fail = (status, message) => Object.assign(new Error(message), { status })
@@ -40,13 +41,13 @@ function filterSpecs (specs, { milestone = '', implementer = '' } = {}, who = nu
 
 function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => false) {
   const decorated = decorateSpecs(specs, data)
-  const byId = new Map(decorated.map(s => [s.id, s]))
-  const byRef = new Map()
-  for (const s of decorated) {
-    const st = state.get(s.id) || {}
-    if (st.pr_number) byRef.set(`${st.namespace || s.namespace}#${st.pr_number}`, s.id)
-    for (const id of [s.id, s.alias, s.urlId].filter(Boolean)) byRef.set(id, s.id)
+  for (const spec of decorated) {
+    if (spec.dependsOn?.some(ref => typeof ref === 'string')) {
+      spec.dependsOn = spec.dependsOn.map(ref => typeof ref === 'string' ? specRef(ref, spec.namespace) : ref)
+    }
   }
+  const byId = new Map(decorated.map(s => [s.id, s]))
+  const graph = dependencyGraph(decorated, state)
   const nodes = decorated.filter(s => !s.topLevel).map(s => {
     const st = state.get(s.id) || {}
     return { id: s.id, namespace: s.namespace, title: s.title, url: s.url,
@@ -57,9 +58,8 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
   })
   const nodeMap = new Map(nodes.map(n => [n.id, n]))
   for (const node of nodes) {
-    for (const raw of byId.get(node.id).dependsOn || []) {
-      const ref = typeof raw === 'string' ? specRef(raw, node.namespace) : raw
-      const id = ref && byRef.get(ref.noteId || `${ref.ns}#${ref.n}`)
+    for (const ref of byId.get(node.id).dependsOn || []) {
+      const id = graph.resolve(ref)
       const target = id && byId.get(id)
       const dep = id && nodeMap.get(id)
       node.dependencies.push(target ? { id, title: target.title, namespace: target.namespace, url: target.url,
@@ -112,6 +112,14 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
     n.ready = !n.blockers.length && !pending.length && approved
     if (n.status === 'approved' && !approved) n.blockers.push('Approval requirements are not met')
     if (pending.length && !n.blockers.length) n.blockers.push('Waiting for prerequisite implementation')
+  }
+  // Old notes can list a pending prerequisite behind an implemented one.
+  // Preserve all readiness checks above, then shorten the list shown to readers.
+  for (const node of nodes) {
+    const inherited = graph.redundant(byId.get(node.id))
+    if (!inherited.length) continue
+    const ids = new Set(inherited.map(({ reference }) => graph.resolve(reference)))
+    node.dependencies = node.dependencies.filter(dep => !ids.has(dep.id))
   }
   const today = now.toISOString().slice(0, 10)
   const counts = new Map(data.milestones.map(m => [m.id, { namespace: m.namespace, total: 0, implemented: 0, incomplete: false }]))

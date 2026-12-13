@@ -143,18 +143,107 @@ test('typed cycles and historical supersession targets are not interchangeable i
   assert.ok(previewBundle(f.bundle, f.directory, { max_tokens: 12000 }).diagnostics.some(item => item.code === 'UNRESOLVED_RELATION'))
 })
 
+test('implementation prerequisites omit inherited edges and retain peers that share a prerequisite', t => {
+  const f = fixture(t)
+  const candidate = f.snapshot('provider.md')
+  const rules = f.bundle.sources[0]
+  rules.base = null
+  rules.candidate = f.candidate('---\ndepends-on: ["sample/specs#8", provider, peer]\n---\n# Rules\n')
+  f.bundle.sources.push({ id: 'common', reference: 'sample/specs#8', base: null, candidate },
+    { id: 'middle', base: null, candidate }, { id: 'peer', base: null, candidate })
+  f.bundle.obligations = []
+  f.bundle.relations = [
+    { type: 'implementation', from: 'rules', to: 'middle' },
+    { type: 'implementation', from: 'provider', to: 'middle' },
+    { type: 'implementation', from: 'middle', to: 'common' },
+    { type: 'implementation', from: 'peer', to: 'common' },
+    { type: 'normative', from: 'provider', to: 'peer' }
+  ]
+  const packet = previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
+  const findings = packet.diagnostics.filter(item => item.code === 'REDUNDANT_DEPENDENCY')
+  assert.equal(packet.structurallyValid, false)
+  assert.equal(findings.length, 2)
+  assert.ok(findings.some(item => item.location.field === 'relations' && item.location.index === 0 && /middle.*provider/.test(item.message)))
+  assert.ok(findings.some(item => item.location.field === 'depends-on' && item.location.index === 0 && item.location.source === 'rules' && /common/.test(item.message)))
+  assert.ok(packet.relations.some(edge => edge.from === 'rules' && edge.to === 'common'))
+  rules.candidate = f.candidate('---\ndepends-on: [provider, peer]\n---\n# Rules\n')
+  f.bundle.relations.shift()
+  assert.equal(previewBundle(f.bundle, f.directory, { require_valid: true, max_tokens: 12000 }).structurallyValid, true)
+})
+
+test('a prerequisite cycle cannot establish which direct dependency to remove', t => {
+  const f = fixture(t)
+  f.bundle.sources.push({ id: 'other', base: null, candidate: f.snapshot('provider.md') })
+  f.bundle.relations = [
+    { type: 'implementation', from: 'rules', to: 'provider' },
+    { type: 'implementation', from: 'rules', to: 'other' },
+    { type: 'implementation', from: 'provider', to: 'other' },
+    { type: 'implementation', from: 'other', to: 'provider' }
+  ]
+  const packet = previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
+  assert.ok(packet.diagnostics.some(item => item.code === 'RELATION_CYCLE'))
+  assert.ok(!packet.diagnostics.some(item => item.code === 'REDUNDANT_DEPENDENCY'))
+})
+
+test('relative publication numbers resolve in the declaring namespace and reveal inherited prerequisites', t => {
+  const f = fixture(t)
+  const [rules, provider] = f.bundle.sources
+  rules.base = null
+  provider.reference = 'sample/specs#22'
+  f.bundle.sources.push({ id: 'consumer', reference: 'sample/specs#32', base: null, candidate: f.snapshot('provider.md') },
+    { id: 'other', reference: 'other/specs#22', base: null, candidate: f.snapshot('provider.md') })
+  f.bundle.obligations = []
+  f.bundle.relations = [{ type: 'implementation', from: 'consumer', to: 'provider' }]
+  for (const declaration of ['[22, 32]', '"#22, 32"']) {
+    rules.candidate = f.candidate(`---\nnamespace: sample/specs\nsupersedes:\ndepends-on: ${declaration}\n---\n# Rules\n`)
+    const packet = previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
+    assert.deepEqual(packet.diagnostics.map(item => [item.code, item.location.index]), [['REDUNDANT_DEPENDENCY', 0]])
+    assert.deepEqual(packet.relations.filter(edge => edge.from === 'rules').map(edge => edge.to), ['provider', 'consumer'])
+  }
+  rules.reference = 'sample/specs#40'
+  rules.candidate = f.candidate('---\ndepends-on: "#32"\nsupersedes: 22\n---\n# Rules\n')
+  const packet = previewBundle(f.bundle, f.directory, { require_valid: true, max_tokens: 12000 })
+  assert.deepEqual(packet.relations.slice(1), [{ type: 'implementation', from: 'rules', to: 'consumer' },
+    { type: 'supersedes', from: 'rules', to: 'provider' }])
+})
+
+test('relative publications cannot guess a namespace or select an ambiguous target', t => {
+  const f = fixture(t)
+  const [rules, provider] = f.bundle.sources
+  rules.base = null
+  provider.reference = 'sample/specs#22'
+  rules.candidate = f.candidate('---\ndepends-on: 22\n---\n# Rules\n')
+  f.bundle.obligations = []
+  const read = () => previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
+  let packet = read()
+  assert.ok(packet.diagnostics.some(item => item.code === 'UNRESOLVED_RELATION' && /namespace/.test(item.message)))
+  assert.equal(packet.relations.length, 0)
+  rules.reference = 'sample/specs#8'
+  rules.candidate = f.candidate('---\nnamespace: other/specs\ndepends-on: 22\n---\n# Rules\n')
+  packet = read()
+  assert.equal(packet.structurallyValid, false)
+  assert.equal(packet.relations.length, 0)
+  rules.candidate = f.candidate('---\ndepends-on: 22\n---\n# Rules\n')
+  f.bundle.sources.push({ id: 'ambiguous', reference: provider.reference, base: null, candidate: f.snapshot('provider.md') })
+  packet = read()
+  assert.ok(packet.diagnostics.some(item => item.code === 'AMBIGUOUS_REFERENCE'))
+  assert.equal(packet.relations.length, 0)
+})
+
 test('malformed and unresolved frontmatter relations retain diagnostics instead of disappearing', t => {
   const f = fixture(t)
   f.bundle.sources[0].base = null
   f.bundle.obligations = []
-  f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: provider\n---\n' + original)
+  f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: {bad: provider}\n---\n' + original)
   let packet = previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
   assert.ok(packet.diagnostics.some(item => item.code === 'INVALID_RELATION' && item.location.field === 'depends-on'))
-  f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: [provider, missing, 17]\n---\n' + original)
+  f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: [provider, missing, -17]\n---\n' + original)
   packet = previewBundle(f.bundle, f.directory, { max_tokens: 12000 })
   assert.ok(packet.relations.some(edge => edge.to === 'provider'))
   assert.ok(packet.diagnostics.some(item => item.code === 'UNRESOLVED_RELATION' && item.location.index === 1))
   assert.ok(packet.diagnostics.some(item => item.code === 'INVALID_RELATION' && item.location.index === 2))
+  f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: #22\n---\n' + original)
+  assert.ok(previewBundle(f.bundle, f.directory, { max_tokens: 12000 }).diagnostics.some(item => item.code === 'INVALID_RELATION'))
   f.bundle.sources[0].candidate = f.candidate('---\ndepends-on: []\ndepends-on: [provider]\n---\n' + original)
   assert.ok(previewBundle(f.bundle, f.directory, { max_tokens: 12000 }).diagnostics.some(item => item.code === 'INVALID_FRONTMATTER'))
 })

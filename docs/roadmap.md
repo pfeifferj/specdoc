@@ -81,10 +81,9 @@ expired prints it instead so it survives signing in again.
 
 ## dependencies
 
-a spec's planning panel lists the `depends-on` frontmatter
-described in the [spec lifecycle](spec-lifecycle.md#the-map), with each
-prerequisite's state and whether it sits outside the milestone. use note ids
-when a spec has no published number yet.
+Enter direct prerequisites in `depends-on`. The planning panel shows each
+prerequisite's state and whether it sits outside the milestone. Use a note ID
+for a spec awaiting publication. [Dependency examples](spec-lifecycle.md#the-map)
 
 **Ready to implement** means every prerequisite is implemented and the spec
 itself is approved; the approval gate checks quorum, unresolved comments,

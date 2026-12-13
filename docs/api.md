@@ -61,12 +61,12 @@ per spec: `id`, `urlId`, `alias`, `title`, `url`, `status`, `area`, `kind`,
 `prState`, `specPath`, `superseded`, `abstract`, `dependsOn`, `supersedes`,
 `relationIssues`.
 
-`relationIssues` lists malformed `depends-on` and `supersedes` values as
-diagnostics with `code`, `severity`, `field`, optional `index` and `line`, and
-`message`; `dependsOn` and `supersedes` still carry the valid references. an
-empty list does not mean every target exists or provides what the spec needs.
-the [spec lifecycle](spec-lifecycle.md#review) describes how the issues hold
-publication; approvals are counted as usual.
+`relationIssues` reports invalid `depends-on` and `supersedes` values. It
+also flags a prerequisite when the board can confirm that another listed
+prerequisite already depends on it. Each diagnostic has `code`, `severity`,
+`field` and `message`, and may include `index` and `line`. Errors block
+publication. Approvals are counted as usual. Authors still need to check that
+each target exists and provides the required behavior. [Spec review](spec-lifecycle.md#review)
 
 `pr`, `prState` and `specPath` identify the original publication, even after
 a separate revision pr changes the same file. a consumer generating completion
@@ -82,10 +82,12 @@ in the project inherits; an agent reading the corpus should read those first.
 `superseded` matters if you are feeding this to an agent: the board hides a
 retired spec, the api serves it. filter on it unless you want history.
 
-`dependsOn` and `supersedes`
-are the references the note declares, as `owner/repo#12` or a note id, not
-resolved links: a draft's references are the interesting ones and the
-[map](spec-lifecycle.md#the-map) only resolves approved specs.
+`dependsOn` lists direct prerequisites from the current notes, as
+`owner/repo#12` or a note ID. The board omits an entry only when it can
+confirm a dependency path through another listed prerequisite. The raw
+note source retains the author's list. `supersedes` names the declared
+replacement target. The spec library draws its graph from published
+relations. [Spec map](spec-lifecycle.md#the-map)
 
 ## published body against raw note
 
