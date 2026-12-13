@@ -4,7 +4,7 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { Pool } = require('pg')
 const intents = require('./publication-intent')
-const { candidate } = require('./publication-candidate')
+const { candidate, canonical, digest, publicationDocument } = require('./publication-candidate')
 const { supersedePendingPublication, pendingInitialIntents } = require('./publication-replacement')
 
 const connectionString = process.env.AUDIT_TEST_DATABASE_URL
@@ -80,6 +80,47 @@ async function main () {
     assert.notEqual(reverted.id, first.id, 'reapproving a superseded candidate creates a fresh submission')
     assert.equal((await create('A')).id, reverted.id, 'retrying the fresh candidate resumes it')
     await assert.rejects(tx(client => intents.createIntent(client, { ...spec('A'), id: 'missing' }, candidate(spec('A'), 'A'), [], {})), /Publication state is required/)
+
+    // The old candidate digest included the feedback bot in the complete roles document.
+    const body = 'Reviewed revision.'
+    const oldSpec = spec(body)
+    Object.assign(oldSpec.roles, { 'specs-dir': 'specs', 'feedback-bot': 'previous-bot' })
+    const policy = digest(canonical({ format: 1, roles: oldSpec.roles, authors: ['10'], approvers: ['42'] }))
+    const value = { ...candidate(oldSpec, body).value, policy }
+    const hash = digest(canonical(value))
+    const approvals = [{ provider: 'github', subject: '42', label: 'reviewer', policy, candidate: hash }]
+    oldSpec.candidate = { value, hash, policy, titleFromHeading: false }
+    const id = crypto.randomUUID()
+    const relations = { dependsOn: [], supersedes: null }
+    const document = publicationDocument(body, { format: 1, namespace: oldSpec.namespace, noteId: oldSpec.id,
+      submission: id, candidate: hash, bodyHash: digest(body), relations })
+    const { rows: [frozen] } = await db.query(`INSERT INTO spec_board_publication_intents
+      (id,note_id,namespace,candidate_hash,policy_hash,revision,candidate,approvals,relations,document,document_hash,spec,identities,path,branch)
+      VALUES ($1,$2,$3,$4,$5,2,$6,$7,$8,$9,$10,$11,'{}','specs/001.md',$12) RETURNING *`,
+    [id, oldSpec.id, oldSpec.namespace, hash, policy, value, JSON.stringify(approvals), relations, document,
+      digest(document), oldSpec, `specdoc/${oldSpec.id}-${id}`])
+    const retryRevision = (text, overrides = {}) => {
+      const current = spec(text)
+      Object.assign(current.roles, { 'specs-dir': 'specs', 'feedback-bot': 'renamed-bot' }, overrides)
+      return tx(client => intents.createIntent(client, current, candidate(current, text), [], {}, 2, frozen.path))
+    }
+    assert.deepEqual(await retryRevision(body), frozen, 'a bot rename resumes the original revision and its frozen evidence')
+    assert.notEqual((await retryRevision('Edited revision.')).id, id, 'changed source needs its own submission')
+    assert.notEqual((await retryRevision(body, { approvers: ['43'] })).id, id, 'changing the roster needs its own submission')
+    await intents.recordEvent(db, 'note', 'service', 'publication-superseded', { submission: id, replacement: next.id })
+    const fresh = await retryRevision(body)
+    assert.notEqual(fresh.id, id, 'a superseded legacy candidate cannot be resumed')
+    const insertRow = row => db.query(`INSERT INTO spec_board_publication_intents
+      SELECT (jsonb_populate_record(NULL::spec_board_publication_intents,$1)).*`, [row])
+    await insertRow({ ...fresh, id: crypto.randomUUID(), redacted_at: new Date(), document: '',
+      candidate: { redacted: true }, spec: { redacted: true } })
+    assert.deepEqual(await retryRevision(body), fresh, 'redacted and superseded rows do not compete with the active submission')
+    const corruptId = crypto.randomUUID()
+    await insertRow({ ...fresh, id: corruptId, candidate: { ...fresh.candidate, body: 'Mismatched evidence.' } })
+    await assert.rejects(retryRevision(body), /Stored publication candidate does not match its digest/)
+    await db.query('DELETE FROM spec_board_publication_intents WHERE id=$1', [corruptId])
+    await db.query("DELETE FROM spec_board_governance_events WHERE action='publication-superseded' AND evidence->>'submission'=$1", [id])
+    await assert.rejects(retryRevision(body), /ambiguous active submissions/, 'matching active legacy and current intents require reconciliation')
     console.log('pending publication replacement database checks passed')
   } finally {
     if (db) await db.end()

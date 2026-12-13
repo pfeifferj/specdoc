@@ -16,6 +16,7 @@ function loadServer (environment = {}) {
   const state = { locked: false, available: true, released: false, client: null }
   class Pool extends EventEmitter {
     async query (sql) {
+      if (sql.startsWith('SELECT name FROM spec_board_bots')) return { rows: [] }
       if (sql.includes("to_regclass('spec_board_state_ns_pr')")) return { rows: [{
         indisvalid: true, indisunique: true, indnkeyatts: 2, plain_columns: true,
         columns: ['namespace', 'pr_number'], predicate: '(pr_number IS NOT NULL)'

@@ -5,7 +5,7 @@ const path = require('node:path')
 const Module = require('node:module')
 const { Pool } = require('pg')
 const intents = require('./publication-intent')
-const { digest } = require('./publication-candidate')
+const { canonical, digest } = require('./publication-candidate')
 const { openCommentEnds } = require('./approval-candidate')
 const { installEditorFunctions } = require('./database-admin')
 const { migrateModeration, moderate } = require('./moderation')
@@ -19,7 +19,7 @@ async function main () {
   const admin = new Pool({ connectionString, max: 1 })
   const oldFetch = global.fetch
   let db, server
-  const roles = { approvers: [{ id: '42', login: 'reviewer' }], authors: ['10'], 'approvals-required': 1,
+  const roles = { approvers: [{ id: '42', login: 'reviewer' }], authors: ['10'], 'approvals-required': 1, 'feedback-bot': 'review-bot',
     'auto-merge': { method: 'merge', checks: [{ name: 'validate', 'app-id': 15368 }] } }
   const text = '---\ntags: [spec, approved]\nnamespace: team/specs\nsupersedes: 7\n---\nReviewed requirement.\n'
   const note = { id: crypto.randomUUID(), shortid: 'note', title: 'Requirement', content: text, permission: 'editable',
@@ -33,10 +33,14 @@ async function main () {
     delete process.env.GITHUB_APP_PRIVATE_KEY
     db = new Pool({ connectionString, options: `-c search_path=${schema}`, max: 6 })
     await db.query('CREATE TABLE "Users" (id uuid PRIMARY KEY, profile text, profileid text, email text)')
-    await db.query('CREATE TABLE "Notes" (id uuid PRIMARY KEY, shortid text UNIQUE, title text, content text, permission text, alias text, authorship text, "lastchangeAt" timestamptz, "ownerId" uuid)')
+    await db.query('CREATE TABLE "Notes" (id uuid PRIMARY KEY, shortid text UNIQUE, title text, content text, permission text, alias text, authorship text, "lastchangeAt" timestamptz, "updatedAt" timestamptz, "lastchangeuserId" uuid, "ownerId" uuid)')
     await db.query(`CREATE TABLE spec_board_state(note_id text PRIMARY KEY, namespace text, pr_number integer, pr_state text,
       category text,spec_path text,published_hash text,published_commit text,revision integer,revision_pr integer,
+      status text,comment_count integer,approvals integer,locked_at timestamptz,prelock_permission text,
+      permission_intent text,permission_lock_id uuid,discussion_hashes jsonb,
       publication_generation bigint NOT NULL DEFAULT 0,superseded_at timestamptz,implemented_at timestamptz)`)
+    await db.query('CREATE TABLE spec_board_bots(name text PRIMARY KEY, namespaces text NOT NULL)')
+    await db.query("INSERT INTO spec_board_bots VALUES ('review-bot','other/specs, team/specs')")
     await db.query('CREATE TABLE spec_board_snapshot_bodies(hash text PRIMARY KEY,body text NOT NULL)')
     await db.query(`CREATE TABLE spec_board_snapshots(id serial PRIMARY KEY,note_id text NOT NULL,kind text NOT NULL,label text NOT NULL,
       hash text NOT NULL REFERENCES spec_board_snapshot_bodies(hash),notified_hash text,taken_at timestamptz DEFAULT now())`)
@@ -57,7 +61,7 @@ async function main () {
     const mod = new Module(file + '.publication-security-test', module)
     mod.filename = file
     mod.paths = Module._nodeModulePaths(__dirname)
-    mod._compile(fs.readFileSync(file, 'utf8') + '\ncommitIdentities=async()=>({author:null,reviewers:[]}); enqueueEmails=async()=>{}; module.exports.fixture={pool,matchesPublishedCandidate,authorizePublication,replaceReviewedPublication,recordPublication,recordOpenedRevision,authorizePublicationMerge,publicationMergeArtifacts,authorizeCheckpoint,authorizeMap,noteApprovalPost};\n', file)
+    mod._compile(fs.readFileSync(file, 'utf8') + '\ncommitIdentities=async()=>({author:null,reviewers:[]}); enqueueEmails=async()=>{}; module.exports.fixture={pool,matchesPublishedCandidate,authorizePublication,replaceReviewedPublication,recordPublication,recordOpenedRevision,authorizePublicationMerge,publicationMergeArtifacts,authorizeCheckpoint,authorizeMap,prepareApproval,reviewCurrentSource,reviewRecord,feedbackRoles,rolesCache,readBoard:async()=>{await refreshSnapshot();return snapshot.specs}};\n', file)
     server = mod.exports
     const spec = () => server.applyRoles(server.specsFromRows([note])[0], { ...roles, 'specs-dir': 'specs' })
     const approve = async s => {
@@ -75,7 +79,34 @@ async function main () {
       VALUES ('note','42','reviewer') RETURNING id)
       INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace)
       SELECT id,'note','team/specs' FROM thread RETURNING thread_id`)).rows[0].thread_id
-    const original = await approve(spec())
+    // Record a vote through the approval handler's transaction, then advance the note to Approved.
+    const reviewText = text.replace('spec, approved', 'spec, in-review')
+    await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=$2', [reviewText, note.shortid])
+    const reviewer = { subject: '42', login: 'reviewer' }
+    const event = { action: 'approve', actor: reviewer, noteId: note.shortid, requestId: crypto.randomUUID() }
+    const currentRoles = () => server.fixture.feedbackRoles('team/specs', true)
+    const reviewedRoles = await currentRoles()
+    const decision = await server.withTx(client => server.fixture.prepareApproval(client, event, 'team/specs',
+      { contentHash: digest(reviewText) }, reviewedRoles), db)
+    assert.equal(decision.saved.changed, true)
+    await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=$2', [text, note.shortid])
+    const original = spec()
+    server.fixture.rolesCache.clear()
+    const [startupNote] = await server.fixture.readBoard()
+    const [startupVote] = startupNote.approvalReceipts
+    assert.equal(startupNote.rolesUnknown, true)
+    assert.equal(startupNote.approvals, 0)
+    assert.ok(Number.isSafeInteger(startupVote.id), 'startup retains receipt IDs from PostgreSQL')
+    await currentRoles()
+    const [warmNote] = await server.fixture.readBoard()
+    const counted = server.countApprovals(warmNote)
+    assert.equal(warmNote.approvals, 1)
+    assert.equal(counted[0].id, startupVote.id)
+    assert.equal(server.approvalCountEvent(warmNote, 0, counted, startupNote).kind, 'activity', 'a cold startup cannot account for the previous vote total')
+    const reviewRecord = async id => server.fixture.reviewRecord(await server.fixture.reviewCurrentSource(id, db), { openDiscussions: 0 }, db)
+    roles['feedback-bot'] = 'replacement-bot'
+    await currentRoles()
+    assert.deepEqual((await reviewRecord(note.shortid)).approvedSubjects, ['42'])
     await openDiscussion()
     await assert.rejects(authorize(original), /quorum/, 'a current unresolved discussion blocks a correctly approved candidate')
     assert.equal((await db.query('SELECT count(*)::integer AS count FROM spec_board_publication_intents')).rows[0].count, 0)
@@ -156,7 +187,8 @@ async function main () {
     await db.query("UPDATE spec_board_state SET pr_number=8,pr_state='open' WHERE note_id='note'")
     const submitted = (await db.query('SELECT * FROM spec_board_publication_intents WHERE id=$1', [claim.intent.id])).rows[0]
     const mergeAuthorization = evidence => server.fixture.authorizePublicationMerge(submitted, evidence, reviewStore)
-    assert.equal((await mergeAuthorization()).authorized, true)
+    delete roles['feedback-bot']
+    assert.equal((await mergeAuthorization()).authorized, true, 'removing the replacement bot preserves an open submission')
     await intents.recordEvent(db, 'note', 'service', 'publication-superseded', { submission: submitted.id, replacement: crypto.randomUUID() })
     await assert.rejects(mergeAuthorization(), /submission was superseded/)
     await db.query("DELETE FROM spec_board_governance_events WHERE action='publication-superseded' AND evidence->>'submission'=$1", [submitted.id])
@@ -322,8 +354,9 @@ async function main () {
     await db.query('DELETE FROM "Notes"')
     await intents.collectSnapshots(db)
     assert.deepEqual((await db.query("SELECT id,hash,kind FROM spec_board_snapshots WHERE note_id='note' ORDER BY id")).rows, snapshotsBeforeDeletion)
-    assert.equal((await db.query('SELECT count(*)::integer AS n FROM spec_board_snapshot_bodies')).rows[0].n,
-      new Set(snapshotsBeforeDeletion.map(row => row.hash)).size)
+    const auditBody = digest(server.publishedBody({ content: reviewText }))
+    assert.deepEqual((await db.query('SELECT hash FROM spec_board_snapshot_bodies')).rows.map(row => row.hash).sort(),
+      [...new Set([...snapshotsBeforeDeletion.map(row => row.hash), auditBody])].sort())
 
     // The wrapper's last published version needs the bridge; its edited draft does not.
     const dependencyNote = async (id, references) => {
@@ -380,6 +413,74 @@ async function main () {
       await setBridgeSource(invalid)
       assert.equal((await mergeDependent()).authorized, true, 'an unreadable or unconfigured intermediary cannot establish a dependency')
     }
+
+    // Before bot-independent policies, the vote and its publication marker both carried
+    // a digest of the complete protected roles file. Construct that released format.
+    const legacyApproval = async (id, botName) => {
+      roles['feedback-bot'] = botName
+      const spec = await dependencyNote(id, '')
+      const policy = digest(canonical({ format: 1, roles: spec.roles, approvers: ['42'], authors: ['10'] }))
+      const value = { ...spec.candidate.value, policy }
+      spec.candidate = { ...spec.candidate, value, policy, hash: digest(canonical(value)) }
+      return approve(spec)
+    }
+    const legacy = await legacyApproval('legacy-policy', 'review-bot')
+    const deletedBot = await legacyApproval('deleted-bot-vote', 'retired-bot')
+    const otherProject = await legacyApproval('other-bot-vote', 'other-project-bot')
+    const frozenOnly = await legacyApproval('frozen-bot-vote', 'replacement-bot')
+    assert.equal(claim.intent.spec.roles['feedback-bot'], 'replacement-bot')
+    await intents.recordEvent(db, '@bots', 'github:99', 'bot-configured', { name: 'retired-bot', namespaces: ['team/specs'] })
+    await intents.recordEvent(db, '@bots', 'github:99', 'bot-deleted', { name: 'retired-bot' })
+    await intents.recordEvent(db, '@bots', 'github:99', 'bot-configured', { name: 'other-project-bot', namespaces: ['other/specs'] })
+    await intents.recordEvent(db, otherProject.id, 'github:99', 'bot-configured', { name: 'other-project-bot', namespaces: ['team/specs'] })
+    roles['feedback-bot'] = 'another-bot'
+    server.fixture.rolesCache.clear()
+    await currentRoles()
+    assert.deepEqual((await reviewRecord(legacy.id)).approvedSubjects, ['42'], 'a registered bot recovers an unpublished vote')
+    assert.deepEqual((await reviewRecord(deletedBot.id)).approvedSubjects, ['42'], 'a deleted bot is known from its project configuration event')
+    assert.deepEqual((await reviewRecord(otherProject.id)).approvedSubjects, [], 'another project or a note event cannot supply bot history')
+    assert.deepEqual((await reviewRecord(frozenOnly.id)).approvedSubjects, ['42'], 'a prior submission retains its protected bot name')
+    const votes = await server.loadNoteSnapshots(legacy.id, db)
+    const receipts = [{ provider: 'github', subject: '42', label: 'reviewer', candidate: legacy.candidate.hash, policy: legacy.candidate.policy }]
+    legacy.publicationBody = server.publishedBody(legacy)
+    const frozen = await tx(client => intents.createIntent(client, legacy, legacy.candidate, receipts, {}))
+    const { rows: [pending] } = await db.query(`UPDATE spec_board_publication_intents SET path='specs/legacy.md',
+      base_sha=$2,base_branch='main',pr_number=20 WHERE id=$1 RETURNING *`, [frozen.id, 'c'.repeat(40)])
+    await db.query("UPDATE spec_board_state SET pr_state='open',pr_number=20 WHERE note_id=$1", [legacy.id])
+    const mergeLegacy = evidence => server.fixture.authorizePublicationMerge(pending, evidence, reviewStore)
+    const mapLegacy = async () => {
+      const { spec } = await server.fixture.reviewCurrentSource(legacy.id, db)
+      server.applyRoles(spec, await currentRoles())
+      return server.fixture.authorizeMap(spec.namespace, [spec], { path: map.path, branch: pending.branch, head: pending.base_sha },
+        actor, { spec: pending.spec, number: pending.pr_number })
+    }
+    assert.match((await mapLegacy()).document, /Requirement/)
+    assert.equal((await mergeLegacy(mergeEvidence)).authorized, true)
+    const { rows: [merge] } = await db.query(`SELECT evidence FROM spec_board_governance_events
+      WHERE note_id=$1 AND action='publication-merge-authorized'`, [legacy.id])
+    assert.equal(merge.evidence.candidate, frozen.candidate_hash)
+    assert.deepEqual(merge.evidence.approvals, receipts)
+    assert.deepEqual(await server.loadNoteSnapshots(legacy.id, db), votes)
+
+    for (const [key, change] of [['approvals-required', 0], ['authors', ['10', '11']],
+      ['approvers', [{ id: '43', login: 'reviewer' }]], ['implementation-repos', ['team/another']]]) {
+      const previous = roles[key]
+      roles[key] = change
+      await currentRoles()
+      assert.deepEqual((await reviewRecord(legacy.id)).approvedSubjects, [], key)
+      await assert.rejects(mergeLegacy(), /Current candidate/, key)
+      if (previous === undefined) delete roles[key]
+      else roles[key] = previous
+    }
+    await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=$2', [legacy.content + 'Unreviewed addition.', legacy.id])
+    await assert.rejects(mergeLegacy(), /Current candidate/)
+    await assert.rejects(mapLegacy(), /Publication map candidate changed/)
+    await db.query('UPDATE "Notes" SET content=$1 WHERE shortid=$2', [legacy.content, legacy.id])
+    assert.equal((await mergeLegacy()).authorized, true)
+    await server.takeSnapshot(legacy.id, 'approval', 'reviewer', legacy.publicationBody, digest(legacy.publicationBody), db)
+    assert.deepEqual((await reviewRecord(legacy.id)).approvedSubjects, [], 'an unbound approval snapshot contributes no vote')
+    await assert.rejects(mergeLegacy(), /approval quorum/, 'a frozen list of voters cannot replace the missing receipt')
+    assert.deepEqual((await db.query('SELECT * FROM spec_board_publication_intents WHERE id=$1', [frozen.id])).rows[0], pending)
 
     console.log('publication security database: immutable claims, retraction races, confidentiality, moderation, verified retirement, reversal and checkpoint manifests passed')
   } finally {

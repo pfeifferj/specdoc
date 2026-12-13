@@ -34,14 +34,17 @@ visibility, review body and policy hash. workflow tag transitions preserve
 the approval. to check a later thread closure, the board removes only the
 resolution markers added at recorded open thread ends and compares the
 result with the original candidate hash. new messages, edits to a thread
-and policy changes require fresh approval.
+and policy changes require fresh approval. the policy hash excludes only the
+top-level `feedback-bot` setting in the project's `roles.yml`.
 
 missing or malformed governance, hidden or non-public notes, unadmitted
 authors, suspended accounts, blockers and stale approvals prevent
 publication.
 
 approvals need the approver's account id and the reviewed candidate and policy
-hashes. records without those bindings do not count.
+hashes. the board counts an older vote that included `feedback-bot` in its
+policy hash only if it can verify the original candidate and policy and
+confirm that the other settings still match.
 
 the final database transaction locks and rereads current state, then records
 the authorized document, the approving subjects and a random submission id.

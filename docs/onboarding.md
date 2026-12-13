@@ -66,9 +66,10 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
   invalid `roles.yml` stops all of that for the project.
 - `approvals-required` is an integer from 0 to the number of approvers; any
   other value makes the file invalid. `0` removes only the approval count;
-  every other publication check still applies. a change to a spec's text or
-  relations, or to this file, stops earlier approvals counting
-  ([what changed](spec-lifecycle.md#what-changed)).
+  every other publication check still applies. changing the roster, quorum or
+  any other setting in `roles.yml` except `feedback-bot` requires fresh
+  approval. [changes to a spec's text or relations](spec-lifecycle.md#what-changed)
+  also require fresh approval.
 - unresolved threads block publication regardless of quorum. reviewers can
   still record approvals while threads remain open.
 - `areas` (legacy key: `categories`): optional. without it, any `area:`
@@ -122,7 +123,7 @@ specdoc requires those checks to finish successfully on the pr's exact head.
 a missing, pending, skipped or failed check leaves the pr open. before merging,
 the board reads the current note, approval receipts and project policy again.
 the candidate must still be approved, admitted, public and free of unresolved
-discussion. changing `roles.yml`, including this setting, requires fresh
+discussion. changing the merge method or required checks requires fresh
 approvals.
 
 only prs linked to a recorded specdoc submission qualify. the branch must

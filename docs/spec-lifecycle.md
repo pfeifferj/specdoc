@@ -162,12 +162,13 @@ closing an inline thread that was open when a reviewer approved keeps their
 vote. adding a reply or a new thread requires fresh approval, even if you close
 it afterward. status tags and general discussion resolutions also keep the vote.
 
-the approval covers the spec text and review markup, title, owner, project,
-area, kind, relations, visibility and the project's `roles.yml`. if any of
-these change beyond closing a reviewed thread, the board marks the reviewer's
-vote stale. the card and editor roster show whose approval is stale. each
-reviewer gets one notification per changed candidate with a link to their
-diff. they can approve the new version from the navbar.
+approval covers the spec text and review markup, title, owner, project, area,
+kind, relations, visibility and the settings in the project's `roles.yml`
+apart from `feedback-bot`. switching that bot preserves the vote. changes to
+the reviewed text, approver roster, quorum or publication routing require
+fresh approval. the card and editor roster show whose approval is stale.
+each reviewer gets one notification per changed candidate with a link to
+their diff. they can approve the new version from the navbar.
 
 a spec that leaves `approved` or `implemented` for an earlier status (by hand,
 or because a bot suggestion or feedback proposal landed) loses the approvals

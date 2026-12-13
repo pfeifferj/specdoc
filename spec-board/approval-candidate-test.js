@@ -2,7 +2,9 @@
 
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { candidate } = require('./publication-candidate')
+const { canonical, digest, candidate, candidateForPolicy, matchesCandidateHash, legacyCandidateVersions, legacyPolicyHash,
+  registerFeedbackBotHistory } = require('./publication-candidate')
+const { governance } = require('./security-identities')
 const { headingTitle, openCommentEnds, matchesApproval, matchesReviewedCandidate } = require('./approval-candidate')
 
 const marker = '{>>%%resolved%%<<}'
@@ -13,6 +15,116 @@ const spec = { id: 'one', title: 'Review', namespace: 'team/specs', permission: 
 const current = (body, fields) => candidate({ ...spec, ...fields }, body)
 const receiptFor = original => ({ candidate_hash: original.hash, policy_hash: original.policy,
   open_comment_ends: openCommentEnds(original.value.body) })
+
+// Reproduce the original format independently of the compatibility reader.
+function legacyCandidate (body, roles, fields = {}) {
+  const rules = governance(roles)
+  const policy = digest(canonical({ format: 1, roles,
+    authors: rules.authors.map(entry => entry.subject).sort(), approvers: rules.approvers.map(entry => entry.subject).sort() }))
+  const value = { ...current(body, { ...fields, roles }).value, policy }
+  return { value, policy, hash: digest(canonical(value)) }
+}
+
+test('changing the configured feedback bot preserves new votes and the original bot-absent format', () => {
+  const body = '# Review'
+  const original = legacyCandidate(body, spec.roles)
+  const disabled = legacyCandidate(body, { ...spec.roles, 'feedback-bot': null })
+  for (const roles of [spec.roles, { ...spec.roles, 'feedback-bot': 'one' }, { ...spec.roles, 'feedback-bot': 'two' },
+    { ...spec.roles, 'feedback-bot': null }]) {
+    const next = current(body, { roles: Object.freeze({ ...roles }) })
+    assert.equal(next.hash, original.hash)
+    assert.equal(next.policy, original.policy)
+    assert.equal(legacyPolicyHash(roles), legacyCandidate(body, roles).policy)
+    assert.ok(matchesApproval(next, receiptFor(original)))
+    assert.ok(matchesApproval(next, receiptFor(disabled)))
+    assert.ok(matchesApproval(next, receiptFor(legacyCandidate(body, roles))))
+  }
+})
+
+test('a legacy vote requires its full policy preimage and the same reviewed note', () => {
+  const body = '# Review'
+  const roles = { approvers: ['1', '3'], authors: ['2'], 'approvals-required': 1, 'auto-merge': false,
+    'specs-dir': 'specs', extra: { 'feedback-bot': 'keep' }, 'feedback-bot': 'former' }
+  const replacement = { ...roles, 'feedback-bot': 'active' }
+  const original = legacyCandidate(body, roles)
+  const receipt = receiptFor(original)
+  const unregistered = current(body, { roles: replacement })
+  assert.equal(candidateForPolicy(unregistered, original.policy), null)
+  assert.equal(matchesReviewedCandidate(unregistered, original.value, original.hash, replacement), false)
+  assert.ok(matchesReviewedCandidate(unregistered, original.value, original.hash, roles))
+  const history = ['former', 'former', 'active']
+  registerFeedbackBotHistory(replacement, history)
+  const active = current(body, { roles: replacement })
+  const saved = JSON.stringify(active)
+  assert.deepEqual(candidateForPolicy(active, original.policy).value, original.value)
+  assert.equal(JSON.stringify(active), saved)
+  assert.ok(matchesApproval(active, receipt))
+  assert.equal(matchesApproval(active, { ...receipt, candidate_hash: active.hash }), false)
+  const injected = { ...JSON.parse(saved), roles, hashes: [original.policy] }
+  assert.equal(candidateForPolicy(injected, original.policy, roles), null)
+
+  for (const fields of [{ id: 'another' }, { namespace: 'elsewhere/specs' }, { ownerSubject: '4' }, { title: 'Revised' },
+    { permission: 'private' }, { dependsOn: ['sibling'] }]) {
+    const other = current(body, { roles: replacement, ...fields })
+    assert.equal(matchesApproval(other, receipt), false)
+    assert.equal(matchesReviewedCandidate(other, original.value, original.hash, roles), false)
+  }
+  assert.equal(matchesApproval(current(body + ' edited', { roles: replacement }), receipt), false)
+  for (const change of [{ approvers: ['4'] }, { authors: ['5'] }, { 'approvals-required': 2 }, { 'auto-merge': true },
+    { 'specs-dir': 'other' }, { extra: { 'feedback-bot': 'changed' } }, { unknown: true }]) {
+    const changed = { ...replacement, ...change }
+    registerFeedbackBotHistory(changed, history)
+    const next = current(body, { roles: changed })
+    assert.equal(candidateForPolicy(next, original.policy, roles), null)
+    assert.equal(matchesApproval(next, receipt), false)
+  }
+  replacement['approvals-required'] = 2
+  assert.equal(matchesApproval(current(body, { roles: replacement }), receipt), false)
+})
+
+test('a bot change and resolved H1 comment preserve the original approval only with exact resolution proof', () => {
+  const body = '# Review ' + root
+  const roles = { ...spec.roles, 'feedback-bot': 'old' }
+  const original = legacyCandidate(body, roles, { title: headingTitle(body) })
+  const receipt = receiptFor(original)
+  const active = { ...spec.roles, 'feedback-bot': 'new' }
+  const closing = (text, fields = {}) => current(text, { roles: active, title: headingTitle(text), titleFromHeading: true, ...fields })
+  const closed = body + marker
+  assert.ok(matchesReviewedCandidate(closing(closed), original.value, original.hash, roles))
+  registerFeedbackBotHistory(active, ['old'])
+  assert.ok(matchesApproval(closing(closed), receipt))
+  assert.equal(matchesApproval(closing(closed), { ...receipt, open_comment_ends: [] }), false)
+  for (const changed of [closing(closed + reply), closing(closed, { titleFromHeading: false }), closing(closed + '\nMore.')]) {
+    assert.equal(matchesApproval(changed, receipt), false)
+    assert.equal(matchesReviewedCandidate(changed, original.value, original.hash, roles), false)
+  }
+})
+
+test('a recorded stale notice covers the same edited candidate across bot policy formats', () => {
+  const oldRoles = { ...spec.roles, 'feedback-bot': 'former' }
+  const receipt = receiptFor(legacyCandidate('Approved text', oldRoles))
+  const edited = 'Edited text ' + root
+  const notified = legacyCandidate(edited, oldRoles).hash
+  const roles = { ...spec.roles, 'feedback-bot': 'active' }
+  assert.equal(matchesCandidateHash(current(edited, { roles }), notified), false)
+  registerFeedbackBotHistory(roles, ['former'])
+  const next = current(edited, { roles })
+  const historical = legacyCandidate(edited, oldRoles)
+  assert.ok([...legacyCandidateVersions(next)].some(pair => pair.hash === historical.hash && pair.policy === historical.policy))
+  assert.deepEqual([...legacyCandidateVersions(JSON.parse(JSON.stringify(next)))], [])
+  assert.ok(matchesCandidateHash(next, notified))
+  assert.ok(matchesCandidateHash(next, next.hash))
+  assert.equal(matchesCandidateHash(next, null), false)
+  assert.equal(matchesCandidateHash(next, receipt.candidate_hash), false)
+  assert.equal(matchesCandidateHash(JSON.parse(JSON.stringify(next)), notified), false)
+  assert.equal(matchesApproval(next, { ...receipt, notified_hash: notified }), false)
+  const changedPolicy = { ...roles, authors: ['3'] }
+  registerFeedbackBotHistory(changedPolicy, ['former'])
+  for (const other of [current(edited + '!', { roles }), current(edited + marker, { roles }),
+    current(edited, { roles, ownerSubject: '5' }), current(edited, { roles: changedPolicy })]) {
+    assert.equal(matchesCandidateHash(other, notified), false)
+  }
+})
 
 test('derived titles use the text of the first rendered H1, as in the editor', () => {
   for (const [body, title] of [

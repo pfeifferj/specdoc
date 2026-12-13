@@ -10,19 +10,106 @@ const canonical = value => JSON.stringify(stable(value))
 const sortedRefs = refs => (refs || []).map(stable).sort((a, b) => canonical(a).localeCompare(canonical(b)))
 const publicPermission = permission => ['freely', 'editable', 'locked'].includes(permission)
 
-function policyHash (roles) {
-  const policy = governance(roles)
-  if (!policy) return null
+function hashRoles (roles, policy) {
   return digest(canonical({ format: 1, roles, approvers: policy.approvers.map(p => p.subject).sort(), authors: policy.authors.map(p => p.subject).sort() }))
 }
 
+// Old receipts include the feedback bot in the policy digest. Rebuild possible
+// digests from protected roles, keeping every other field bound to its value.
+const rolePolicies = new WeakMap()
+const candidatePolicies = new WeakMap()
+
+function policyEvidence (roles, botNames = []) {
+  const rules = governance(roles)
+  if (!rules) return null
+  const reviewed = { ...roles }
+  delete reviewed['feedback-bot']
+  const policy = hashRoles(reviewed, rules)
+  const prior = Object.hasOwn(roles, 'feedback-bot') ? hashRoles(roles, rules) : policy
+  const hashes = new Set([prior])
+  // An empty YAML value represented a disabled bot as an explicit null.
+  for (const name of new Set([null, ...botNames])) {
+    if ((typeof name === 'string' || name === null) && name !== roles['feedback-bot']) {
+      hashes.add(hashRoles({ ...reviewed, 'feedback-bot': name }, rules))
+    }
+  }
+  return { policy, prior, hashes }
+}
+
+function registerFeedbackBotHistory (roles, botNames) {
+  const evidence = policyEvidence(roles, botNames)
+  if (evidence) rolePolicies.set(roles, { snapshot: JSON.stringify(roles), evidence })
+  return roles
+}
+
+function currentPolicy (roles) {
+  const registered = rolePolicies.get(roles)
+  if (registered && registered.snapshot === JSON.stringify(roles)) return registered.evidence
+  return policyEvidence(roles)
+}
+
+function policyHash (roles) {
+  return currentPolicy(roles)?.policy || null
+}
+
+function legacyPolicyHash (roles) {
+  return currentPolicy(roles)?.prior || null
+}
+
 function candidate (spec, rawBody) {
-  const policy = policyHash(spec.roles)
+  const evidence = currentPolicy(spec.roles)
+  const policy = evidence?.policy || null
   const value = { format: 1, noteId: spec.id, namespace: spec.namespace, title: spec.title,
     owner: spec.ownerSubject || null, area: spec.category || '', kind: spec.topLevel ? 'top-level' : '',
     dependsOn: sortedRefs(spec.dependsOn), supersedes: spec.supersedes || null,
     public: publicPermission(spec.permission), policy, body: rawBody }
-  return { hash: digest(canonical(value)), policy, value, titleFromHeading: spec.titleFromHeading === true }
+  const result = { hash: digest(canonical(value)), policy, value, titleFromHeading: spec.titleFromHeading === true }
+  if (evidence) candidatePolicies.set(result, evidence)
+  return result
+}
+
+function verifiedCandidatePolicy (current) {
+  const evidence = candidatePolicies.get(current)
+  if (!evidence || evidence.policy !== current.policy || current.value?.policy !== current.policy) return null
+  return digest(canonical(current.value)) === current.hash ? evidence : null
+}
+
+function withCandidatePolicy (current, policy) {
+  const value = { ...current.value, policy }
+  return { ...current, policy, value, hash: digest(canonical(value)) }
+}
+
+function candidateForPolicy (current, priorHash, historicalRoles) {
+  if (!current?.hash || !current.policy || !priorHash) return null
+  if (current.policy === priorHash) return current
+  const evidence = verifiedCandidatePolicy(current)
+  if (!evidence) return null
+  if (!evidence.hashes.has(priorHash)) {
+    // An immutable publication may carry its original roles even after a bot
+    // was deleted. Authenticate the complete legacy preimage and its policy.
+    const frozen = policyEvidence(historicalRoles)
+    if (!frozen || frozen.prior !== priorHash || frozen.policy !== current.policy) return null
+  }
+  return withCandidatePolicy(current, priorHash)
+}
+
+// Delivery markers commit to a candidate or its policy and hash together.
+// Rebuild only exact versions of the current value for those comparisons.
+function * legacyCandidateVersions (current) {
+  const evidence = verifiedCandidatePolicy(current)
+  if (!evidence) return
+  for (const policy of evidence.hashes) {
+    if (policy !== current.policy) yield { policy, hash: withCandidatePolicy(current, policy).hash }
+  }
+}
+
+function matchesCandidateHash (current, hash) {
+  if (!hash || !current?.hash) return false
+  if (current.hash === hash) return true
+  for (const version of legacyCandidateVersions(current)) {
+    if (version.hash === hash) return true
+  }
+  return false
 }
 
 function publicationDocument (body, metadata) {
@@ -51,4 +138,5 @@ function receiptMatches (receipt, intent, namespace, noteId) {
     canonical(meta.relations) === canonical(intent.relations))
 }
 
-module.exports = { canonical, digest, candidate, policyHash, publicPermission, publicationDocument, publicationMetadata, receiptMatches }
+module.exports = { canonical, digest, candidate, policyHash, legacyPolicyHash, candidateForPolicy, matchesCandidateHash,
+  legacyCandidateVersions, registerFeedbackBotHistory, publicPermission, publicationDocument, publicationMetadata, receiptMatches }

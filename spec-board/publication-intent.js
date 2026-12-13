@@ -1,7 +1,7 @@
 'use strict'
 
 const crypto = require('crypto')
-const { canonical, digest, publicationDocument, receiptMatches } = require('./publication-candidate')
+const { canonical, digest, candidateForPolicy, publicationDocument, receiptMatches } = require('./publication-candidate')
 
 async function migrate (db) {
   for (const [name, type] of [['candidate_hash', 'text'], ['policy_hash', 'text'], ['provider', 'text'], ['subject', 'text'], ['open_comment_ends', 'integer[]']]) {
@@ -65,12 +65,18 @@ async function createIntent (db, spec, candidate, approvals, identities, revisio
   const locked = await db.query('SELECT note_id FROM spec_board_state WHERE note_id=$1 FOR UPDATE', [spec.id])
   if (locked.rows.length !== 1) throw new Error('Publication state is required before authorizing a submission')
   const existing = await db.query(`SELECT i.* FROM spec_board_publication_intents i
-    WHERE note_id=$1 AND candidate_hash=$2 AND revision=$3 AND redacted_at IS NULL
+    WHERE note_id=$1 AND revision=$2 AND redacted_at IS NULL
+      AND (candidate_hash=$3 OR (policy_hash<>$4 AND (candidate - 'policy') = ($5::jsonb - 'policy')))
       AND NOT EXISTS (SELECT 1 FROM spec_board_governance_events e
-        WHERE e.action='publication-superseded' AND e.evidence->>'submission'=i.id::text)
-    ORDER BY created_at DESC LIMIT 2`, [spec.id, candidate.hash, revision])
-  if (existing.rows.length > 1) throw new Error('Publication candidate has ambiguous active submissions')
-  if (existing.rows.length) return existing.rows[0]
+        WHERE e.action='publication-superseded' AND e.evidence->>'submission'=i.id::text)`,
+  [spec.id, revision, candidate.hash, candidate.policy, canonical(candidate.value)])
+  if (existing.rows.some(row => row.candidate?.policy !== row.policy_hash || digest(canonical(row.candidate)) !== row.candidate_hash)) {
+    throw new Error('Stored publication candidate does not match its digest')
+  }
+  const matches = existing.rows.filter(row =>
+    candidateForPolicy(candidate, row.policy_hash, row.spec?.roles)?.hash === row.candidate_hash)
+  if (matches.length > 1) throw new Error('Publication candidate has ambiguous active submissions')
+  if (matches.length) return matches[0]
   const id = crypto.randomUUID()
   const relations = { supersedes: candidate.value.supersedes, dependsOn: candidate.value.dependsOn }
   const metadata = { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,

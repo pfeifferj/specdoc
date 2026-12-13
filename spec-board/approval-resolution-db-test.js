@@ -9,6 +9,7 @@ const { Readable } = require('node:stream')
 const { Pool } = require('pg')
 const { contentHash } = require('./editor-client')
 const { editorNoteEtag } = require('./editor-note-etag')
+const { canonical, digest } = require('./publication-candidate')
 
 const connectionString = process.env.AUDIT_TEST_DATABASE_URL
 if (!connectionString) throw new Error('Set AUDIT_TEST_DATABASE_URL to a PostgreSQL test database.')
@@ -52,6 +53,7 @@ async function main () {
       const target = sources.get(mutation.noteId).replace('Answer<<}', 'Answer<<}{>>%%resolved%%<<}')
       assert.equal(mutation.content, target)
       mutations.push(mutation)
+      if (interfere === 'offline-before-save') return Response.json({ error: 'Editor unavailable' }, { status: 503 })
       if (interfere === 'edit-before-save') await addComment(mutation.noteId)
       const before = await note(mutation.noteId)
       if (contentHash(before.content) !== mutation.expectedHash || editorNoteEtag(before) !== mutation.expectedETag) {
@@ -77,6 +79,7 @@ async function main () {
     fixture._compile(fs.readFileSync(file, 'utf8') + '\nObject.assign(module.exports, { ensureState, noteApprovalPost, recoverPendingApprovals });', file)
     const server = fixture.exports
     await server.ensureState()
+    await db.query("INSERT INTO spec_board_bots(name,namespaces) VALUES ('old-bot','team/specs')")
 
     async function create (id, content = original) {
       sources.set(id, content)
@@ -198,6 +201,55 @@ async function main () {
     await server.recoverPendingApprovals()
     assert.equal((await unconfirmed()).code, 409)
     assert.equal((await approvals('unconfirmed-title')).length, 0, 'a later row cannot supply the missing title attestation')
+
+    // Recreate the full-roles hashes that a previous board wrote before a restart.
+    async function queueLegacyApproval (id, editorState) {
+      roles['feedback-bot'] = 'old-bot'
+      interfere = editorState
+      const replay = await create(id)
+      assert.equal((await replay()).code, 503)
+      const policy = await server.reviewPolicy({ namespace: 'team/specs' }, true)
+      const oldHash = digest(canonical({ format: 1, roles: policy.roles,
+        approvers: policy.approvers.map(p => p.subject).sort(), authors: policy.authors.map(p => p.subject).sort() }))
+      const { rows: [{ operation }] } = await db.query('SELECT operation FROM spec_board_pending_approvals WHERE note_id=$1', [id])
+      operation.candidateMetadata.policy = oldHash
+      const frozenHash = content => digest(canonical({ ...operation.candidateMetadata, body: server.stripFrontmatter(content) }))
+      operation.beforeCandidate = frozenHash(original)
+      operation.receipt.policy_hash = oldHash
+      operation.receipt.candidate_hash = frozenHash(operation.mutation.content)
+      await db.query('UPDATE spec_board_pending_approvals SET operation=$1 WHERE note_id=$2', [operation, id])
+      interfere = null
+      return { replay, receipt: operation.receipt }
+    }
+    const pending = await queueLegacyApproval('pending-bot-change', 'offline-before-save')
+    roles['feedback-bot'] = 'new-bot'
+    const attempts = mutations.length
+    await server.recoverPendingApprovals()
+    const accepted = await pending.replay()
+    assert.equal(accepted.code, 200, JSON.stringify(accepted.body))
+    assert.equal(accepted.body.approvals, 1)
+    const [frozen] = await approvals('pending-bot-change')
+    assert.equal(frozen.policy_hash, pending.receipt.policy_hash)
+    assert.equal(frozen.candidate_hash, pending.receipt.candidate_hash)
+    assert.equal(mutations.length, attempts + 1, 'replay uses the recovered approval')
+
+    const unapplied = await queueLegacyApproval('pending-roster-change', 'offline-before-save')
+    const applied = await queueLegacyApproval('saved-roster-change', 'lose-response')
+    roles.approvers.push({ id: '202', login: 'second-reviewer' })
+    roles['approvals-required'] = 2
+    const beforeRecovery = mutations.length
+    await server.recoverPendingApprovals()
+    assert.equal((await unapplied.replay()).code, 409)
+    assert.equal((await note('pending-roster-change')).content, original)
+    assert.equal((await approvals('pending-roster-change')).length, 0)
+    const staleVote = await applied.replay()
+    assert.equal(staleVote.code, 200, JSON.stringify(staleVote.body))
+    assert.equal(staleVote.body.approvals, 0)
+    assert.deepEqual(staleVote.body.stale, ['reviewer'])
+    const [priorVote] = await approvals('saved-roster-change')
+    assert.equal(priorVote.policy_hash, applied.receipt.policy_hash)
+    assert.equal(priorVote.candidate_hash, applied.receipt.candidate_hash)
+    assert.equal(mutations.length, beforeRecovery, 'a changed roster cannot authorize another edit')
     console.log('Approval resolution, replay, conflict and recovery checks passed.')
   } finally {
     global.fetch = savedFetch

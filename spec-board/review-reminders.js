@@ -1,4 +1,5 @@
 const crypto = require('crypto')
+const { legacyCandidateVersions } = require('./publication-candidate')
 
 const fingerprint = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const subjectKey = value => String(value || '')
@@ -16,14 +17,20 @@ function pendingReviewers (review) {
   return roster.filter(login => !approved.has(login)).sort()
 }
 
-function reviewVersion (review) {
-  return fingerprint([review.namespace, review.candidateHash || review.contentHash, review.policyHash, review.required,
+function reviewVersion (review, candidateHash = review.candidateHash || review.contentHash, policyHash = review.policyHash) {
+  return fingerprint([review.namespace, candidateHash, policyHash, review.required,
     [...new Set((review.approvers || []).map(subjectKey))].sort()])
 }
 
+function legacyReviewVersions (review) {
+  const candidate = review.spec?.candidate
+  if (!candidate || candidate.hash !== review.candidateHash || candidate.policy !== review.policyHash) return []
+  return Array.from(legacyCandidateVersions(candidate), ({ hash, policy }) => reviewVersion(review, hash, policy))
+}
+
 function reminderCurrent (review, value) {
-  return value && value.kind === 'review-attention' && reviewVersion(review || {}) === value.reviewVersion &&
-    pendingReviewers(review).includes(subjectKey(value.reviewer))
+  return value && value.kind === 'review-attention' && pendingReviewers(review).includes(subjectKey(value.reviewer)) &&
+    (reviewVersion(review) === value.reviewVersion || legacyReviewVersions(review).includes(value.reviewVersion))
 }
 
 function createReviewReminders ({ db, withTx, loadReview, recipients, enqueue, delayHours = 24, batchLimit = 8 }) {
@@ -54,13 +61,25 @@ function createReviewReminders ({ db, withTx, loadReview, recipients, enqueue, d
     const review = await loadReview(noteId)
     if (!review || review.policyKnown !== true) return { queued: 0 }
     const version = reviewVersion(review)
+    const previous = legacyReviewVersions(review)
     await db.query(`UPDATE spec_board_review_reminders SET last_seen_at=now()
-      WHERE note_id=$1 AND version=$2 AND last_seen_at < now() - interval '1 day'`, [noteId, version])
+      WHERE note_id=$1 AND version=ANY($2::text[]) AND last_seen_at < now() - interval '1 day'`, [noteId, [version, ...previous]])
     const pending = pendingReviewers(review)
     if (!pending.length) return { queued: 0 }
-    await db.query(`INSERT INTO spec_board_review_reminders (note_id, reviewer, version)
-      SELECT $1, reviewer, $3 FROM unnest($2::text[]) AS reviewer
-      ON CONFLICT (note_id, reviewer, version) DO NOTHING`, [noteId, pending, version])
+    // Preserve each reviewer's waiting period, sent reminder and retry backoff
+    // when an older version differs only in the feedback bot's policy digest.
+    await db.query(`INSERT INTO spec_board_review_reminders AS r
+        (note_id, reviewer, version, first_seen_at, queued_at, last_attempt_at)
+      SELECT $1, p.reviewer, $3, COALESCE(min(old.first_seen_at), now()), max(old.queued_at), max(old.last_attempt_at)
+      FROM unnest($2::text[]) AS p(reviewer)
+      LEFT JOIN spec_board_review_reminders old ON old.note_id=$1 AND old.reviewer=p.reviewer AND old.version=ANY($4::text[])
+      GROUP BY p.reviewer
+      ON CONFLICT (note_id, reviewer, version) DO UPDATE SET
+        first_seen_at=least(r.first_seen_at, EXCLUDED.first_seen_at),
+        queued_at=greatest(r.queued_at, EXCLUDED.queued_at),
+        last_attempt_at=greatest(r.last_attempt_at, EXCLUDED.last_attempt_at)
+      WHERE EXCLUDED.first_seen_at < r.first_seen_at OR EXCLUDED.queued_at > COALESCE(r.queued_at, '-infinity')
+        OR EXCLUDED.last_attempt_at > COALESCE(r.last_attempt_at, '-infinity')`, [noteId, pending, version, previous])
     const { rows: due } = await db.query(`SELECT 1 FROM spec_board_review_reminders
       WHERE note_id=$1 AND version=$2 AND queued_at IS NULL AND reviewer=ANY($4::text[])
         AND first_seen_at <= now() - ($3 * interval '1 hour')

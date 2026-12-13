@@ -1,7 +1,7 @@
 'use strict'
 
 const { scanCritic, RESOLVED_MARK } = require('./critic-markup')
-const { canonical, digest } = require('./publication-candidate')
+const { canonical, digest, candidateForPolicy } = require('./publication-candidate')
 
 const marker = '{>>' + RESOLVED_MARK + '<<}'
 const titleMarkdown = require('markdown-it')()
@@ -32,7 +32,9 @@ function openCommentEnds (body) {
 }
 
 function matchesApproval (current, receipt) {
-  if (!current?.hash || !current.policy || !receipt?.candidate_hash || current.policy !== receipt.policy_hash) return false
+  if (!receipt?.candidate_hash) return false
+  current = candidateForPolicy(current, receipt.policy_hash)
+  if (!current) return false
   if (current.hash === receipt.candidate_hash) return true
 
   const body = current.value?.body
@@ -71,9 +73,11 @@ function matchesApproval (current, receipt) {
   return expected.length === ends.length && expected.every((end, i) => end === ends[i])
 }
 
-function matchesReviewedCandidate (current, original, originalHash) {
-  if (!current?.hash || !current.policy || original?.policy !== current.policy || typeof original.body !== 'string') return false
+function matchesReviewedCandidate (current, original, originalHash, historicalRoles) {
+  if (typeof original?.body !== 'string') return false
   if (digest(canonical(original)) !== originalHash) return false
+  current = candidateForPolicy(current, original.policy, historicalRoles)
+  if (!current) return false
   if (current.hash === originalHash) return true
   return matchesApproval(current, { candidate_hash: originalHash, policy_hash: original.policy, open_comment_ends: openCommentEnds(original.body) })
 }

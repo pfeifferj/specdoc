@@ -530,6 +530,32 @@ function countApprovals (spec, suspended) {
   spec.missingApprovers = missing.map(entry => entry.login)
   spec.missingApproverSubjects = missing.map(entry => entry.subject)
   spec.approvedBy = receipts.map(row => row.label)
+  return receipts
+}
+
+function approvalCountEvent (spec, previousCount, receipts, previousSpec) {
+  if (spec.approvals <= previousCount) return null
+  const roster = new Set(spec.approverPrincipals.map(entry => entry.subject))
+  const eligible = receipts.filter(row => roster.has(row.subject) && !row.notified_hash)
+  if (!eligible.length) return null
+  const fields = { approvals: spec.approvals, required: spec.required, url: spec.url, namespace: spec.namespace }
+  // The last board read includes stale votes. A new approval replaces its
+  // snapshot row. Seeing the same row count again does not mean a vote was cast.
+  const hasId = row => Number.isSafeInteger(row.id)
+  const previousReceipts = previousSpec?.approvalReceipts
+  if (previousReceipts?.every(hasId) && eligible.every(hasId)) {
+    const seen = new Map(previousReceipts.map(row => [row.id, row.subject]))
+    if (eligible.some(row => seen.get(row.id) !== row.subject)) {
+      return digestEvent('approval', `Approval on "${spec.title}" (${spec.approvals}/${spec.required}): ${spec.url}`, fields)
+    }
+    if (!previousSpec.rolesUnknown && previousSpec.approvals === previousCount) return null
+  }
+  // An incomplete read or failed state write leaves the increase ambiguous.
+  // A vote cast before a bot was configured has the same hash as a fresh vote.
+  const prior = publicationCandidate.legacyPolicyHash(spec.roles)
+  if (!eligible.some(row => row.policy_hash === prior || row.policy_hash === spec.candidate.policy)) return null
+  const total = spec.approvals === 1 ? '1 approval now counts' : `${spec.approvals} approvals now count`
+  return digestEvent('activity', `${total} for "${spec.title}" (${spec.required} required). ${spec.url}`, fields)
 }
 
 function quorumMet (spec) {
@@ -1386,7 +1412,7 @@ async function loadSnapshots () {
 // Original approval receipts, grouped by note in click order.
 async function loadApprovals (noteIds, db = pool) {
   const scope = noteIds ? ' AND note_id=ANY($1::text[])' : ''
-  const { rows } = await db.query(`SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject, open_comment_ends
+  const { rows } = await db.query(`SELECT note_id, label, hash, candidate_hash, policy_hash, provider, subject, open_comment_ends, id
     FROM spec_board_snapshots WHERE kind = 'approval'${scope} ORDER BY id`, noteIds ? [noteIds] : [])
   const map = new Map()
   for (const r of rows) {
@@ -1582,10 +1608,14 @@ async function settleApproval (lease, operation, roles) {
     try {
       await checkApprovalSource(db, source, mutation.namespace, event.actor, roles)
       if (await approvalRound(db, noteId) !== operation.round) throw approvalError(409, 'This approval round has ended.')
-      if (!saved && (source.etag !== mutation.expectedETag || source.spec.candidate.hash !== operation.beforeCandidate)) {
-        throw approvalError(409, 'The spec changed. Review the current text before approving.')
+      if (saved) {
+        receipt = confirmedApprovalReceipt(operation, saved, source)
+      } else {
+        const before = publicationCandidate.candidateForPolicy(source.spec.candidate, operation.receipt.policy_hash)
+        if (source.etag !== mutation.expectedETag || !before || before.hash !== operation.beforeCandidate) {
+          throw approvalError(409, 'The spec changed. Review the current text before approving.')
+        }
       }
-      if (saved) receipt = confirmedApprovalReceipt(operation, saved, source)
     } catch (e) {
       if (![403, 404, 409].includes(e.status)) throw e
       error = e
@@ -1834,14 +1864,14 @@ async function notifyStaleApprovals (spec, rows) {
   if ((!mailer && !WEBHOOK_URL) || !settled(spec)) return
   const hash = spec.candidate.hash
   for (const r of rows) {
-    if (r.kind !== 'approval' || matchesApproval(spec.candidate, r) || r.notified_hash === hash) continue
+    if (r.kind !== 'approval' || matchesApproval(spec.candidate, r) || publicationCandidate.matchesCandidateHash(spec.candidate, r.notified_hash)) continue
     const link = changesUrl(spec.id, `?from=approval:${encodeURIComponent(r.label)}`)
     const line = `"${spec.title}" changed since ${r.label}'s approval: ${link || spec.url}`
     try {
       const u = spec.approverUsers && spec.approverUsers.get(r.subject)
       const queued = await withTx(async client => {
         const { rows: current } = await client.query('SELECT hash, notified_hash FROM spec_board_snapshots WHERE id = $1 FOR UPDATE', [r.id])
-        if (!current.length || current[0].hash !== r.hash || current[0].notified_hash === hash) return false
+        if (!current.length || current[0].hash !== r.hash || publicationCandidate.matchesCandidateHash(spec.candidate, current[0].notified_hash)) return false
         if (u) await enqueueEmails(spec, [digestEvent('approval-stale', line, { url: link || spec.url, noteUrl: spec.url, namespace: spec.namespace })], u.id, client)
         await client.query('UPDATE spec_board_snapshots SET notified_hash = $1 WHERE id = $2', [hash, r.id])
         return true
@@ -2482,6 +2512,23 @@ async function readNamespaceRoles (ns, request = gh) {
 
 // Protected repository policy supplies immutable approver and author identities.
 const rolesCache = new Map()
+
+// Old receipts include the feedback bot in the policy digest. These names
+// supply possible inputs to that digest, never approval or policy by themselves.
+async function legacyFeedbackBotNames (namespace, db = pool) {
+  const { rows } = await db.query(`SELECT name FROM spec_board_bots
+      WHERE $1 = ANY(regexp_split_to_array(trim(namespaces), '[[:space:]]*,[[:space:]]*'))
+    UNION
+    SELECT evidence->>'name' FROM spec_board_governance_events
+      WHERE note_id='@bots' AND action='bot-configured' AND jsonb_typeof(evidence->'name')='string'
+        AND jsonb_typeof(evidence->'namespaces')='array' AND (evidence->'namespaces') ? $1
+    UNION
+    SELECT spec #>> '{roles,feedback-bot}' AS name FROM spec_board_publication_intents
+      WHERE namespace=$1 AND redacted_at IS NULL
+        AND jsonb_typeof(spec #> '{roles,feedback-bot}')='string'`, [namespace])
+  return rows.map(row => row.name)
+}
+
 // cacheOnly: page renders never block on a live GitHub fetch; the poller
 // keeps the cache warm and a cold entry just renders without role data.
 async function namespaceRoles (ns, cacheOnly, refresh = false) {
@@ -2505,7 +2552,19 @@ async function namespaceRoles (ns, cacheOnly, refresh = false) {
       }
     }
   }
-  rolesCache.set(ns, { roles, at: Date.now(), successAt: Date.now(), failed: false })
+  let history = cached?.history
+  if (governance(roles)) {
+    if (!history || Date.now() - history.at >= ROLES_TTL_MS) {
+      try {
+        history = { names: await legacyFeedbackBotNames(ns), at: Date.now() }
+      } catch (error) {
+        // Hashes for new votes and the current configured bot need no history.
+        console.error('Approval policy history unavailable:', error.message)
+      }
+    }
+    publicationCandidate.registerFeedbackBotHistory(roles, history?.names || [])
+  }
+  rolesCache.set(ns, { roles, at: Date.now(), successAt: Date.now(), failed: false, history })
   return roles
 }
 
@@ -2886,10 +2945,12 @@ async function matchesPublishedCandidate (spec, state, db = pool) {
   const hash = state.published_candidate_hash
   if (!hash) return false
   if (spec.candidate.hash === hash) return true
-  const { rows } = await db.query(`SELECT candidate FROM spec_board_publication_intents
+  const { rows } = await db.query(`SELECT candidate,policy_hash,spec->'roles' AS roles FROM spec_board_publication_intents
     WHERE note_id=$1 AND namespace=$2 AND candidate_hash=$3 AND pr_number IN ($4,$5)
       AND redacted_at IS NULL LIMIT 1`, [spec.id, spec.namespace, hash, state.pr_number, state.revision_pr])
-  return rows.length > 0 && matchesReviewedCandidate(spec.candidate, rows[0].candidate, hash)
+  const [stored] = rows
+  return !!stored && stored.candidate?.policy === stored.policy_hash &&
+    matchesReviewedCandidate(spec.candidate, stored.candidate, hash, stored.roles)
 }
 
 async function assertDirectPrerequisites (db, current) {
@@ -2963,7 +3024,7 @@ async function authorizePublication (spec, prev, revision = null, replacement = 
           AND NOT EXISTS (SELECT 1 FROM spec_board_governance_events e
             WHERE e.action='publication-superseded' AND e.evidence->>'submission'=i.id::text) FOR SHARE`, [replacement.id])
       if (!active || active.note_id !== spec.id || active.namespace !== spec.namespace || active.pr_number !== state.pr_number ||
-          matchesReviewedCandidate(current.candidate, active.candidate, active.candidate_hash)) throw new Error('A changed candidate and active unmerged submission are required')
+          matchesReviewedCandidate(current.candidate, active.candidate, active.candidate_hash, active.spec?.roles)) throw new Error('A changed candidate and active unmerged submission are required')
       replacement = active
     }
     const claim = await claimPublication(client, spec.id, assertWorkAllowed)
@@ -3056,8 +3117,10 @@ async function authorizePublicationMerge (intent, evidence, reviewStore) {
       [current.approvalReceipts.map(row => row.subject).filter(Boolean)])).rows.map(row => row.subject))
     current.approvalReceipts = current.approvalReceipts.filter(row => !suspended.has(row.subject))
     applyRoles(current, roles)
-    if (!canPublish(current) || current.openDiscussions !== 0 || !matchesReviewedCandidate(current.candidate, stored.candidate, stored.candidate_hash) ||
-        current.candidate.policy !== intent.policy_hash) throw new Error('Current candidate, governance, approval quorum and resolved discussion are required for merging')
+    if (!canPublish(current) || current.openDiscussions !== 0 || stored.candidate?.policy !== stored.policy_hash ||
+        !matchesReviewedCandidate(current.candidate, stored.candidate, stored.candidate_hash, stored.spec?.roles)) {
+      throw new Error('Current candidate, governance, approval quorum and resolved discussion are required for merging')
+    }
     await assertDirectPrerequisites(client, current)
     if (evidence) {
       assertWorkAllowed()
@@ -4872,6 +4935,7 @@ async function pollTick () {
   let corpus = null
   const reviewCorpus = async () => (corpus ||= reviewLookup(await currentVisibleSpecs(specs), state))
   const snapshots = await loadSnapshots()
+  const previousSpecs = new Map(snapshot.specs.map(spec => [spec.id, spec]))
   if (githubEnabled && SETTINGS_ENABLED) {
     await feedback.tick({ specs, state, bots, modelCall: feedbackModelCall }).catch(e => console.error('feedback:', e.message))
     beat()
@@ -4928,7 +4992,7 @@ async function pollTick () {
       }
       // Stale receipts remain evidence but cannot contribute to quorum.
       spec.approvalReceipts = snaps.filter(row => row.kind === 'approval')
-      countApprovals(spec)
+      const validApprovals = countApprovals(spec)
       spec.staleApprovals = snaps.filter(r => r.kind === 'approval' && !matchesApproval(spec.candidate, r)).map(r => r.label)
       if (prev && spec.admitted) await notifyStaleApprovals(spec, snaps)
       if (!prev) {
@@ -4962,10 +5026,8 @@ async function pollTick () {
         }
         msgs.push(...discussionEvents(prev.discussion_hashes, discussion, spec))
       }
-      if (spec.approvers.length && spec.approvals > (prev.approvals || 0)) {
-        msgs.push(digestEvent('approval', `Approval on "${spec.title}" (${spec.approvals}/${spec.required}): ${spec.url}`,
-          { approvals: spec.approvals, required: spec.required, url: spec.url, namespace: spec.namespace }))
-      }
+      const approval = approvalCountEvent(spec, prev.approvals || 0, validApprovals, previousSpecs.get(spec.id))
+      if (approval) msgs.push(approval)
       // Recover uncertain writes only through their durable submission identity.
       const pendingPublication = !prev.pr_number && githubEnabled && spec.validNamespace ? await recoverSubmittedPublication(spec) : null
       let publicationGeneration = null
@@ -6778,7 +6840,7 @@ async function authorizeMap (namespace, sources, destination, who, projection = 
   if (who && !isAdmin(who)) throw new Error('Recent administrator authentication required')
   return authorizeBoardArtifact(namespace, sources, who, 'map', (current, state) => {
     if (projection && !current.some(source => source.id === projection.spec.id &&
-      matchesReviewedCandidate(source.candidate, projection.spec.candidate?.value, projection.spec.candidate?.hash))) throw new Error('Publication map candidate changed')
+      matchesReviewedCandidate(source.candidate, projection.spec.candidate?.value, projection.spec.candidate?.hash, projection.spec.roles))) throw new Error('Publication map candidate changed')
     const document = projection ? namespaceMapDoc(current, state, projection.spec, projection.number) : mermaidMap(specGraph(current, state), namespace)
     require('./sensitive-content').assertNoCredentials(document)
     return { ...destination, document, documentHash: publishedHash(document) }
@@ -8000,5 +8062,6 @@ if (require.main === module) {
     pendingReviewSource, pendingReviewRecipients, retractApprovalRecord, endApprovalRound, proposalMatches, proposalSummaryHtml,
     reviewStore, authorizePublication, publishReviewedSpec, summaryBaseline })
   module.exports.automationSnapshot = automationSnapshot
+  module.exports.approvalCountEvent = approvalCountEvent
   module.exports.withDirectDependencies = withDirectDependencies
 }

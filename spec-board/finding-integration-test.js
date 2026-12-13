@@ -64,6 +64,7 @@ function fixture ({ notes = new Map(), receipts = new Map(), rows = new Map() } 
     const fixtureState = module.fixtureState;
     pool.connect = async () => ({query: async () => ({rows:[{locked:true}]}),release:()=>{},on:()=>{},removeListener:()=>{}});
     loadBots = async () => [];
+    legacyFeedbackBotNames = async () => [];
     reviewDeliveryStore.read = async (noteId, botName) => fixtureState.copy(fixtureState.rows.get(fixtureState.key(noteId, botName))) || null;
     reviewDeliveryStore.saveNew = fixtureState.saveNew;
     reviewDeliveryStore.update = async (noteId, botName, hash, runId, delivery) => {

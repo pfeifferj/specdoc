@@ -47,8 +47,9 @@ function assertPr (pr, intent) {
 }
 
 function assertAuthorization (current, intent) {
-  if (!current || current.authorized !== true || !matchesReviewedCandidate(current.candidate, intent.candidate, intent.candidate_hash) ||
-      current.candidate.policy !== intent.policy_hash || policyHash(current.roles) !== intent.policy_hash) {
+  if (!current || current.authorized !== true || current.candidate?.policy !== policyHash(current.roles) ||
+      intent.candidate?.policy !== intent.policy_hash ||
+      !matchesReviewedCandidate(current.candidate, intent.candidate, intent.candidate_hash, intent.spec?.roles)) {
     throw new Error('Publication approval or policy changed before merge')
   }
   return mergePolicy(current.roles)

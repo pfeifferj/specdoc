@@ -2,21 +2,30 @@
 
 const assert = require('node:assert/strict')
 const { test } = require('node:test')
-const { candidate, digest, publicationDocument } = require('./publication-candidate')
+const { canonical, candidate, digest, publicationDocument } = require('./publication-candidate')
+const { governance } = require('./security-identities')
 const { mergePolicy, createPublicationAutoMerge } = require('./publication-auto-merge')
 
-function fixture (change = {}, reviewedBody = 'Reviewed body.') {
+function fixture (change = {}, reviewedBody = 'Reviewed body.', historicalRoles = null) {
   const base = 'a'.repeat(40), head = 'b'.repeat(40), tree = 'c'.repeat(40), directory = 'd'.repeat(40), blob = 'e'.repeat(40)
   const roles = change.roles || { approvers: ['42'], authors: ['42'], 'approvals-required': 1,
     'auto-merge': { method: 'merge', checks: [{ name: 'validate', 'app-id': 15368 }] } }
   const spec = { id: 'note', namespace: 'team/specs', title: 'A requirement', permission: 'editable', ownerSubject: '42', roles }
-  const value = candidate(spec, reviewedBody)
+  const current = candidate(spec, reviewedBody)
+  let value = current
+  if (historicalRoles) {
+    const { approvers, authors } = governance(historicalRoles)
+    const policy = digest(canonical({ format: 1, roles: historicalRoles,
+      approvers: approvers.map(p => p.subject).sort(), authors: authors.map(p => p.subject).sort() }))
+    const frozen = { ...current.value, policy }
+    value = { policy, value: frozen, hash: digest(canonical(frozen)) }
+  }
   const id = '11111111-2222-4333-8444-555555555555'
   const relations = { supersedes: null, dependsOn: [] }
   const document = publicationDocument('Reviewed body.', { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,
     candidate: value.hash, bodyHash: digest('Reviewed body.'), relations })
   const intent = { id, note_id: spec.id, namespace: spec.namespace, candidate: value.value, candidate_hash: value.hash, policy_hash: value.policy,
-    document, document_hash: digest(document), relations, path: 'specs/001-requirement.md', base_sha: base,
+    document, document_hash: digest(document), spec: { ...spec, roles: historicalRoles || roles }, relations, path: 'specs/001-requirement.md', base_sha: base,
     branch: 'specdoc/note-submission', base_branch: 'main', pr_number: 3 }
   const pr = { number: 3, state: 'open', draft: false, mergeable: true, mergeable_state: 'clean',
     body: `<!-- specdoc-intent:${id};candidate:${value.hash};note:note -->`,
@@ -25,7 +34,7 @@ function fixture (change = {}, reviewedBody = 'Reviewed body.') {
   const calls = [], authorizations = [], extras = []
   const comparison = { merge_base_commit: { sha: base }, status: 'ahead', total_commits: 1, commits: [{ sha: head }], files: [{ filename: intent.path, sha: blob, status: 'added' }] }
   const check = { id: 9, name: 'validate', head_sha: head, app: { id: 15368 }, status: 'completed', conclusion: 'success' }
-  const state = { intent, pr, roles, candidate: value, authorized: true, extras, comparison, checks: [check], document,
+  const state = { intent, pr, roles, candidate: current, authorized: true, extras, comparison, checks: [check], document,
     mode: '100644', treeTruncated: false, currentBase: base, putError: null, putCount: 0, readCount: 0, lockCount: 0,
     receipt: { body: document, state: 'merged', commit: 'f'.repeat(40), namespace: spec.namespace, base: 'main', number: 3, path: intent.path }, ...change }
   const gh = async (method, path, body) => {
@@ -132,6 +141,31 @@ test('closing a reviewed inline comment keeps the original publication eligible 
   replied.state.candidate = candidate(replied.spec, reviewedBody + '{>>@bob: Changed the wording<<}{>>%%resolved%%<<}')
   await assert.rejects(replied.merge(), /approval or policy changed/)
   assert.equal(replied.state.putCount, 0)
+})
+
+test('merges a frozen publication after a feedback bot rename and rechecks live governance', async () => {
+  const roles = { ...fixture().state.roles, 'feedback-bot': 'current-bot' }
+  const previous = { ...roles, 'feedback-bot': 'old-bot' }
+  const source = 'Reviewed body.'
+  const allowed = fixture({ roles }, source, previous)
+  assert.notEqual(allowed.state.candidate.policy, allowed.state.intent.policy_hash)
+  const frozen = structuredClone(allowed.state.intent)
+  assert.equal((await allowed.merge()).state, 'merged')
+  assert.deepEqual(allowed.state.intent, frozen)
+
+  for (const changed of [{ ...previous, approvers: ['999'] }, { ...previous, 'specs-dir': 'other' },
+    { ...previous, 'auto-merge': { ...previous['auto-merge'], method: 'squash' } }]) {
+    const denied = fixture({ roles }, source, changed)
+    await assert.rejects(denied.merge(), /approval or policy changed/)
+    assert.equal(denied.state.putCount, 0)
+  }
+  const race = fixture({ roles }, source, previous)
+  race.state.onLock = () => { race.state.roles = { ...roles, authors: ['11'] } }
+  await assert.rejects(race.merge(), /approval or policy changed/)
+  assert.equal(race.state.putCount, 0)
+  const tampered = fixture({ roles }, source, previous)
+  tampered.state.intent.policy_hash = tampered.state.candidate.policy
+  await assert.rejects(tampered.merge(), /approval or policy changed/)
 })
 
 test('disabled projects make no GitHub requests and redacted intents cannot run', async () => {

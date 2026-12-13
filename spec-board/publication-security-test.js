@@ -1,9 +1,9 @@
 const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 process.env.NAMESPACES = 'team/specs,other/specs'
-const { specsFromRows, applyRoles, countApprovals, canPublish, recordedApprovals, supersessionTarget, specGraph, automationSnapshot } = require('./server')
+const { specsFromRows, applyRoles, countApprovals, approvalCountEvent, canPublish, recordedApprovals, supersessionTarget, specGraph, automationSnapshot } = require('./server')
 const { governance, authorized } = require('./security-identities')
-const { digest, publicationDocument, publicationMetadata, receiptMatches } = require('./publication-candidate')
+const { canonical, digest, publicationDocument, publicationMetadata, receiptMatches, registerFeedbackBotHistory } = require('./publication-candidate')
 
 const roles = { approvers: [{ id: '42', login: 'reviewer' }], authors: [{ id: '10', login: 'writer' }], 'approvals-required': 1 }
 const content = (fields = '', body = 'Reviewed requirement.') => `---\ntags: [spec, approved]\nnamespace: team/specs\n${fields}---\n${body}`
@@ -19,6 +19,39 @@ const approve = s => {
 
 const approved = approve(spec())
 assert.equal(canPublish(approved), true)
+{
+  const roles = { authors: ['10'], approvers: ['42', '43'], 'approvals-required': 2, 'feedback-bot': 'current' }
+  registerFeedbackBotHistory(roles, ['previous'])
+  const note = spec(undefined, undefined, roles)
+  let nextId = 1
+  const vote = (subject, policy) => ({ id: nextId++, provider: 'github', subject, policy_hash: policy,
+    candidate_hash: digest(canonical({ ...note.candidate.value, policy })) })
+  const oldPolicy = bot => digest(canonical({ format: 1, roles: { ...roles, 'feedback-bot': bot },
+    authors: roles.authors, approvers: roles.approvers }))
+  const recovered = vote('42', oldPolicy('previous'))
+  const current = vote('43', note.candidate.policy)
+  const event = (previous, receipts, seen, seenCount = previous) => {
+    note.approvalReceipts = receipts
+    return approvalCountEvent(note, previous, countApprovals(note), seen && { approvals: seenCount, approvalReceipts: seen })
+  }
+  assert.equal(event(0, [recovered]), null, 'recovering an old vote alone is silent')
+  assert.equal(event(0, [recovered, vote('99', note.candidate.policy)]), null, 'only current approvers can trigger the notice')
+  const withoutBot = { ...roles }
+  delete withoutBot['feedback-bot']
+  const beforeBot = vote('42', digest(canonical({ format: 1, roles: withoutBot, authors: roles.authors, approvers: roles.approvers })))
+  assert.equal(beforeBot.policy_hash, current.policy_hash)
+  assert.equal(event(0, [beforeBot], [beforeBot]), null, 'the snapshot already contained the pre-bot vote')
+  assert.equal(event(0, [current], [current], 1).kind, 'activity', 'a count read before the last state write committed still gets a truthful update')
+  assert.equal(event(0, [{ ...beforeBot, notified_hash: 'previously-stale' }]), null, 'a previously notified stale vote stays silent')
+  assert.match(event(0, [beforeBot]).line, /^1 approval now counts/)
+  assert.equal(event(0, [beforeBot], [{ ...beforeBot, id: undefined }]).kind, 'activity', 'an incomplete prior view cannot establish a new vote')
+  assert.equal(event(0, [vote('42', oldPolicy('current'))], []).kind, 'approval', 'an approval inserted since the prior read is new')
+  assert.equal(event(0, [recovered, current], [recovered]).kind, 'approval', 'a fresh approval can arrive alongside a recovered vote')
+  const mixed = event(1, [recovered, current])
+  assert.equal(mixed.kind, 'activity', 'the previous total cannot identify which vote started counting')
+  assert.match(mixed.line, /2 approvals now count/)
+  assert.equal(event(2, [recovered, current]), null, 'the next poll stays quiet')
+}
 for (const policy of [null, undefined, {}, { approvers: ['reviewer'] }, { approvers: ['42'], 'approvals-required': 2 }, { approvers: ['42'], 'approvals-required': '0' }]) {
   assert.equal(canPublish(approve(applyRoles(spec(), policy))), false, 'invalid or absent governance is not approval-free publication')
 }

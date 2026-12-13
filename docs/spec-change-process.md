@@ -37,14 +37,15 @@ are the accounts in `BOARD_ADMIN_IDS` that signed in within the last hour.
 
 a note's candidate is a SHA-256 over its note id, project, title, owner
 account, area, kind, relations, visibility, body with review markup, and a
-hash of the project's `roles.yml`. moving a note from `in-review` to
-`approved` keeps every vote because the status tags and `approved-by` list
-are outside the candidate.
+hash of the settings in the project's `roles.yml` except `feedback-bot`.
+moving a note from `in-review` to `approved` keeps every vote because
+the status tags and `approved-by` list are outside the candidate.
 
 a reviewer keeps their vote if the only edits close inline threads that were
 open when they approved. adding or editing a message, changing a relation
-or editing `roles.yml` requires fresh approval. older votes stay on record.
-the board counts only votes bound to a candidate, policy and reviewer account.
+or changing a covered project setting requires fresh approval. older votes
+stay on record. the board counts only votes bound to a candidate, policy and
+reviewer account.
 
 the editor signs the approver's github account id and the hash of the saved
 note. the board checks that hash under lock. if approval closes inline

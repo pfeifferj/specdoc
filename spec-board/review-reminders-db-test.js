@@ -1,6 +1,7 @@
 const assert = require('assert/strict')
 const crypto = require('crypto')
 const { Pool } = require('pg')
+const { candidate, canonical, digest, registerFeedbackBotHistory } = require('./publication-candidate')
 const { createReviewReminders, reviewVersion } = require('./review-reminders')
 
 const connectionString = process.env.REVIEW_TEST_DATABASE_URL
@@ -151,6 +152,49 @@ async function main () {
     await pool.query('DELETE FROM "Notes" WHERE shortid=\'three\'')
     assert.equal(await service.cleanup(), 1, 'deleted notes lose reminder records on the next cleanup')
     assert.equal((await pool.query('SELECT * FROM spec_board_review_reminders')).rowCount, 0)
+
+    const roles = { approvers: ['101', '102', '103'], authors: ['10'], 'feedback-bot': 'new' }
+    const spec = { id: 'one', namespace: 'team/specs', ownerSubject: '10', permission: 'editable', title: 'Upgrade' }
+    const setReview = (body, policy) => {
+      registerFeedbackBotHistory(policy, ['old'])
+      const current = candidate({ ...spec, roles: policy }, body)
+      review = { ...review, ...spec, approved: [], approvers: roles.approvers, spec: { ...spec, candidate: current },
+        candidateHash: current.hash, policyHash: current.policy }
+    }
+    setReview('Original body.', roles)
+    const oldPolicy = digest(canonical({ format: 1, roles: { ...roles, 'feedback-bot': 'old' },
+      approvers: roles.approvers, authors: roles.authors }))
+    const oldHash = digest(canonical({ ...review.spec.candidate.value, policy: oldPolicy }))
+    const previous = reviewVersion({ ...review, candidateHash: oldHash, policyHash: oldPolicy })
+    await pool.query(`INSERT INTO spec_board_review_reminders (note_id,reviewer,version,first_seen_at,queued_at,last_attempt_at)
+      VALUES ('one','101',$1,now()-interval '2 days',now()-interval '12 hours',NULL), ('one','102',$1,now()-interval '2 days',NULL,NULL),
+        ('one','103',$1,now()-interval '2 days',NULL,now())`, [previous])
+    await pool.query(`INSERT INTO spec_board_review_reminders (note_id,reviewer,version)
+      VALUES ('one','101',$1)`, [reviewVersion(review)])
+    const legacyEvent = { note_id: 'one', event: { kind: 'review-attention', reviewer: '101', reviewVersion: previous } }
+    assert.deepEqual(await service.filter([legacyEvent]), [legacyEvent], 'an already queued reminder survives a bot change')
+    const before = (await pool.query('SELECT count(*)::integer AS n FROM outbox')).rows[0].n
+    const resumed = await Promise.all([service.observe('one'), service.observe('one')])
+    assert.equal(resumed.reduce((sum, result) => sum + result.queued, 0), 1, 'only the previously due reviewer is queued')
+    assert.equal((await pool.query('SELECT count(*)::integer AS n FROM outbox')).rows[0].n, before + 1)
+    const { rows: preserved } = await pool.query(`SELECT cur.reviewer, cur.first_seen_at=old.first_seen_at AS waited,
+      cur.queued_at IS NOT NULL AS queued, (old.queued_at IS NULL OR old.queued_at=cur.queued_at)
+        AND (old.last_attempt_at IS NULL OR old.last_attempt_at=cur.last_attempt_at) AS retained
+      FROM spec_board_review_reminders cur JOIN spec_board_review_reminders old
+      USING (note_id,reviewer) WHERE cur.version=$1 AND old.version=$2 ORDER BY cur.reviewer`, [reviewVersion(review), previous])
+    assert.deepEqual(preserved, [
+      { reviewer: '101', waited: true, queued: true, retained: true },
+      { reviewer: '102', waited: true, queued: true, retained: true },
+      { reviewer: '103', waited: true, queued: false, retained: true }
+    ])
+    for (const [body, policy] of [['Edited body.', roles], ['Original body.', { ...roles, authors: ['10', '11'] }]]) {
+      setReview(body, policy)
+      assert.deepEqual(await service.filter([legacyEvent]), [], 'edits and protected policy changes invalidate queued reminders')
+      assert.deepEqual(await service.observe('one'), { queued: 0 }, 'a genuinely changed review gets a new waiting period')
+      const { rows } = await pool.query(`SELECT 1 FROM spec_board_review_reminders WHERE version=$1
+        AND (queued_at IS NOT NULL OR first_seen_at < now()-interval '1 hour')`, [reviewVersion(review)])
+      assert.equal(rows.length, 0)
+    }
     console.log('review reminder persistence: delay, concurrent claims, stale delivery and atomic outbox passed')
   } finally {
     if (pool) await pool.end()

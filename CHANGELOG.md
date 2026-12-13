@@ -4,6 +4,12 @@
 
 ### changes
 
+- Switching the project's `feedback-bot` preserves votes on the same spec.
+  After an upgrade, the board counts a stale vote again if it can verify
+  that only the bot changed, using the previous bot name if one was set.
+  If that restores quorum, the board can open the publication PR and merge
+  it when configured auto-merge checks pass. Changes to other settings in
+  `roles.yml`, including approvers and quorum, still need fresh approval.
 - Spec maps show direct prerequisites. Before publication, the board flags
   a `depends-on` entry already covered by another listed prerequisite.
 - Opening a Discussion thread on a ready spec moves it to **In review**, just
