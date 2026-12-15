@@ -36,7 +36,7 @@ function parseTrait (meta, body = '') {
     description: typeof description === 'string' ? description : '',
     when: typeof when === 'string' ? when : ''
   }
-  const invalid = error => ({ ...trait, error, frontmatter: '' })
+  const invalid = error => Object.assign({}, trait, { error, frontmatter: '' })
   if (!traitPath(title)) return invalid('use a lowercase kebab-case title of up to 252 characters, excluding readme, spec and audit')
   if (!singleLine(description)) return invalid('give the trait a one-line description')
   if (!singleLine(when)) return invalid('describe when the trait applies on one line in the when field')
@@ -60,7 +60,7 @@ function parseTrait (meta, body = '') {
     lines.push('check:', '  test: ' + JSON.stringify(check.test), '  covers: ' + JSON.stringify(check.covers))
   }
   if (body && !orderedSections(body)) return invalid('use only the optional headings ## Why, ## Pattern and ## Exceptions, in that order')
-  return { ...trait, error: null, frontmatter: lines.join('\n') + '\n---\n\n' }
+  return Object.assign({}, trait, { error: null, frontmatter: lines.join('\n') + '\n---\n\n' })
 }
 
 function traitDocument (trait, body = '') {
