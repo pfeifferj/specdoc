@@ -86,7 +86,7 @@ note text cannot enable or change this policy.
 | `SMTP_USER`, `SMTP_PASS` | unset | omit for an unauthenticated relay |
 | `SMTP_FROM` | `specdoc@localhost` | no-reply sender |
 | `EMAIL_DEBOUNCE_MINUTES` | `30` | quiet period per recipient; each event resets it, and a burst collapses into one message |
-| `REVIEW_REMINDER_HOURS` | `24` | wait after first observing a pending review version before reminding its remaining approvers; `0` disables reminders; accepts fractions up to 8760 |
+| `REVIEW_REMINDER_HOURS` | `24` | delay in hours for [review reminders](spec-lifecycle.md#notifications). accepts fractions up to 8760. `0` disables reminders. |
 | `EMAIL_ORG_NAME` | `SpecDoc` | sender identity in the mail footer |
 | `EMAIL_POSTAL_ADDRESS` | empty | postal address in the footer, which bulk-mail rules expect |
 | `PRIVACY_URL` | the board's `/privacy` | override for the data-handling notice linked from mail |

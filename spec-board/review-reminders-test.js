@@ -7,7 +7,13 @@ const review = { id: 'note', namespace: 'team/specs', public: true, policyKnown:
 assert.deepEqual(pendingReviewers(review), ['101', '102'])
 assert.deepEqual(pendingReviewers({ ...review, approved: ['101'] }), [])
 assert.deepEqual(pendingReviewers({ ...review, required: 2, approved: ['101'] }), ['102'])
-assert.deepEqual(pendingReviewers({ ...review, status: 'approved' }), ['101', '102'])
+assert.deepEqual(pendingReviewers({ ...review, status: 'ready-for-review', publication: { state: 'merged' } }),
+  ['101', '102'], 'a new review of a published spec can still need votes')
+assert.deepEqual(pendingReviewers({ ...review, status: 'approved' }), [], 'stale votes do not reopen review')
+assert.deepEqual(pendingReviewers({ ...review, ownerSubject: '101', approvers: [101, 102], required: 2 }),
+  ['102'], 'exclude the owner from reminders without shrinking the quorum roster')
+assert.deepEqual(pendingReviewers({ ...review, ownerSubject: '101', approved: ['101'] }), [],
+  'an existing owner vote still counts toward quorum')
 for (const extra of [{ public: false }, { policyKnown: false }, { status: 'draft' },
   { retired: true }, { blocked: true }, { required: 0 }, { required: 3 }]) {
   assert.deepEqual(pendingReviewers({ ...review, ...extra }), [])
@@ -60,6 +66,13 @@ async function main () {
   reads = 0
   assert.deepEqual(await service.filter([reminder, reminder]), [reminder, reminder])
   assert.equal(reads, 1)
+  const changed = { note_id: 'note', event: { kind: 'approval-stale' } }
+  for (const extra of [{ status: 'approved' }, { status: 'implemented' }, { ownerSubject: '101' }]) {
+    current = { ...review, ...extra }
+    assert.deepEqual(await service.observe('note'), { queued: 0 })
+    assert.deepEqual(await service.partition([regular, reminder, changed]),
+      { visible: [regular, changed], deferred: [], unavailable: [] }, 'drop only the obsolete review request')
+  }
   current = { ...review, blocked: true }
   assert.deepEqual(await service.partition([regular, reminder]), { visible: [regular], deferred: [reminder], unavailable: [] })
   recipients = [{ email: 'alice@example.test' }]

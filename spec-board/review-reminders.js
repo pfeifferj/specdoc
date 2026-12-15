@@ -1,20 +1,23 @@
 const crypto = require('crypto')
 const { legacyCandidateVersions } = require('./publication-candidate')
+const { REVIEW_STATUSES } = require('./review-policy')
 
 const fingerprint = value => crypto.createHash('sha256').update(JSON.stringify(value)).digest('hex')
 const subjectKey = value => String(value || '')
 
 function pendingReviewers (review) {
   if (!review || review.public !== true || review.policyKnown !== true ||
-      !['ready-for-review', 'in-review', 'approved'].includes(review.status) || review.retired ||
+      !REVIEW_STATUSES.has(review.status) || review.retired ||
       review.blocked || !Number.isSafeInteger(review.required) || review.required <= 0 ||
       !Array.isArray(review.approvers) || !Array.isArray(review.approved)) return []
   const roster = [...new Set(review.approvers.map(subjectKey))]
   const approved = new Set(review.approved.map(subjectKey))
   if (!roster.length || roster.length > 1000 || review.required > roster.length ||
       roster.some(subject => !/^[1-9]\d{0,19}$/.test(subject))) return []
-  if (roster.filter(login => approved.has(login)).length >= review.required) return []
-  return roster.filter(login => !approved.has(login)).sort()
+  if (roster.filter(subject => approved.has(subject)).length >= review.required) return []
+  // Ownership affects only mail recipients. Keep the full roster for quorum and versioning.
+  const owner = subjectKey(review.ownerSubject)
+  return roster.filter(subject => subject !== owner && !approved.has(subject)).sort()
 }
 
 function reviewVersion (review, candidateHash = review.candidateHash || review.contentHash, policyHash = review.policyHash) {

@@ -6,6 +6,7 @@ const Module = require('module')
 const { Pool } = require('pg')
 const { createReviewStore } = require('./review-store')
 const { createReviewService } = require('./review-service')
+const { pendingReviewers } = require('./review-reminders')
 
 const connectionString = process.env.REVIEW_TEST_DATABASE_URL
 if (!connectionString) { console.error('Set REVIEW_TEST_DATABASE_URL to an explicit PostgreSQL test database.'); process.exit(1) }
@@ -103,12 +104,20 @@ async function main () {
       const reminder = await pendingReviewSource('proposal', transaction, { policySnapshot: prepared.policySnapshot })
       assert.equal(reminder.policyKnown, true)
       assert.equal(reminder.candidateHash, prepared.candidateHash)
+      const ownerPolicy = { namespace: 'team/specs', roles: { approvers: ['101', '201'], 'approvals-required': 1 } }
+      const owned = await pendingReviewSource('proposal', transaction, { policySnapshot: ownerPolicy })
+      assert.deepEqual(pendingReviewers(owned), ['201'], 'the linked owner is excluded even with a forged owner field')
+      const removed = { namespace: 'team/specs', roles: { approvers: ['201'], 'approvals-required': 1 } }
+      assert.equal(await pendingReviewSource('proposal', transaction, { policySnapshot: removed }), null,
+        'a project that no longer admits the owner cannot send a queued reminder')
+      await transaction.query("UPDATE \"Notes\" SET content=replace(content,'ready-for-review','approved') WHERE shortid='proposal'")
+      assert.deepEqual(pendingReviewers(await pendingReviewSource('proposal', transaction, { policySnapshot: ownerPolicy })), [],
+        'an approved note with no matching votes cannot request reviews')
       assert.equal((await pendingReviewSource('proposal', transaction, { policySnapshot: undefined })).policyKnown, false)
       assert.equal((await pendingReviewSource('proposal', transaction,
         { policySnapshot: { ...prepared.policySnapshot, namespace: 'other/specs' } })).policyKnown, false)
       assert.equal(roleFetches, beforePreparedReads, 'prepared reminder policies never refresh under database locks')
       await transaction.query("UPDATE spec_board_state SET implemented_at=now() WHERE note_id='proposal'")
-      await transaction.query("UPDATE \"Notes\" SET content=replace(content,'ready-for-review','approved') WHERE shortid='proposal'")
       assert.equal((await pendingReviewSource('proposal', transaction, { policySnapshot: prepared.policySnapshot })).status, 'implemented')
     } finally {
       await transaction.query('ROLLBACK')

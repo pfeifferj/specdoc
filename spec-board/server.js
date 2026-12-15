@@ -56,7 +56,7 @@ const { createPublicationAutoMerge, mergePolicy } = require('./publication-auto-
 const { closePendingPublication, supersedePendingPublication, pendingInitialIntents } = require('./publication-replacement')
 const { createImplementationScanner, cursorKey: implementationCursorKey } = require('./implementation-scan')
 const { createReviewStore, fail: reviewFail, assertPublicationLock } = require('./review-store')
-const { createReviewPolicyReader } = require('./review-policy')
+const { REVIEW_STATUSES, createReviewPolicyReader } = require('./review-policy')
 const { createReviewService } = require('./review-service')
 const { normalizeFinding } = require('./generated-findings')
 const { prepareDelivery, deliverReview, MAX_ATTEMPTS, MAX_DELIVERY_BYTES } = require('./review-delivery')
@@ -229,7 +229,6 @@ const LANE_PREVIEW_LIMIT = 5
 const laneIdx = (s, st) => st && st.implemented_at && !REVIEW_STATUSES.has(COLUMNS[s.statusIdx].tag) ? IMPLEMENTED_IDX : s.statusIdx
 const IN_REVIEW_IDX = STATUS_INDEX.get('in-review')
 const READY_IDX = STATUS_INDEX.get('ready-for-review')
-const REVIEW_STATUSES = new Set(['ready-for-review', 'in-review'])
 // A top-level spec (frontmatter `kind: top-level`) states constraints every
 // other spec in its namespace inherits: unnumbered, published at the specs-dir
 // root as <slug>.md, grouped under this pseudo-area ahead of the real ones.
@@ -5211,8 +5210,7 @@ async function pollTick () {
         }, client)
         await enqueueEmails(spec, msgs, null, client)
       })
-      if (spec.admitted && ['ready-for-review', 'in-review', 'approved'].includes(COLUMNS[laneIdx(spec, prev)].tag) &&
-          !(prev.superseded_at && prev.supersession_receipt)) {
+      if (acceptingApprovals(spec, prev)) {
         await reviewReminders.observe(spec.id).catch(error => console.error(`review reminder [${spec.id}]:`, error.message))
       }
       if (spec.admitted) for (const line of new Set(msgs.map(m => m.line))) await notify(line, [spec.id])
@@ -6269,7 +6267,7 @@ function privacyPage (who = null) {
     <li>When an approval resolves inline comments, the board keeps the proposed note text, reviewer identity and source hashes until the editor confirms the edit or the operation is cancelled. The editor retains an operation receipt with the reviewer and before and after hashes.</li>
     <li><b>General review discussions</b>: messages, GitHub account IDs and display logins or configured automation identities, timestamps, and resolution history. Shared findings also retain source quotes and frozen source text. A shared thread and its sources are readable only while both notes remain publicly available in the same project.</li>
     <li><b>Approval activity</b>: who approved, retracted or ended a review round, with the hash of the reviewed text.</li>
-    <li><b>Review reminder state</b>: the pending review version, reviewer account ID, and reminder timing, to avoid repeated mail.</li>
+    <li><b>Review reminders</b> go to pending approvers other than the spec owner while a spec is ready for review or in review. The board stores the review version, reviewer account ID and reminder timing to avoid repeated mail.</li>
     <li><b>Generated proposal summaries</b>, cached briefly in memory. A summary request sends the proposed text, confirmed publication baseline and complete supplied discussion to the configured model endpoint.</li>
     <li><b>Per-project subscription levels</b> (watch, participating, disabled), tied to your GitHub-linked account, when you set them.</li>
     <li><b>Your chosen commit-author email</b>, a global default and optional per-project override, when you set one in settings.</li>
@@ -7466,8 +7464,9 @@ async function pendingReviewSource (id, db = pool, options = {}) {
     policy = rules ? { roles: snapshot.roles, ...rules } : null
   } else policy = await reviewPolicy(source, options.refreshPolicy === true)
   if (!policy) return { ...source, policyKnown: false }
-  const snapshots = await loadNoteSnapshots(id, db)
   applyRoles(source.spec, policy.roles)
+  if (!source.spec.admitted || !publicationCandidate.publicPermission(source.permission)) return null
+  const snapshots = await loadNoteSnapshots(id, db)
   const { rows: suspended } = await db.query("SELECT subject FROM spec_board_moderation_accounts WHERE provider='github' AND state='suspended' AND subject=ANY($1::text[])",
     [policy.approvers.map(person => person.subject)])
   const excluded = new Set(suspended.map(person => person.subject))

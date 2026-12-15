@@ -99,7 +99,13 @@ const priority = renderDigest([...rows, row('b', event('approval-stale', 'old ap
   { url: 'https://board.test/changes/b', noteUrl: spec.url }))])
 assert.ok(priority.text.indexOf('SPEC-001') < priority.text.indexOf('SPEC-002'))
 assert.ok(priority.text.includes('View changes: https://board.test/changes/b'))
-assert.ok(priority.subject.includes('1 approved spec changed'))
+assert.ok(priority.subject.includes('1 approval no longer counts'))
+assert.ok(!priority.text.includes('Needs your attention'))
+const mixed = renderDigest([row('a', event('approval-stale', 'old approval')),
+  row('b', event('review-attention', 'pending review'))])
+assert.match(mixed.subject, /1 approval no longer counts, 1 review needs your attention/)
+assert.equal(mixed.text.split('Needs your attention').length, 2)
+assert.ok(mixed.text.includes('Needs your attention\nSPEC-001'))
 for (const invalid of [null, { version: 2, kind: 'status' }, { version: 1 }, { version: 1, kind: 2, line: 'x' }]) {
   const legacy = renderDigest([{ note_id: 'legacy', title: 'Legacy title', line: 'A stored event', event: invalid }])
   assert.ok(legacy.text.includes('A stored event'))

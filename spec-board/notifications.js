@@ -1,5 +1,6 @@
 const crypto = require('crypto')
 const { scanCritic, parseComment, RESOLVED_MARK, commentAnchorHash } = require('./critic-markup')
+const { REVIEW_STATUSES } = require('./review-policy')
 
 const PREVIEW_LIMIT = 20
 const DIGEST_LIMIT = 48000
@@ -18,7 +19,6 @@ const statusLabels = {
 // when it leads somewhere the group's "Open spec" heading does not. One act,
 // one name, whichever of the two review statuses the spec reached.
 const REVIEW_LABEL = 'Open review'
-const reviewStatuses = new Set(['ready-for-review', 'in-review'])
 const clean = (value, max = 280) => {
   const text = String(value || '').replace(/[\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, ' ').replace(/\s+/g, ' ').trim()
   return text.length > max ? text.slice(0, max - 1) + '…' : text
@@ -105,7 +105,7 @@ function describe (value) {
   if (value.kind === 'discussion') return `Discussion updated${value.reply ? ' · reply' : ''}`
   if (value.kind === 'discussion-summary') return `${value.count} more discussion updates; open the spec to read them`
   if (value.kind === 'review-attention') return 'Your review is needed'
-  if (value.kind === 'approval-stale') return 'Your approved text has changed · review the changes'
+  if (value.kind === 'approval-stale') return 'Your earlier approval no longer counts toward quorum.'
   if (value.kind === 'approval') return `Approval recorded · ${value.approvals}/${value.required} required approvals`
   return clean(value.line, 1200)
 }
@@ -127,7 +127,7 @@ const overflowLine = (omitted, titles) => {
 
 function renderDigest (rows, footer = '') {
   const groups = new Map()
-  const reviews = new Set(), discussions = new Set(), attention = new Set(), pending = new Set(), published = new Set()
+  const reviews = new Set(), discussions = new Set(), stale = new Set(), pending = new Set(), published = new Set()
   let approvals = 0
   for (const row of rows) {
     if (!groups.has(row.note_id)) groups.set(row.note_id, { id: row.note_id, title: clean(row.title || row.note_id, TITLE_LIMIT), rows: [], priority: false })
@@ -138,11 +138,11 @@ function renderDigest (rows, footer = '') {
     if (value?.kind === 'status' && (value.to === 'approved' || value.to === 'implemented')) published.add(row.note_id)
     if (value?.kind === 'approval') approvals++
     if (value?.kind.startsWith('discussion')) discussions.add(row.note_id)
-    if (value?.kind === 'approval-stale') { group.priority = true; attention.add(row.note_id) }
+    if (value?.kind === 'approval-stale') { group.priority = true; stale.add(row.note_id) }
     if (value?.kind === 'review-attention') { group.priority = true; pending.add(row.note_id) }
   }
   const summary = []
-  if (attention.size) summary.push(`${attention.size} approved ${attention.size === 1 ? 'spec changed' : 'specs changed'}`)
+  if (stale.size) summary.push(`${stale.size} ${stale.size === 1 ? 'approval no longer counts' : 'approvals no longer count'}`)
   if (pending.size) summary.push(`${pending.size} ${pending.size === 1 ? 'review needs' : 'reviews need'} your attention`)
   if (reviews.size) summary.push(`${reviews.size} ${reviews.size === 1 ? 'review' : 'reviews'} started`)
   if (approvals) summary.push(`${approvals} ${approvals === 1 ? 'approval' : 'approvals'} recorded`)
@@ -171,10 +171,10 @@ function renderDigest (rows, footer = '') {
       if (value?.excerpt) rest += `\n  "${clean(value.excerpt)}"`
       entries.push({ sentence, rest, value })
     }
-    let heading = `${group.priority ? 'Needs your attention · ' : ''}${group.title}\n`
+    let heading = `${pending.has(group.id) ? 'Needs your attention\n' : ''}${group.title}\n`
     if (namespaces.size) heading += `Project: ${[...namespaces].join(', ')}\n`
     const why = []
-    if (reasons.has('approval-stale')) why.push('the spec changed since your approval')
+    if (reasons.has('approval-stale')) why.push('the spec or project policy changed since your approval')
     if (reasons.has('review-requested')) why.push('you are an eligible approver and this version still needs review')
     if (reasons.has('participating')) why.push('you own or have edited this spec')
     if (reasons.has('watching')) why.push('you watch this project')
@@ -188,7 +188,7 @@ function renderDigest (rows, footer = '') {
       const url = value ? link(value.url) : ''
       const label = !url ? '' : value.kind === 'approval-stale' ? 'View changes'
         : value.kind === 'discussion' ? 'Read discussion'
-          : (value.kind === 'status' && reviewStatuses.has(value.to) && REVIEW_LABEL) || 'Open'
+          : (value.kind === 'status' && REVIEW_STATUSES.has(value.to) && REVIEW_LABEL) || 'Open'
       // A link the entry already carries is the same destination twice, and so
       // is the group's "Open spec" address under a label that only opens the
       // spec. A label that names another destination earns its line.

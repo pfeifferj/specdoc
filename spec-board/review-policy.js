@@ -1,6 +1,7 @@
 'use strict'
 
 const { WindowLimiter } = require('./request-controls')
+const REVIEW_STATUSES = new Set(['ready-for-review', 'in-review'])
 
 function createReviewPolicyReader ({ namespaces, read, refresh, now = Date.now, intervalMs = 30000 }) {
   const allowed = new Set(namespaces)
@@ -18,4 +19,4 @@ function createReviewPolicyReader ({ namespaces, read, refresh, now = Date.now, 
   }
 }
 
-module.exports = { createReviewPolicyReader }
+module.exports = { REVIEW_STATUSES, createReviewPolicyReader }

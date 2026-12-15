@@ -167,8 +167,9 @@ kind, relations, visibility and the settings in the project's `roles.yml`
 apart from `feedback-bot`. switching that bot preserves the vote. changes to
 the reviewed text, approver roster, quorum or publication routing require
 fresh approval. the card and editor roster show whose approval is stale.
-each reviewer gets one notification per changed candidate with a link to
-their diff. they can approve the new version from the navbar.
+the board notifies each affected reviewer once per changed version with a
+link to their diff. this notice does not reopen review. reviewers can approve
+from the navbar when the spec is **Ready for review** or **In review**.
 
 a spec that leaves `approved` or `implemented` for an earlier status (by hand,
 or because a bot suggestion or feedback proposal landed) loses the approvals
@@ -564,11 +565,17 @@ removed between polls is not recoverable. the first poll after an upgrade seeds
 existing discussions without replaying them. previews are capped at 20 per spec per poll and 280
 characters each, and the digest body is bounded with an omitted-activity count.
 
-while a review awaits quorum, the board can email the remaining approvers after
-`REVIEW_REMINDER_HOURS` (24 by default; `0` disables reminders). the wait starts
-when the board first observes that version with no unresolved inline comments,
-suggestions or general discussions. it queues one reminder per pending reviewer
-and version. a changed text or review policy starts a new wait. blockers defer
+the board sends review reminders only for specs in **Ready for review** or
+**In review** that still need votes. it skips the spec owner even when
+they are a project approver. a published spec becomes eligible again when
+a revision enters review. the board checks these conditions again before
+delivery and drops reminders that no longer apply.
+
+`REVIEW_REMINDER_HOURS` sets the delay in hours. the default is 24. set it
+to `0` to disable reminders. the wait starts when the board first sees a
+version with no unresolved inline comments, suggestions or general discussions.
+it queues one reminder per eligible reviewer and version. a change to the
+text or review policy starts a new wait. blockers defer
 delivery while the queued reminder remains within the mail retention window.
 reminder records are removed when their note is deleted or their review version
 has not been observed for 90 days. the current version retains its reminder

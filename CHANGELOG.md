@@ -4,6 +4,8 @@
 
 ### changes
 
+- Review reminders skip the spec owner and stop when a spec leaves review.
+  Digests still explain when an earlier approval no longer counts.
 - Each board lane shows its five most recently edited specs. Expand older
   specs in any lane or search across the board.
 - Switching the project's `feedback-bot` preserves votes on the same spec.
