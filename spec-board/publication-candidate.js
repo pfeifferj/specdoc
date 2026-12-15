@@ -2,6 +2,7 @@
 
 const crypto = require('crypto')
 const { governance } = require('./security-identities')
+const { traitPath } = require('./trait')
 
 const digest = value => crypto.createHash('sha256').update(value).digest('hex')
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -63,6 +64,12 @@ function candidate (spec, rawBody) {
     owner: spec.ownerSubject || null, area: spec.category || '', kind: spec.topLevel ? 'top-level' : '',
     dependsOn: sortedRefs(spec.dependsOn), supersedes: spec.supersedes || null,
     public: publicPermission(spec.permission), policy, body: rawBody }
+  // Keep comment offsets relative to the stripped body. A vote also covers
+  // every field of the exported trait, including an otherwise empty body.
+  if (spec.trait) {
+    value.kind = 'trait'
+    value.trait = { slug: spec.trait.slug, frontmatter: spec.trait.frontmatter }
+  }
   const result = { hash: digest(canonical(value)), policy, value, titleFromHeading: spec.titleFromHeading === true }
   if (evidence) candidatePolicies.set(result, evidence)
   return result
@@ -113,25 +120,40 @@ function matchesCandidateHash (current, hash) {
 }
 
 function publicationDocument (body, metadata) {
-  return `<!-- specdoc-publication:${Buffer.from(canonical(metadata)).toString('base64url')} -->\n\n${body}`
+  const marker = 'specdoc-publication:' + Buffer.from(canonical(metadata)).toString('base64url')
+  if (metadata.trait === undefined) return `<!-- ${marker} -->\n\n${body}`
+  // A trait must start with YAML and can have no Markdown body at all.
+  const end = body.indexOf('\n---\n')
+  if (!traitPath(metadata.trait) || !body.startsWith('---\n') || end < 4) throw new Error('Invalid trait publication')
+  return body.slice(0, end) + '\n# ' + marker + body.slice(end)
 }
 
-function publicationMetadata (text) {
-  const match = /^<!-- specdoc-publication:([A-Za-z0-9_-]{1,32768}) -->\n\n/.exec(text || '')
+function parsePublication (text) {
+  if (typeof text !== 'string') return null
+  const yaml = text.startsWith('---\n')
+  const match = yaml ? /^# specdoc-publication:([A-Za-z0-9_-]{1,32768})\n(?=---\n)/m.exec(text)
+    : /^<!-- specdoc-publication:([A-Za-z0-9_-]{1,32768}) -->\n\n/.exec(text)
   if (!match) return null
   try {
     const meta = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'))
+    const body = text.slice(0, match.index) + text.slice(match.index + match[0].length)
     if (meta.format !== 1 || typeof meta.noteId !== 'string' || typeof meta.namespace !== 'string' ||
         !/^[0-9a-f-]{36}$/.test(meta.submission || '') || !/^[0-9a-f]{64}$/.test(meta.candidate || '') ||
-        !/^[0-9a-f]{64}$/.test(meta.bodyHash || '') || digest(text.slice(match[0].length)) !== meta.bodyHash) return null
-    return meta
+        !/^[0-9a-f]{64}$/.test(meta.bodyHash || '') || digest(body) !== meta.bodyHash) return null
+    // A YAML marker belongs only at the end of the first trait header.
+    if (yaml !== Object.hasOwn(meta, 'trait') || (yaml && publicationDocument(body, meta) !== text)) return null
+    return { meta, body }
   } catch { return null }
 }
+
+const publicationMetadata = text => parsePublication(text)?.meta || null
+const stripPublicationMetadata = text => parsePublication(text)?.body ?? text
 
 function receiptMatches (receipt, intent, namespace, noteId) {
   const meta = receipt && publicationMetadata(receipt.body)
   return !!(meta && intent && !intent.redacted_at && receipt.state === 'merged' && receipt.commit && meta.submission === intent.id &&
     intent.path && intent.pr_number && intent.base_branch && receipt.path === intent.path &&
+    (!meta.trait || intent.path === traitPath(meta.trait)) &&
     receipt.number === intent.pr_number && receipt.base === intent.base_branch && receipt.namespace === namespace &&
     meta.noteId === noteId && meta.namespace === namespace && intent.note_id === noteId && intent.namespace === namespace &&
     meta.candidate === intent.candidate_hash && digest(receipt.body) === intent.document_hash &&
@@ -139,4 +161,4 @@ function receiptMatches (receipt, intent, namespace, noteId) {
 }
 
 module.exports = { canonical, digest, candidate, policyHash, legacyPolicyHash, candidateForPolicy, matchesCandidateHash,
-  legacyCandidateVersions, registerFeedbackBotHistory, publicPermission, publicationDocument, publicationMetadata, receiptMatches }
+  legacyCandidateVersions, registerFeedbackBotHistory, publicPermission, publicationDocument, publicationMetadata, stripPublicationMetadata, receiptMatches }

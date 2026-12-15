@@ -75,9 +75,11 @@ positive original `pr`, `prState: merged`, `stale: false` and `next: null`.
 snapshot freshness describes the board's observation, not independent proof
 that the publication pr added the file.
 
-`kind` is `feature` or `top-level`. a
-[top-level spec](spec-lifecycle.md#top-level-specs) is what every feature spec
-in the project inherits; an agent reading the corpus should read those first.
+`kind` is `feature`, `top-level` or `trait`. every feature inherits the project's
+[top-level specs](spec-lifecycle.md#top-level-specs). for a
+[code trait](spec-lifecycle.md#code-traits), `abstract` holds its description
+and `when` names the activity it applies to. an invalid trait also has a
+`traitError` string explaining what to fix before publication.
 
 `superseded` matters if you are feeding this to an agent: the board hides a
 retired spec, the api serves it. filter on it unless you want history.
@@ -91,9 +93,10 @@ relations. [Spec map](spec-lifecycle.md#the-map)
 
 ## published body against raw note
 
-`body` on `/api/specs/<id>` is the published form: frontmatter stripped and
-criticmarkup resolved, the same text the spec pr would carry. use this form
-when a reader or model needs the spec without raw `{>>...<<}` review threads.
+`body` on `/api/specs/<id>` omits board frontmatter and resolves criticmarkup.
+for a valid trait, it starts with the trait yaml, including `description`,
+`when` and any optional trait fields. use this form when a reader or model
+needs the text without raw `{>>...<<}` review threads.
 
 the revision endpoints serve the raw note instead, frontmatter and criticmarkup
 included, so a diff across the series is not swamped by the difference between
@@ -112,11 +115,10 @@ git diff specs/v2..specs/v3
 
 `specPath` and `namespace` in the api response say where to look.
 
-for what changed at review granularity, landed or not, `/changes` is the
-better source: the board records the published form at each status change,
-approval and publish, and its diff is word-level over that form, so
-frontmatter and comment threads never show up as changes. `/changes/<id>` on
-the board is the same comparison as a page.
+use the `/changes` endpoint to compare snapshots from status changes,
+approvals and publications. the word-level diff includes trait fields and
+omits board fields and comment threads. open `/changes/<id>` on the board
+to see the same comparison in a browser.
 
 the revision endpoints also cover specs that have not landed yet:
 

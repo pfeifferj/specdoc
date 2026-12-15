@@ -1,4 +1,5 @@
 const { esc } = require('./prosediff')
+const { isFeature } = require('./roadmap')
 const input = (name, value) => `<input type="hidden" name="${name}" value="${esc(value == null ? '' : value)}">`
 const query = values => { const search = new URLSearchParams(Object.entries(values).filter(([, v]) => v != null && v !== '')).toString(); return '/roadmap' + (search ? '?' + search : '') }
 const option = (value, label, selected, disabled = false) => `<option${disabled ? ' disabled' : ''} value="${esc(value)}"${String(value) === String(selected) ? ' selected' : ''}>${esc(label)}</option>`
@@ -113,7 +114,7 @@ function roadmapPage ({ model, namespaces, namespace, milestoneId, csrf, managea
     return `<ul class="members">${members.map(n => memberRow(n, { milestone: m, milestoneId })).join('')}</ul>`
   }
   const membersFor = m => {
-    const eligible = model.nodes.filter(n => n.namespace === m.namespace && !n.topLevel)
+    const eligible = model.nodes.filter(n => n.namespace === m.namespace && isFeature(n))
     const members = eligible.filter(n => n.milestone && n.milestone.id === m.id).map(n => ({ ...n, member: true, label: n.title }))
     const full = roomy || m.id === milestoneId
     const free = full && m.state === 'open' ? eligible.filter(n => !n.superseded && (!n.milestone || n.milestone.id !== m.id)) : []

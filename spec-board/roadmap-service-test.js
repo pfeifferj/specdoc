@@ -314,7 +314,7 @@ async function main () {
   assert.equal((await call('/roadmap', 'POST', { ...fields, csrf: 'csrf-reviewer' }, reviewer)).status, 403)
   assert.equal((await call('/roadmap', 'POST', fields, admin)).status, 302)
   roleFailure = false
-  for (const changed of [null, { namespace: 'other/r' }, { namespace: 'o/r', topLevel: true }, { namespace: 'o/r', superseded: true }]) {
+  for (const changed of [null, { namespace: 'other/r' }, { namespace: 'o/r', topLevel: true }, { namespace: 'o/r', trait: { slug: 'pattern' } }, { namespace: 'o/r', superseded: true }]) {
     current = changed
     assert.equal((await call('/roadmap', 'POST', fields, admin)).status, 409)
   }
@@ -370,6 +370,9 @@ async function main () {
   specs[0].topLevel = true
   await privateError(lookup, 404)
   delete specs[0].topLevel
+  specs[0].trait = { slug: 'pattern' }
+  await privateError(lookup, 404)
+  delete specs[0].trait
   specs[0].namespace = 'other/r'
   await privateError(lookup, 404)
   specs[0].namespace = 'o/r'

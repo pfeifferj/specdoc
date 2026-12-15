@@ -96,6 +96,19 @@ function largeSource (f) {
 }
 
 async function main () {
+  {
+    const f = fixture()
+    f.spec.trait = { slug: 'pattern' }
+    const top = { ...f.spec, id: 'principle', trait: null, topLevel: true }
+    f.state.set(top.id, { ...f.state.get('note'), pr_number: 13 })
+    assert.deepEqual(f.service.targetsFor(f.source, 'o/specs', [f.spec, top], f.state), [])
+    const feature = { ...f.spec, id: 'feature', trait: null }
+    f.state.set(feature.id, { ...f.state.get('note'), pr_number: 14 })
+    const mixed = { ...f.source, links: [...f.source.links, { ns: 'o/specs', n: 14 }] }
+    assert.deepEqual(f.service.targetsFor(mixed, 'o/specs', [f.spec, top, feature], f.state), [top, feature])
+    await f.tick()
+    assert.equal(f.models, 0, 'a link to a trait does not request implementation feedback')
+  }
   for (const change of ['complete', 'private source', 'target edit', 'new discussion', 'credential', 'suspended', 'invalid output', 'reconcile changed']) {
     const f = fixture()
     f.budget = 12
@@ -529,7 +542,7 @@ async function main () {
     await f.tick()
     assert.deepEqual(cursors, ['0', '6'], 'advance through source jobs in bounded pages')
   }
-  for (const blocked of ['none', 'removed repo', 'private source', 'private target', 'unavailable source', 'request budget', 'hidden note', 'revoked proposal']) {
+  for (const blocked of ['none', 'removed repo', 'private source', 'private target', 'unavailable source', 'request budget', 'hidden note', 'trait', 'revoked proposal']) {
     const f = fixture()
     f.dormant = true
     const job = { id: '9', repo: 'o/app', number: 9 }
@@ -538,7 +551,7 @@ async function main () {
     let reads = 0
     f.store.queued = async (limit, { withEvidence, visibleTargets }) => {
       assert.equal(withEvidence, false)
-      assert.deepEqual(visibleTargets, blocked === 'hidden note' ? [] : ['note'])
+      assert.deepEqual(visibleTargets, ['hidden note', 'trait'].includes(blocked) ? [] : ['note'])
       if (blocked === 'removed repo') f.permissions = { ...roles, 'implementation-repos': ['o/replacement'] }
       return [legacy, linked]
     }
@@ -549,6 +562,7 @@ async function main () {
     f.privateSource = blocked === 'private source'
     f.privateTarget = blocked === 'private target'
     f.suspended = blocked === 'hidden note'
+    if (blocked === 'trait') f.spec.trait = { slug: 'pattern' }
     if (blocked === 'unavailable source') f.visibilityError = Object.assign(new Error('Repository unavailable'), { code: 'inaccessible' })
     if (blocked === 'request budget') f.visibilityError = Object.assign(new Error('Retry later'), { code: 'budget' })
     const notes = []

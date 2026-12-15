@@ -95,6 +95,17 @@ test('Spec-only output retains its repository path and accepts top-level specifi
   assert.equal(h.requests.at(-1).url.searchParams.get('path'), 'principles/project-philosophy.md')
 })
 
+test('published traits support contributions but never feature completion', async t => {
+  const h = await fixture(t)
+  h.respond(snapshot([row({ specPath: 'traits/lease-clock.md', kind: 'trait' })]))
+  const args = ['spec', 'trailers', 'traits/lease-clock', '--namespace', namespace]
+  const result = await h.run(args)
+  assert.equal(result.code, 0, result.stderr)
+  assert.equal(result.stdout, 'Spec: traits/lease-clock\n')
+  failure(await h.run([...args, '--complete', '--format=json']), 'COMPLETION_UNAVAILABLE')
+  failure(await h.run([...args, '--check-ref', 'example/specs#83', '--format=json']), 'COMPLETION_UNAVAILABLE')
+})
+
 test('published filenames and canonical paths ending in .md round-trip without losing another extension', async t => {
   const h = await fixture(t)
   for (const publishedPath of ['core/201-lease.md.md', 'core/.md.md', '.md.md']) {

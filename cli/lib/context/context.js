@@ -69,7 +69,7 @@ async function getSection (ctx, { id, max_tokens }) {
   if (doc.namespace !== hit.s.namespace || bodyHash(doc.body) !== ref.hash) {
     throw new Error('section source changed; run context again for current section ids')
   }
-  const section = sections(doc.body).find(s => s.number === ref.number)
+  const section = sections(doc.body, doc.kind).find(s => s.number === ref.number)
   if (!section) throw new Error('unknown section; run context again')
   const body = `${sourceIntro(ctx)}\n\n${describe(ctx, unit(ctx, doc, section, true, 'explicit section', []))}`
   const needed = tokens(`${ctx.header()}\n\n${body}`)
@@ -173,7 +173,7 @@ async function context (ctx, { task, anchors = [], seen = [], max_docs = 24, max
         if (doc.namespace !== entry.s.namespace || (!entry.explicit && (!live(doc) || !ctx.specs.specs.some(s => s.id === doc.id)))) {
           throw new Error('source scope or lifecycle changed; refresh context before using it')
         }
-        const parsed = sections(doc.body)
+        const parsed = sections(doc.body, doc.kind)
         for (const [number, hash] of entry.refs) {
           if (hash !== bodyHash(doc.body) || !parsed.some(s => s.number === number)) throw new Error('section source changed; run context again without the stale section anchor')
         }

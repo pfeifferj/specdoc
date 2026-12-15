@@ -1,5 +1,6 @@
 const crypto = require('crypto')
 const { publicationMetadata } = require('./publication-candidate')
+const { traitPath } = require('./trait')
 
 const sha = value => typeof value === 'string' && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(value)
 const digest = body => crypto.createHash('sha256').update(body).digest('hex')
@@ -26,6 +27,13 @@ function createPublicationRecovery (gh, { maxFilePages = 10, maxBytes = 2 * 1024
       if (batch.length < 100) { complete = true; break }
     }
     if (!complete) throw unavailable('Publication file listing is incomplete')
+    if (options.trait) {
+      const path = traitPath(options.trait.slug)
+      if (!path || files.filter(file => file.status !== 'removed' && file.filename === path).length !== 1) {
+        throw unavailable('Merged trait path is missing or ambiguous')
+      }
+      return path
+    }
     const candidates = [...new Set(files.filter(file => file.status !== 'removed' && safePath(file.filename) &&
       file.filename.startsWith(prefix) && file.filename.endsWith('.md') && !/(^|\/)readme\.md$/i.test(file.filename))
       .map(file => file.filename).filter(path => options.topLevel
@@ -70,7 +78,11 @@ function createPublicationRecovery (gh, { maxFilePages = 10, maxBytes = 2 * 1024
     if (options.publishedCommit === commit && options.publishedHash && options.path) return { ...result, unchanged: true }
     const { body } = await read(namespace, commit, path, token)
     const metadata = publicationMetadata(body)
-    if (body.startsWith('<!-- specdoc-publication:') && !metadata) throw unavailable('Invalid publication metadata')
+    const markedYaml = body.startsWith('---\n') && body.split('\n---\n', 1)[0].includes('\n# specdoc-publication:')
+    if (!metadata && (body.startsWith('<!-- specdoc-publication:') || markedYaml)) throw unavailable('Invalid publication metadata')
+    if ((metadata?.trait && path !== traitPath(metadata.trait)) || (options.trait && !options.path && !metadata?.trait)) {
+      throw unavailable('Publication path does not match the trait')
+    }
     if (metadata && (metadata.namespace !== namespace || (options.noteId && metadata.noteId !== options.noteId) ||
         (options.submission && metadata.submission !== options.submission))) throw unavailable('Publication metadata belongs to another candidate or note')
     return { ...result, body, hash: digest(body) }

@@ -19,7 +19,7 @@ const { createFeedbackService } = require('./feedback-service')
 const { createRoadmapStore } = require('./roadmap-store')
 const { createRoadmapService } = require('./roadmap-service')
 const { milestoneNotice, staleNotice, relTime } = require('./roadmap-ui')
-const { filterSpecs: filterPlanningSpecs, decorateSpecs: decoratePlanningSpecs, implementationSpecIds, fail: roadmapError } = require('./roadmap')
+const { filterSpecs: filterPlanningSpecs, decorateSpecs: decoratePlanningSpecs, implementationSpecIds, isFeature, fail: roadmapError } = require('./roadmap')
 const { scanCritic, resolveCritic, resolveInlineComments, commentAnchorHash, SUGGESTION_TYPES } = require('./critic-markup')
 const approvalResolutions = require('./approval-resolution-store')
 const { repairFrontmatterReview } = require('./frontmatter-review-repair')
@@ -50,6 +50,7 @@ const { createPublicationRecovery } = require('./publication-recovery')
 const { claimPublication, completePublication } = require('./publication-state')
 const { subject: githubSubject, principals, governance, authorized } = require('./security-identities')
 const publicationCandidate = require('./publication-candidate')
+const { parseTrait, traitDocument, traitPath } = require('./trait')
 const { headingTitle, matchesApproval, matchesReviewedCandidate, openCommentEnds } = require('./approval-candidate')
 const publicationIntents = require('./publication-intent')
 const { createPublicationAutoMerge, mergePolicy } = require('./publication-auto-merge')
@@ -439,6 +440,18 @@ function specsFromRows (rows, state = new Map()) {
     const metadata = specRelationMetadata(r, state.get(r.shortid))
     if (!metadata) continue
     const { meta, tags, namespace, relations } = metadata
+    const resolved = String(meta.kind || '').trim().toLowerCase() === 'trait'
+      ? resolveCritic(stripFrontmatter(r.content)) : stripFrontmatter(resolveCritic(r.content))
+    const trait = parseTrait(meta, resolved)
+    const previous = state.get(r.shortid)
+    const publishedTrait = previous?.publication_receipt?.metadata?.trait
+    const changedIdentity = previous?.pr_number && (publishedTrait || trait) &&
+      (!trait || previous.spec_path !== traitPath(trait.slug) || (previous.publication_receipt && !publishedTrait))
+    // The trait editor doesn't display feature relationships. A pasted
+    // supersedes field must never retire a spec behind the reviewer's back.
+    let traitError = trait?.error
+    if (changedIdentity) traitError = 'Keep the published trait kind and file name.'
+    else if (trait && (relations.supersedes || relations.dependsOn.length)) traitError = 'Remove supersedes and depends-on from the trait.'
     const comments = countCommentThreads(r.content)
     const suggestions = countSuggestions(r.content)
     const ownerProfile = parseProfile(r.owner_profile)
@@ -453,7 +466,7 @@ function specsFromRows (rows, state = new Map()) {
       // shortid we key on.
       alias: r.alias || null,
       urlId: encodeNoteId(r.id),
-      title: r.title || r.shortid,
+      title: trait?.slug || r.title || r.shortid,
       titleFromHeading: explicitTitle(meta) === null,
       url: `${BASE_URL}/${encodeURIComponent(r.alias || r.shortid)}`,
       changed: r.lastchangeAt,
@@ -473,7 +486,9 @@ function specsFromRows (rows, state = new Map()) {
       namespace,
       validNamespace: NAMESPACES.includes(namespace),
       tags,
-      area: meta.area ? String(meta.area).trim().toLowerCase() : '',
+      area: !trait && meta.area ? String(meta.area).trim().toLowerCase() : '',
+      trait,
+      traitError,
       topLevel: String(meta.kind || '').trim().toLowerCase() === TOP_AREA,
       approvedBy: normList(meta['approved-by']),
       authorship: parseAuthorship(r.authorship),
@@ -484,7 +499,7 @@ function specsFromRows (rows, state = new Map()) {
       // Derived once per poll rather than per request: /map and /api/specs are
       // unauthenticated, and openSpecPr hands these same objects to the map it
       // commits, so both paths need it.
-      abstract: specAbstract(stripFrontmatter(resolveCritic(r.content))),
+      abstract: trait ? trait.description : specAbstract(resolved),
       content: r.content
     })
   }
@@ -508,7 +523,7 @@ function applyRoles (spec, roles) {
   // the value lands in git paths and refs, so it is slug- or charset-bound.
   const declared = normList(roles && (roles.areas ?? roles.categories))
   const areas = declared.map(c => c.toLowerCase()).filter(c => /^[\w.-]+$/.test(c))
-  spec.category = spec.topLevel
+  spec.category = !isFeature(spec)
     ? ''
     : declared.length
       ? (areas.includes(spec.area) ? spec.area : '') || spec.tags.find(t => areas.includes(t)) || ''
@@ -564,7 +579,7 @@ function quorumMet (spec) {
 }
 
 function acceptingApprovals (spec, state) {
-  return spec.validNamespace && spec.admitted && publicationCandidate.publicPermission(spec.permission) &&
+  return !spec.traitError && spec.validNamespace && spec.admitted && publicationCandidate.publicPermission(spec.permission) &&
     !spec.rolesUnknown && spec.required > 0 && !state?.superseded_at && REVIEW_STATUSES.has(COLUMNS[laneIdx(spec, state)].tag)
 }
 
@@ -591,7 +606,7 @@ function filterReviewBoard (specs, state, params, who) {
 // by resolveCritic rather than blocking it, so this is what keeps unreviewed
 // edits out of the PR.
 function canApprove (spec) {
-  return spec.comments === 0 && spec.suggestions === 0 && !(spec.openDiscussions > 0) && quorumMet(spec)
+  return !spec.traitError && spec.comments === 0 && spec.suggestions === 0 && !(spec.openDiscussions > 0) && quorumMet(spec)
 }
 
 function relationsValid (spec) {
@@ -664,7 +679,8 @@ const prUrl = (ns, n) => `https://github.com/${ns}/pull/${n}`
 // A top-level spec is cited by its file name, never a number. The recorded
 // path wins once the spec has published, so a later title edit does not
 // relabel it; before that the title's slug is what openSpecPr will use.
-function topSlug (s, st) {
+function fileSlug (s, st) {
+  if (s.trait) return 'traits/' + s.trait.slug
   if (!s.topLevel) return null
   return st.spec_path ? st.spec_path.replace(/^.*\//, '').replace(/\.md$/, '') : numberedSlug(s.title).slug
 }
@@ -674,7 +690,9 @@ function specGraph (specs, state) {
     const row = state.get(spec.id)
     if (!row?.pr_number) return spec
     const receipt = row.publication_receipt
-    return { ...spec, ...(receipt?.metadata || {}), dependsOn: receipt?.relations?.dependsOn || [],
+    return { ...spec, ...(receipt?.metadata || {}),
+      trait: receipt?.metadata ? receipt.metadata.trait || null : spec.trait,
+      dependsOn: receipt?.relations?.dependsOn || [],
       supersedes: receipt?.relations?.supersedes || null }
   })
   // Draft targets can still be linked, but cannot establish an indirect path in the approved map.
@@ -693,7 +711,7 @@ function specGraph (specs, state) {
     const n = st.pr_number || null
     // url is the published PR once there is one; noteUrl always reaches the
     // note itself, which is where a reader wants to land.
-    return { id, ns: s.namespace, n, slug: topSlug(s, st), title: s.title, url: n ? prUrl(s.namespace, n) : s.url, noteUrl: s.url }
+    return { id, ns: s.namespace, n, slug: fileSlug(s, st), title: s.title, url: n ? prUrl(s.namespace, n) : s.url, noteUrl: s.url }
   }
 
   const nodes = []
@@ -718,8 +736,8 @@ function specGraph (specs, state) {
       id: s.id,
       ns: s.namespace,
       n: st.pr_number || null,
-      slug: topSlug(s, st),
-      area: s.topLevel ? TOP_AREA : (s.category || ''),
+      slug: fileSlug(s, st),
+      area: s.trait ? 'traits' : s.topLevel ? TOP_AREA : (s.category || ''),
       title: s.title,
       url: st.pr_number ? prUrl(s.namespace, st.pr_number) : s.url,
       noteUrl: s.url,
@@ -801,7 +819,9 @@ function specSummary (s, state) {
     url: s.url,
     status: specStatus(s, st),
     area: s.category || '',
-    kind: s.topLevel ? TOP_AREA : 'feature',
+    kind: s.trait ? 'trait' : s.topLevel ? TOP_AREA : 'feature',
+    ...(s.trait && { when: s.trait.when }),
+    ...(s.traitError && { traitError: s.traitError }),
     namespace: s.namespace,
     tags: s.tags,
     author: s.authorLogin || s.author || '',
@@ -927,8 +947,7 @@ function byArea (nodes) {
 }
 
 const specNum = n => (n == null ? '???' : String(n).padStart(3, '0'))
-// How a node is printed: a top-level spec by its file name, anything else by
-// its zero-padded number.
+// Traits and top-level specs use their file names. Features use padded numbers.
 const specLabel = n => n.slug || specNum(n.n)
 
 // Mermaid node ids have to be bare identifiers, and its labels read '#' as the
@@ -1078,7 +1097,7 @@ function checkpointBlockers ({ ns, specsDir, nodes, specs, state, paths, committ
 
   // No map and no numbering convention at the repo apex, where README.md is the
   // project's own and every top-level file would read as a stray spec.
-  if (specsDir) {
+  if (specsDir && specsDir !== 'traits') {
     const re = specFileRe(specsDir)
     // orphans off: at least one published spec's path is unknown, so a file
     // with no claim on it may well be that spec's.
@@ -1168,7 +1187,7 @@ function render (buckets, q, ns, planning = {}) {
           : `<span class="approvals${met ? ' met' : ''}" title="${esc(approvalTitle)}">${c.approvals}/${c.required} approved</span>`
       const tags = [
         c.namespace && (!ns || !c.validNamespace) && `<span class="ns${c.validNamespace ? '' : ' ns-bad'}" title="${esc(c.validNamespace ? 'Project' : 'Unknown project, PR flow disabled')}">${esc(c.namespace)}</span>`,
-        c.topLevel ? `<span title="Constraints every spec in the repo inherits">${TOP_AREA}</span>` : c.category && `<span>${esc(c.category)}</span>`,
+        c.trait ? '<span>trait</span>' : c.topLevel ? `<span title="Constraints every spec in the repo inherits">${TOP_AREA}</span>` : c.category && `<span>${esc(c.category)}</span>`,
         c.supersedes && `<span title="Replaces ${esc(c.supersedes.ns)}#${c.supersedes.n}">supersedes #${c.supersedes.n}</span>`
       ]
       const moved = (c.staleApprovals || []).length
@@ -1192,6 +1211,7 @@ function render (buckets, q, ns, planning = {}) {
       }).join('')}</ul><a href="${esc(c.url)}" target="_blank" rel="noopener">Open spec</a></details>`
       const review = [
         relationWarning,
+        c.traitError && `<span class="badge blocking">${esc(c.traitError)}</span>`,
         revisions > 0 && `<a class="badge blocking" href="${esc(c.url)}#discussion${revisions === 1 ? '-' + esc(c.firstRevisionRequest) : ''}">Revision requested${revisions === 1 ? '' : ' (' + revisions + ')'}</a>`,
         !revisions && c.openAmendments && `<a class="badge blocking" href="${esc(c.url)}#discussion${c.openAmendments === 1 ? '-' + esc(c.firstAmendment) : ''}">${c.openAmendments} code-review amendment${c.openAmendments === 1 ? '' : 's'}</a>`,
         open > 0 && `<span class="badge${col.tag === 'approved' ? ' blocking' : ''}" title="${esc(openTitle)}. Resolve before publication.">${open} unresolved</span>`,
@@ -1202,11 +1222,11 @@ function render (buckets, q, ns, planning = {}) {
       const prLabel = c.prState === 'merged' ? `#${c.pr} merged` : c.prState === 'closed' ? `#${c.pr} closed` : `#${c.pr} open`
       const canAssign = (planning.manageable || []).includes(c.namespace)
       // A roles read that failed leaves this viewer's approver status unknown.
-      const rolesCold = !c.topLevel && !canAssign && !!planning.who && !!c.rolesUnknown
+      const rolesCold = isFeature(c) && !canAssign && !!planning.who && !!c.rolesUnknown
       const projectMilestones = milestones.filter(m => m.namespace === c.namespace)
       // Nothing to assign to: a select of one option and a button that saves
       // the state the card is already in. The milestone is made on planning.
-      const noMilestones = canAssign && !c.topLevel && !projectMilestones.length
+      const noMilestones = canAssign && isFeature(c) && !projectMilestones.length
       if (rolesCold && !coldProjects.includes(c.namespace)) coldProjects.push(c.namespace)
       if (noMilestones && !emptyProjects.includes(c.namespace)) emptyProjects.push(c.namespace)
       const links = [
@@ -1236,11 +1256,11 @@ function render (buckets, q, ns, planning = {}) {
       const actions = [
         // One name for the panel whoever opens it; the manager also gets the
         // milestone here, which is the one thing the card can save itself.
-        !c.topLevel && canAssign && !noMilestones && assign,
-        !c.topLevel && !rolesCold && `<a href="${panel}">Implementation plan</a>`,
+        isFeature(c) && canAssign && !noMilestones && assign,
+        isFeature(c) && !rolesCold && `<a href="${panel}">Implementation plan</a>`,
         isAdmin(planning.who) && c.permission === 'locked' && `<a data-admin-edit href="/admin/specs/${encodeURIComponent(c.id)}/edit?nextQuery=${encodeURIComponent(nextQuery)}">Edit as administrator</a>`,
         SETTINGS_ENABLED && `<a href="/moderation/report?note=${encodeURIComponent(c.id)}">Report content</a>`,
-        (c.pr || i === IMPLEMENTED_IDX) && `<a href="${esc(BASE_URL)}/new/spec?namespace=${encodeURIComponent(c.namespace)}&amp;supersedes=${encodeURIComponent(c.pr || c.id)}">Replace this spec</a>`
+        !c.trait && (c.pr || i === IMPLEMENTED_IDX) && `<a href="${esc(BASE_URL)}/new/spec?namespace=${encodeURIComponent(c.namespace)}&amp;supersedes=${encodeURIComponent(c.pr || c.id)}">Replace this spec</a>`
       ].filter(Boolean)
       const menu = actions.join('')
       const date = dated ? `<time datetime="${esc(changed.toISOString())}" title="${esc(changed.toISOString())}">${esc(relTime(c.changed))}</time>` : ''
@@ -1249,6 +1269,7 @@ function render (buckets, q, ns, planning = {}) {
         date].filter(Boolean).join('')
       return `<article class="card${c.stale ? ' stale' : ''}" id="spec-${esc(c.id)}" data-id="${esc(c.id)}" data-author="${esc(c.authorLogin)}" data-review="${esc((c.pendingApprovalSubjects || []).join(' '))}" data-reviewers="${esc(c.approvers.map(a => a.toLowerCase()).join(' '))}"${(c.openAmendments || revisions) ? ' data-amendment' : ''}>
         <h3><a class="title" href="${esc(c.url)}" target="_blank" rel="noopener">${esc(c.title)}</a></h3>
+        ${c.trait && !c.traitError ? `<p class="trait-summary">${esc(c.trait.description)}<span>${esc(c.trait.when)}</span></p>` : ''}
         ${review ? `<div class="review-state">${review}</div>` : ''}
         <div class="card-meta">${meta}</div>
         ${menu ? `<details class="card-actions"><summary aria-label="Actions for ${esc(c.title)}" title="Spec actions">${more}</summary><div class="menu">${menu}</div></details>` : ''}
@@ -1304,6 +1325,7 @@ function render (buckets, q, ns, planning = {}) {
   }
   const newSpec = `<details class="new"><summary${newSpecNs ? ` title="New spec in ${esc(newSpecNs)}"` : ''}>New spec${newSpecNs ? ' · ' + esc(newSpecNs) : ''} ${chevron}</summary><div class="menu">
     <a href="${newHref('')}">Feature spec<small>One capability with user stories and requirements. Done when implemented.</small></a>
+    <a href="${newHref('trait')}">Code trait<small>One recurring code pattern and when to use it.</small></a>
     <a href="${newHref('top-level')}">Top-level spec<small>Shared constraints, such as a design philosophy. Done when approved.</small></a>
   </div></details>`
   const milestoneOptions = [['', 'All milestones'], ['none', 'No milestone'], ...milestones.map(m => [m.id, milestoneLabel(m)])]
@@ -1543,6 +1565,7 @@ async function checkApprovalSource (db, source, namespace, actor, roles) {
   if (!authorized({ provider: 'github', subject: actor.subject }, roles.approvers)) throw approvalError(403, 'Your GitHub account ID is not an approver in roles.yml.')
   applyRoles(source.spec, roles)
   if (!source.spec.admitted) throw approvalError(403, 'The note owner has not been admitted to this project.')
+  if (source.spec.traitError) throw approvalError(409, source.spec.traitError)
   await assertModerationAllowed(db, source.spec)
   await assertModerationAllowed(db, { id: source.id, ownerSubject: actor.subject })
 }
@@ -2780,6 +2803,7 @@ async function stampSuperseded (repo, branch, baseSha, token, specsDir, oldN, by
   if (!cur || cur.encoding !== 'base64' || typeof cur.content !== 'string' || cur.content.length > 2 * 1024 * 1024) throw new Error('Superseded specification branch is unavailable')
   const banner = `> **Superseded by ${byNs}#${byNum}.**\n\n`
   const old = Buffer.from(source.content, 'base64').toString()
+  if (publicationCandidate.publicationMetadata(old)?.trait) return
   const document = old.startsWith(banner) ? old : banner + old
   const current = Buffer.from(cur.content, 'base64').toString()
   if (current !== old && current !== document) throw new Error('Superseded specification changed on the publication branch')
@@ -2934,9 +2958,14 @@ function numberedSlug (title) {
   return { num: m ? m[1].padStart(3, '0') : null, slug: slug(m ? title.slice(m[0].length) : title) }
 }
 
-// The body a spec publishes: CriticMarkup resolved, frontmatter dropped. Its
-// hash is what "the note changed since it was published" is measured against.
-const publishedBody = spec => stripFrontmatter(resolveCritic(spec.content))
+// The published trait header carries the pattern and its scope. Only the
+// allowlisted fields travel with the body, even on a raw editor mutation.
+function publishedBody (spec) {
+  const trait = spec.trait === undefined ? parseTrait(frontmatter(spec.content).meta) : spec.trait
+  if (!trait) return stripFrontmatter(resolveCritic(spec.content))
+  const body = resolveCritic(stripFrontmatter(spec.content))
+  return trait.error ? body : traitDocument(trait, body)
+}
 const publishedHash = body => crypto.createHash('sha256').update(body).digest('hex')
 const publicationRecovery = createPublicationRecovery(gh)
 
@@ -3030,6 +3059,7 @@ async function authorizePublication (spec, prev, revision = null, replacement = 
             WHERE e.action='publication-superseded' AND e.evidence->>'submission'=i.id::text) FOR SHARE`, [replacement.id])
       if (!active || active.note_id !== spec.id || active.namespace !== spec.namespace || active.pr_number !== state.pr_number ||
           matchesReviewedCandidate(current.candidate, active.candidate, active.candidate_hash, active.spec?.roles)) throw new Error('A changed candidate and active unmerged submission are required')
+      if (!!current.trait !== (active.candidate?.kind === 'trait')) throw new Error('Keep the original publication kind')
       replacement = active
     }
     const claim = await claimPublication(client, spec.id, assertWorkAllowed)
@@ -3177,7 +3207,7 @@ async function mergeReviewedPublication (spec, number, reviewStore) {
 async function recoverPublication (spec, prev) {
   const namespace = prev.namespace || spec.namespace
   const specsDir = spec.roles && spec.roles['specs-dir'] != null ? spec.roles['specs-dir'] : SPECS_DIR
-  const options = { path: prev.spec_path, specsDir, topLevel: spec.topLevel,
+  const options = { path: prev.spec_path, specsDir, topLevel: spec.topLevel, trait: spec.trait,
     publishedCommit: prev.publication_receipt ? prev.published_commit : null, publishedHash: prev.published_hash,
     noteId: spec.id }
   if (prev.revision_pr) {
@@ -3208,7 +3238,7 @@ async function recoverSubmittedPublication (spec) {
       if (intent.namespace !== spec.namespace || found) throw new Error('Publication recovery has conflicting note identities')
       let result
       if (pr.merged_at) {
-        result = await publicationRecovery.recover(intent.namespace, pr.number, { path: intent.path, noteId: spec.id, submission: intent.id, base: intent.base_branch })
+        result = await publicationRecovery.recover(intent.namespace, pr.number, { path: intent.path, trait: intent.spec?.trait, noteId: spec.id, submission: intent.id, base: intent.base_branch })
         if (!publicationCandidate.receiptMatches(result, { ...intent, pr_number: pr.number }, intent.namespace, spec.id)) throw new Error('Recovered merge differs from the authorized submission')
       } else {
         if (!/^[a-f0-9]{40,64}$/.test(pr.head.sha || '')) throw new Error('Recovered publication head is unavailable')
@@ -3367,6 +3397,12 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
   // roles.yml `specs-dir`, normalized at load: '' = repo apex.
   const nsDir = spec.roles && spec.roles['specs-dir'] != null ? spec.roles['specs-dir'] : SPECS_DIR
   const specsDir = nsDir ? `${nsDir}/` : ''
+  const destination = spec.trait && traitPath(spec.trait.slug)
+  if (spec.trait && (!destination || spec.trait.error || spec.traitError ||
+      (intent.path && intent.path !== destination) || (rev && rev.path !== destination) ||
+      publicationCandidate.publicationMetadata(intent.document)?.trait !== spec.trait.slug)) {
+    throw new Error('Invalid trait publication destination')
+  }
   const pfx = commitPrefix(spec.roles)
   const title = cleanTitle(spec.title)
   const { num: titleNum, slug: specSlug } = numberedSlug(spec.title)
@@ -3379,10 +3415,13 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
     // the title would move the file whenever the title is edited.
     // A top-level spec has no number: it lives at the specs-dir root under its
     // slug alone, and a revision of one finds no number in its path either.
-    const num = intent.path || rev
-      ? (/(?:^|\/)(\d+)-/.exec(intent.path || rev.path) || [])[1] || ''
-      : spec.topLevel ? '' : await allocateSpecNumber(repo, base, token, specsDir, catDir, titleNum, specSlug)
-    const specPath = intent.path || (rev ? rev.path : spec.topLevel ? `${specsDir}${specSlug}.md` : `${specsDir}${catDir}${num}-${specSlug}.md`)
+    const pinned = intent.path || rev?.path
+    let num = ''
+    if (!destination && pinned) num = (/(?:^|\/)(\d+)-/.exec(pinned) || [])[1] || ''
+    if (!destination && !pinned && !spec.topLevel) {
+      num = await allocateSpecNumber(repo, base, token, specsDir, catDir, titleNum, specSlug)
+    }
+    const specPath = destination || pinned || (spec.topLevel ? `${specsDir}${specSlug}.md` : `${specsDir}${catDir}${num}-${specSlug}.md`)
     const relPath = specPath.startsWith(specsDir) ? specPath.slice(specsDir.length) : specPath
     const branch = intent.path ? intent.branch : `${relPath.replace(/(?:\/spec)?\.md$/, '')}${rev ? '-r' + rev.n : ''}--${intent.id}`
     if (!intent.path) {
@@ -3410,7 +3449,7 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
       await pool.query('UPDATE spec_board_publication_intents SET pr_number=$2 WHERE id=$1 AND (pr_number IS NULL OR pr_number=$2)', [intent.id, number])
       intent.pr_number = number
       const recovered = await publicationRecovery.recover(spec.namespace, number,
-        { path: specPath, specsDir: nsDir, branch, topLevel: spec.topLevel, revision: rev && rev.n, noteId: spec.id, submission: intent.id, base: intent.base_branch }, token)
+        { path: specPath, specsDir: nsDir, branch, topLevel: spec.topLevel, trait: spec.trait, revision: rev && rev.n, noteId: spec.id, submission: intent.id, base: intent.base_branch }, token)
       if (!recovered) throw Object.assign(new Error('Publication merge could not be confirmed'), { code: 'publication-baseline' })
       if (!publicationCandidate.receiptMatches(recovered, intent, spec.namespace, spec.id)) throw new Error('Merged publication differs from the authorized candidate')
       return recovered
@@ -3462,8 +3501,10 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
         throw new Error('The publication path belongs to another candidate')
       }
     }
+    if (!cur && rev && destination) throw new Error('Cannot revise a missing trait')
     if (cur && rev) {
       const previous = typeof cur.content === 'string' && publicationCandidate.publicationMetadata(Buffer.from(cur.content, 'base64').toString())
+      if ((destination || previous?.trait) && previous?.trait !== spec.trait?.slug) throw new Error('Trait revision needs a matching published trait')
       if (previous && (previous.noteId !== spec.id || previous.namespace !== spec.namespace)) throw new Error('Revision path belongs to another specification')
     }
     if (!cur || typeof cur.content !== 'string' || Buffer.from(cur.content, 'base64').toString() !== body) {
@@ -3479,12 +3520,12 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
     const stamp = async (prNumber) => {
       // The supersede rides in the original PR; a revision of the replacement
       // must not stamp the retired spec a second time.
-      if (spec.supersedes && !rev && spec.supersedes.ns === spec.namespace) {
+      if (!spec.trait && spec.supersedes && !rev && spec.supersedes.ns === spec.namespace) {
         await stampSuperseded(repo, branch, intent.base_sha, token, specsDir, spec.supersedes.n, prNumber, spec.supersedes.ns, intent)
           .catch(e => console.warn('supersede stamp:', e.message))
       }
       // No map at the repo apex, where README.md is the project's own.
-      if (poll && poll.specs && poll.state && specsDir && !mergePolicy(spec.roles)) {
+      if (!spec.trait && poll && poll.specs && poll.state && specsDir && specsDir !== 'traits/' && !mergePolicy(spec.roles)) {
         try {
           const sources = (await currentVisibleSpecs(poll.specs)).filter(source => source.namespace === spec.namespace && source.admitted && publicationCandidate.publicPermission(source.permission))
           const map = await authorizeMap(spec.namespace, sources, { path: `${specsDir}README.md`, branch, head: sha, submission: intent.id },
@@ -3503,7 +3544,7 @@ async function openSpecPr (spec, category, ids = {}, rev = null, poll = null) {
     if (reuse) return stamp(reuse.number)
     const landed = refreshed.filter(p => p.merged_at && sameRepo(p)).sort((a, b) => b.number - a.number)[0]
     if (landed) return recoverMerged(landed.number)
-    const abstract = specAbstract(body)
+    const abstract = spec.trait ? spec.trait.description : specAbstract(body)
     const pr = await gh('POST', `${repo}/pulls`, {
       title: `${pfx}${title}${rev ? ` (rev ${rev.n})` : ''}`,
       head: branch,
@@ -3520,13 +3561,13 @@ function dependsOnRefs (meta, defaultNs, selfId) {
   return parseSpecRelations(meta, defaultNs, selfId).dependsOn
 }
 
-// skip: ids that never become implemented (top-level specs). State rows do
+// skip: ids that never become implemented (top-level specs and traits). State rows do
 // not record the kind, so the tick's specs list is where the set comes from.
 async function scanImplements (state, skip = new Set()) {
   const open = new Map()
   const openNamespaces = new Set()
   for (const [id, s] of state) {
-    if (s.pr_number && !s.implemented_at && s.namespace && !skip.has(id)) {
+    if (s.pr_number && !s.implemented_at && s.namespace && !skip.has(id) && !s.publication_receipt?.metadata?.trait) {
       open.set(`${s.namespace}#${s.pr_number}`, id)
       openNamespaces.add(s.namespace)
     }
@@ -3799,7 +3840,9 @@ async function poll () {
 // hash guards on the same text the model reads, so the bot's own comments,
 // their resolution, and tag shuffles never re-trigger a review.
 function reviewBody (content) {
-  return resolveCritic(stripFrontmatter(content))
+  const body = resolveCritic(stripFrontmatter(content))
+  const trait = parseTrait(frontmatter(content).meta, body)
+  return trait?.error ? body : traitDocument(trait, body)
 }
 
 const NO_CONTEXT = Object.freeze({ text: '', key: '', labels: [], ids: [], sources: [] })
@@ -3819,7 +3862,7 @@ function reviewLookup (specs, state) {
     if (s.statusIdx < APPROVED_IDX || st.superseded_at) continue
     if (s.topLevel) { push(tops, s.namespace, s); topLabels.set(s.id, String(st.pr_number || s.id)) }
     // A peer with no number cites as "spec ???", which nobody can look up.
-    else if (st.pr_number) peerById.set(s.id, { id: s.id, n: st.pr_number, ns: s.namespace, title: s.title, area: s.category || '' })
+    else if (!s.trait && st.pr_number) peerById.set(s.id, { id: s.id, n: st.pr_number, ns: s.namespace, title: s.title, area: s.category || '' })
   }
   // The reverse dependency edge and the area bucket, inverted here rather than
   // rediscovered by scanning the corpus once per spec under review.
@@ -3871,6 +3914,10 @@ function reviewContext (spec, specs, state, lookup = reviewLookup(specs, state))
   const parts = []
   const labels = []
   const sources = []
+  const traitContext = spec.trait
+    ? 'The document under review is a code trait. Check that it predicts one recurring pattern for the activity in “when”. The body and all sections are optional. Check supplied examples and exceptions against the description. Feature scenarios and numbered requirements do not apply.'
+    : ''
+  if (traitContext) parts.push('\n\n' + traitContext)
   let inherited = ''
   if (tops.length) {
     for (const source of tops) {
@@ -3902,7 +3949,7 @@ function reviewContext (spec, specs, state, lookup = reviewLookup(specs, state))
       }
     }
   }
-  return { text: parts.join(''), key: `${inherited}\u0000${labels.join(',')}`, labels, ids: sources.map(source => source.spec.id), sources }
+  return { text: parts.join(''), key: `${traitContext}${inherited}\u0000${labels.join(',')}`, labels, ids: sources.map(source => source.spec.id), sources }
 }
 
 // Whitespace collapses before hashing: neither formatting-only edits nor the
@@ -4791,7 +4838,7 @@ function publishFailed (id) {
 // contextOf is a thunk so the corpus filter runs only for a spec that is
 // actually sent out, not for every spec the tick walks past.
 async function maybeReviewSpec (spec, bots, reviews, contextOf = () => NO_CONTEXT) {
-  if ((reviewBudget <= 0 && reviewDeliveryBudget <= 0) || spec.admitted !== true || spec.rolesUnknown === true) return
+  if (spec.traitError || (reviewBudget <= 0 && reviewDeliveryBudget <= 0) || spec.admitted !== true || spec.rolesUnknown === true) return
   if (reviewedNamespaces.has(spec.namespace)) return
   const namespaces = [...NAMESPACES].sort()
   const eligible = Array.from({ length: Math.min(REVIEWS_PER_TICK, namespaces.length) }, (_, i) => namespaces[(tickCount + i) % namespaces.length])
@@ -5167,7 +5214,7 @@ async function pollTick () {
       }
       const mergeNumber = prev.pr_state === 'open' ? prev.pr_number
         : prev.pr_state === 'merged' && prev.revision_pr && idx?.byNumber.get(prev.revision_pr) === 'open' ? prev.revision_pr : null
-      if (publicationGeneration !== null && status === 'approved' && canPublish(spec) && spec.roles?.['auto-merge'] &&
+      if (publicationGeneration !== null && status === 'approved' && canPublish(spec) && !spec.trait && spec.roles?.['auto-merge'] &&
           mergeNumber && publishReady(spec.id) && prev.namespace === spec.namespace) {
         try {
           const result = await mergeReviewedPublication(spec, mergeNumber, reviewStore)
@@ -5248,7 +5295,7 @@ async function pollTick () {
   lastPollOk = Date.now()
   if (githubEnabled && !lifecycle.stopping && !(leadership && leadership.signal.aborted)) {
     try {
-      const result = await scanImplements(state, new Set(specs.filter(s => s.topLevel).map(s => s.id)))
+      const result = await scanImplements(state, new Set(specs.filter(s => !isFeature(s)).map(s => s.id)))
       health.success('implementationScan', { enabled: true, ...result })
     } catch (error) {
       health.failure('implementationScan', error, { enabled: true, ...error.scanStatus })
@@ -5853,7 +5900,7 @@ async function consistencySources (ns, { input, cacheOnly = false } = {}) {
     // from its tags and implementation record when checking for source changes.
     const sourcePhase = laneIdx({ statusIdx: reviewPhaseIndex(spec.tags, 0) }, st)
     return { ...spec, body, sourcePhase, stage: COLUMNS[laneIdx(spec, st)].tag,
-      kind: spec.topLevel ? 'top-level' : 'feature', area: spec.category || '',
+      kind: spec.trait ? 'trait' : spec.topLevel ? 'top-level' : 'feature', area: spec.category || '',
       governing: !!(spec.topLevel && st?.publication_receipt && st.pr_state === 'merged' && st.published_hash === publishedHash(body)),
       dependsOn: relationsValid(spec) ? spec.dependsOn.map(resolve).filter(Boolean) : [],
       supersedes: relationsValid(spec) && spec.supersedes ? resolve(spec.supersedes) : null }
@@ -6285,6 +6332,7 @@ function privacyPage (who = null) {
   <p>Editor upgrades repair spec notes with review comments before their YAML header by moving those comments below the header. Comment text and per-character attribution are preserved, and note ownership and permissions stay unchanged. Existing revisions remain available.</p>
   <p>When an approved spec opens a pull request, and again each time a re-approved spec publishes a revision, the git commit records an author and a Reviewed-by line for each approver and for each person who commented on the note. When auto-merge is disabled, the generated spec map is included in the same pull request under the same author. These carry the email you selected in settings, or your account email if you selected none. Commit metadata is public and permanent in the target repository's history.</p>
   <p>Reviewer credits use your commit-author email preference separately from notification delivery settings. Publication waits if a credited account has no email; signing in again refreshes its verified addresses.</p>
+  <p>Code traits publish to the project's traits directory. The file, public read API and configured reviewers receive the description, when the trait applies, any paths, alignment and check details, and the resolved text. The file also includes a publication receipt in a YAML comment. A person merges the pull request.</p>
   <h2>Published by the read API</h2>
   <p>The board serves its spec corpus as JSON at <b>/api/specs</b>, unauthenticated, for tools outside the browser: spec text, author login and review counts, excluding any note HedgeDoc marks private, limited or protected. It reaches further than the board's own pages in two ways: it serves the full text of a spec rather than its first paragraph, and its revision endpoints serve the raw note, including review threads the board resolves away.</p>
   <p>The editor's Discussion panel reads general threads and approval history through a public review API. Shared findings appear on both specs and are resolved once. If either source becomes unavailable, the API returns only the thread's status, without messages, source titles, quotes or activity. Approval history starts with recorded actions; older decisions are not reconstructed from names in a note.</p>
@@ -6679,7 +6727,7 @@ async function checkpointState (ns, { review = false, signal } = {}) {
   // detection keys on. Fill in what the PR file lists still answer for; if any
   // path stays unknown the orphan check would accuse a real spec, so it is
   // skipped instead.
-  const mapDoc = specsDir ? readRepoFile(repo, `${specsDir}/README.md`, head, token) : null
+  const mapDoc = specsDir && specsDir !== 'traits' ? readRepoFile(repo, `${specsDir}/README.md`, head, token) : null
   const state = new Map(live)
   const unpathed = [...state.values()].filter(st =>
     st.namespace === ns && st.pr_number && st.pr_state === 'merged' && !st.spec_path)
@@ -6883,6 +6931,7 @@ async function refreshMapPr (ns, who) {
   const token = await serviceTokenFor(ns)
   const specsDir = await nsSpecsDir(ns)
   if (!specsDir) return { error: 'no spec map at the repo apex' }
+  if (specsDir === 'traits') return { error: 'traits/README.md is reserved for the trait index' }
   const { default_branch: base } = await gh('GET', repo, null, token)
   const { object: { sha } } = await gh('GET', `${repo}/git/ref/heads/${base}`, null, token)
   const path = `${specsDir}/README.md`
@@ -7378,7 +7427,7 @@ async function summaryBaseline (source) {
         !publicationCandidate.receiptMatches(result, intents[0], source.namespace, source.id))) {
       throw new Error('The publication baseline does not match its recorded authorization')
     }
-    const body = metadata ? result.body.replace(/^<!-- specdoc-publication:[A-Za-z0-9_-]+ -->\n\n/, '') : result.body
+    const body = metadata ? publicationCandidate.stripPublicationMetadata(result.body) : result.body
     return { ...result, body, documentHash: result.hash, hash: publicationCandidate.digest(body), mode: 'revision' }
   }
   if (state.revisionPr) {
@@ -7562,6 +7611,8 @@ const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, r
 function retagSubmittedRevision (content, _source, { required }) {
   const next = required === 0 ? 'approved' : 'in-review'
   const { end, meta } = frontmatter(content)
+  const trait = parseTrait(meta, resolveCritic(stripFrontmatter(content)))
+  if (trait?.error) throw reviewFail(409, trait.error)
   const tags = metaTags(meta)
   const phases = tags.filter(tag => STATUS_INDEX.has(tag))
   if (phases.length > 1) throw reviewFail(409, 'Leave one lifecycle tag in the spec header, then preview the revision again.')
@@ -7602,7 +7653,7 @@ const revisionRequests = createRevisionRequestService({
     applyRoles(source.spec, policy.roles)
     return { required: policy.required, hash: source.spec.candidate.policy, admitted: source.spec.admitted }
   },
-  toReview: retagSubmittedRevision,
+  frontmatter, toReview: retagSubmittedRevision,
 
   mutateEditor: mutation => { assertPublicationLock(); return mutateEditor(mutation) },
   readReceipt: async (id, operationId) => {

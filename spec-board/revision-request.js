@@ -1,12 +1,14 @@
 'use strict'
 
 const { randomUUID } = require('node:crypto')
+const { isDeepStrictEqual } = require('node:util')
 const { contentHash } = require('./editor-client')
-const { scanCritic, resolvedText, literalRanges } = require('./critic-markup')
+const { scanCritic, resolveCritic, resolvedText, literalRanges } = require('./critic-markup')
 const { esc, wordDiff, diffHtml } = require('./prosediff')
 const { assertNoCredentials } = require('./sensitive-content')
 const { validKey, fingerprint } = require('./public-operations')
 const { anchorText } = require('./feedback')
+const { parseTrait, traitDocument } = require('./trait')
 
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const maxNoteLength = 1000000
@@ -25,10 +27,11 @@ const comparable = body => {
   return out + body.slice(i)
 }
 
-function splitSource (content) {
+function splitSource (content, traitDraft = false) {
   // Use the editor's saved representation for both preview and receipt.
   content = content.replace(/\r\n?/g, '\n')
-  const header = /^(?:\uFEFF)?---[ \t]*\n[\s\S]*?\n---[ \t]*\n/.exec(content)?.[0]
+  const header = /^(?:\uFEFF)?---[ \t]*\n[\s\S]*?\n---[ \t]*(?:\n|$)/.exec(content)?.[0]
+  if (!header && traitDraft) throw fail(400, 'Keep the trait fields between two --- lines.')
   if (!header) throw fail(409, 'The spec header could not be read. Use the editor to correct it first.')
   return { header, body: content.slice(header.length) }
 }
@@ -47,9 +50,13 @@ function prefill (body, proposal, noteId) {
   return body.slice(0, start) + proposal.replacement + body.slice(end)
 }
 
-function revisionBody (current, draft) {
+function normalizeDraft (draft) {
   if (typeof draft !== 'string' || draft.length > maxNoteLength || draft.includes('\0')) throw fail(413, 'The draft is too large or invalid.')
-  draft = draft.replace(/\r\n?/g, '\n')
+  return draft.replace(/\r\n?/g, '\n')
+}
+
+function revisionBody (current, draft) {
+  draft = normalizeDraft(draft)
   const markup = text => scanCritic(text).map(s => s.raw)
   if (JSON.stringify(markup(current)) !== JSON.stringify(markup(draft))) {
     throw fail(400, 'Keep existing inline comments and suggestions intact. Settle those separately in the spec editor.')
@@ -59,6 +66,41 @@ function revisionBody (current, draft) {
   }
   assertNoCredentials(draft)
   return draft
+}
+
+const traitFields = new Set(['description', 'when', 'paths', 'existing', 'check'])
+
+function revisionDraft (source, body, policy, deps) {
+  const base = splitSource(source.content)
+  const trait = source.spec?.trait
+  if (!trait) {
+    const draft = revisionBody(base.body, body)
+    return { before: base.body, draft, content: deps.toReview(base.header + draft, source, policy) }
+  }
+  const proposed = splitSource(normalizeDraft(body), true)
+  const { meta, end } = deps.frontmatter(proposed.header)
+  if (end !== proposed.header.lastIndexOf('\n---') || Object.keys(meta).some(key => !traitFields.has(key))) {
+    throw fail(400, 'Use only description, when, paths, existing and check in the trait header.')
+  }
+  const updated = parseTrait({ kind: 'trait', title: trait.slug, ...meta }, resolveCritic(proposed.body))
+  if (updated.error) throw fail(400, updated.error)
+  const before = traitDocument(trait, base.body)
+  const draft = revisionBody(before, traitDocument(updated, proposed.body))
+
+  // Keep project fields, quoting and comments as authored. Only replace the
+  // trait fields if parsing the result confirms every other value survived.
+  const board = deps.frontmatter(base.header).meta
+  for (const key of traitFields) delete board[key]
+  let omit = false
+  const kept = base.header.replace(/\n---[ \t]*\n?$/, '\n').split('\n').filter(line => {
+    if (/^[^\s#-]/.test(line)) omit = traitFields.has(line.split(':', 1)[0].trim())
+    return !omit || !line || line.startsWith('#')
+  }).join('\n')
+  const content = kept + draft.slice(4)
+  if (!isDeepStrictEqual(deps.frontmatter(content).meta, { ...board, ...meta })) {
+    throw fail(400, 'The spec header could not be preserved. Check the trait fields and header size.')
+  }
+  return { before, draft, content: deps.toReview(content, source, policy) }
 }
 
 function createRevisionRequestService (deps) {
@@ -76,6 +118,7 @@ function createRevisionRequestService (deps) {
   }
 
   async function forDispatch ({ source, thread }) {
+    if (source.spec?.traitError) throw fail(409, source.spec.traitError)
     if (thread.amendment && (!thread.amendment.repo || !thread.amendment.number)) {
       throw fail(409, 'The source pull request is no longer available. Return to Discussion to settle this request.')
     }
@@ -94,13 +137,11 @@ function createRevisionRequestService (deps) {
     const info = await forDispatch(await target(id, threadId, who))
     const { source, thread, policy } = info
     if (thread.resolved || viewed !== targetKey(info)) throw fail(409, 'The request, source, or review policy changed. Compare your draft with the current version.')
-    const base = splitSource(source.content)
-    const draft = revisionBody(base.body, body)
-    const content = deps.toReview(base.header + draft, source, policy)
+    const { before, draft, content } = revisionDraft(source, body, policy, deps)
     assertNoCredentials(content)
     const preview = { purpose: 'revision-preview', noteId: id, threadId, subject: who.subject,
       viewed, bodyHash: contentHash(draft), contentHash: contentHash(content), operationId: randomUUID(), exp: Date.now() + 15 * 60000 }
-    return { info, body: draft, preview, token: deps.sign(preview), diff: diffHtml(wordDiff(base.body, draft)) }
+    return { info, body: draft, preview, token: deps.sign(preview), diff: diffHtml(wordDiff(before, draft)) }
   }
 
   async function submit (id, threadId, who, operationId, body, token, resume = false) {
@@ -141,10 +182,8 @@ function createRevisionRequestService (deps) {
         if (thread.resolved || preview.viewed !== targetKey(eligible)) {
           throw fail(409, 'The request, source, or review policy changed. Compare your draft with the current version.')
         }
-        const base = splitSource(source.content)
-        const draft = revisionBody(base.body, body)
-        const content = deps.toReview(base.header + draft, source, policy)
-        if (preview.bodyHash !== contentHash(draft) || preview.contentHash !== contentHash(content)) {
+        const { draft, content } = revisionDraft(source, body, policy, deps)
+        if (draft !== normalizeDraft(body) || preview.bodyHash !== contentHash(draft) || preview.contentHash !== contentHash(content)) {
           throw fail(409, 'This version differs from the preview. Preview the retained draft again.')
         }
         assertNoCredentials(content)
@@ -204,7 +243,7 @@ function createRevisionRequestService (deps) {
         const proposal = info?.thread.proposal
         if (proposal) html += '<details><summary>Proposed wording</summary><pre>' + esc(proposal.replacement) + '</pre></details>'
         html += action + csrf + hidden('viewed', viewed || '') +
-          '<label>Spec body<textarea name="body" rows="23"' + (preview || frozen ? ' readonly' : '') + '>' + esc(draft) + '</textarea></label>'
+          '<label>' + (source?.spec?.trait ? 'Trait file' : 'Spec body') + '<textarea name="body" rows="23"' + (preview || frozen ? ' readonly' : '') + '>' + esc(draft) + '</textarea></label>'
         if (preview) html += '<section><h2>Changes to submit</h2><pre class="diff">' + preview.diff + '</pre></section>'
         if (preview && preview.info.policy.required === 0) html += '<p>This project does not require reviewer approval. Publication can start once all blocking feedback is settled.</p>'
         html += buttons + '</form>'
@@ -224,7 +263,7 @@ function createRevisionRequestService (deps) {
         if (!pending) {
           info = await forDispatch(info)
           const before = splitSource(info.source.content).body
-          draft = prefill(before, info.thread.proposal, id) ?? before
+          draft = traitDocument(info.source.spec?.trait, prefill(before, info.thread.proposal, id) ?? before)
           viewed = targetKey(info)
         }
       } else {

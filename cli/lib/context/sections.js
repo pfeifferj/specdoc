@@ -119,10 +119,13 @@ function splitRequirements (node, items, slice) {
   }))
 }
 
-function sections (body) {
+function sections (body, kind) {
   const starts = [0]
   for (const match of body.matchAll(/\r\n|\r|\n/g)) starts.push(match.index + match[0].length)
   const lineCount = starts.length > 1 && starts.at(-1) === body.length ? starts.length - 1 : starts.length
+  // A trait makes one prediction. Its applicability and exceptions need to
+  // accompany the example even when a query matches only the code.
+  if (kind === 'trait') return [{ number: 1, heading: 'trait', start: 1, end: lineCount, text: body, ancestors: [] }]
   const slice = (start, end) => body.slice(starts[start - 1], starts[end] ?? body.length)
   const referenceLabels = []
   const env = {

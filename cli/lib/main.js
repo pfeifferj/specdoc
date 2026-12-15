@@ -2,7 +2,7 @@
 const { operations, common, schema, help, kebab } = require('./registry')
 const { usage } = require('./errors')
 const { resolveConfig } = require('./config')
-const { execute, envelope } = require('./operations')
+const { execute, envelope, listFields } = require('./operations')
 function parse (argv) {
   if (!argv.length || argv.length === 1 && ['--help', '-h', 'help'].includes(argv[0])) return { help: true }
   if (argv.length === 1 && argv[0] === '--version') return { version: true }
@@ -66,10 +66,7 @@ function parse (argv) {
     if (name === 'note.update' && !options.state && !/^"[a-f0-9]{64}"$/.test(options.ifMatch || '')) throw usage('An exact quoted strong --if-match ETag or --state is required')
     if (name === 'spec.get' && options.revision && !/^(current|[1-9]\d*)$/.test(options.revision)) throw usage('Invalid revision')
     if (name === 'spec.trailers') require('./context/trailers').normalizeRequest({ path: args[0], ...options })
-    if (name === 'spec.list' && options.fields) {
-      const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'namespace', 'tags', 'author', 'changed', 'comments', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
-      if (options.fields.split(',').some(f => !known.includes(f))) throw usage('Unknown list field')
-    }
+    if (name === 'spec.list' && options.fields) listFields(options.fields)
     if (options.format === 'markdown' && !['spec.get', 'note.get', 'note.diff', 'review.get'].includes(name) && !name.startsWith('context.')) throw usage('Markdown output is unavailable for this operation')
   }
   return { name, options, args, schemaName: name === 'schema' ? argv[1] : undefined }

@@ -35,7 +35,7 @@ function trailersFromSnapshot (options, snapshot, provenance) {
   const spec = snapshot.specs[0]
   if (!spec || typeof spec.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(spec.id) || /[^A-Za-z0-9_-]/.test(spec.id) ||
     spec.namespace !== selected.namespace || !specPathMatches(selected.path, spec.specPath) ||
-    !['feature', 'top-level'].includes(spec.kind) ||
+    !['feature', 'top-level', 'trait'].includes(spec.kind) ||
     !(spec.pr === null || positiveNumber(spec.pr)) || ![null, 'open', 'closed', 'merged'].includes(spec.prState)) {
     throw invalid('The board returned invalid or mismatched specification identity metadata')
   }

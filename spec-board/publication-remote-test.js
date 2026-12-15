@@ -16,7 +16,7 @@ async function run () {
     const c = candidate(source, source.content)
     const body = publishedBody(source)
     const relations = { supersedes: source.supersedes, dependsOn: source.dependsOn }
-    const document = publicationDocument(body, { format: 1, noteId: source.id, namespace: source.namespace, submission: id, candidate: c.hash, bodyHash: digest(body), relations })
+    const document = publicationDocument(body, { format: 1, noteId: source.id, namespace: source.namespace, submission: id, candidate: c.hash, bodyHash: digest(body), relations, ...(source.trait && { trait: source.trait.slug }) })
     return { id, note_id: source.id, namespace: source.namespace, candidate_hash: c.hash, document, document_hash: digest(document),
       relations, spec: structuredClone(source), identities: { author: { name: 'Writer', email: 'writer@example.test' }, reviewers: [{ name: 'Reviewer', email: 'reviewer@example.test' }] },
       path: target, branch: `specdoc/${source.id}-${id}`, revision }
@@ -149,6 +149,27 @@ async function run () {
     assert.equal(mapReads, 0, 'auto-merged publications do not read the shared generated map')
     assert.equal(calls.some(call => call.method === 'PUT' && call.route.endsWith('/README.md')), false,
       'concurrent auto-merged specs cannot conflict through a shared generated map')
+
+    const fields = { title: 'pool-use', kind: 'trait', description: 'Clients reuse one pool.', when: 'Opening connections' }
+    const trait = require('./trait').parseTrait(fields)
+    const source = { ...spec, id: 'pattern', title: fields.title, trait, content: trait.frontmatter + '## Pattern\n' }
+    const first = makeIntent(source)
+    calls.length = 0
+    const published = await openSpecPr(source, '', {}, null, { intent: first, specs: [source], state: new Map() })
+    assert.equal(published.path, 'traits/pool-use.md')
+    assert.equal(files.get(published.path), first.document)
+    assert.match(first.document, /^---\ndescription: "Clients reuse one pool\."\nwhen: "Opening connections"\n# specdoc-publication:/)
+    assert.ok(!calls.some(c => c.route.endsWith('/contents/specs') || c.route.endsWith('/README.md')))
+    const collision = makeIntent({ ...source, id: 'other' })
+    await assert.rejects(openSpecPr(collision.spec, '', {}, null, { intent: collision }), /another candidate/)
+    const change = { ...source, content: source.content + 'Use the client.\n' }
+    const nextTrait = makeIntent(change, 1, published.path)
+    await openSpecPr(change, '', {}, { n: 1, path: published.path }, { intent: nextTrait })
+    assert.equal(files.get(published.path), nextTrait.document)
+    await assert.rejects(openSpecPr(change, '', {}, { n: 1, path: 'traits/other.md' }, { intent: nextTrait }), /trait publication destination/)
+    files.set(published.path, 'Unrelated content')
+    await assert.rejects(openSpecPr(change, '', {}, { n: 2, path: published.path },
+      { intent: makeIntent(change, 2, published.path) }), /matching published trait/)
 
     const oldPath = 'specs/007-existing.md'
     const oldDocument = '# Existing requirement\n\nOriginal text.\n'

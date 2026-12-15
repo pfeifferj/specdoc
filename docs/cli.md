@@ -75,8 +75,8 @@ specdoc spec trailers core/201-lease --namespace owner/specs --check-ref owner/s
 completion prints `Spec: core/201-lease` and `Implements: owner/specs#83` when
 83 is that path's original merged publication pr. filename digits and later
 revision prs do not supply the number. `--check-ref` implies completion and
-rejects a reference that disagrees with the board. top-level specs support
-`Spec:` output but cannot be completed.
+rejects a reference that disagrees with the board. top-level specs and
+[code traits](spec-lifecycle.md#code-traits) support `Spec:` output only.
 
 a path can be canonical or include the published filename's final `.md`.
 if both interpretations identify different specs, the command refuses the
@@ -98,7 +98,9 @@ specdoc spec get NOTE_ID --format markdown
 specdoc note checkout https://md.example.com/NOTE_ID --output spec.md
 ```
 
-`spec get` reads the board's publication-ready representation.
+`spec get` reads the board's publication-ready representation. for code
+traits this includes the trait yaml. use the raw note for edits so the
+board can still identify the project, kind and status.
 `note checkout` reads complete raw source, including yaml frontmatter and
 review markup. it writes `spec.md` and `spec.md.specdoc.json`, refusing to
 overwrite either. the state file contains the original source and exact

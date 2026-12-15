@@ -3,6 +3,12 @@ const fs = require('node:fs')
 const path = require('node:path')
 const { request, mutation, credential, originFor, digest, UUID } = require('./client')
 const { usage, OperationError } = require('./errors')
+function listFields (selection) {
+  const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'when', 'traitError', 'namespace', 'tags', 'author', 'changed', 'comments', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
+  const fields = selection.split(',')
+  if (fields.some(f => !known.includes(f))) throw usage(`Unknown list field; choose ${known.join(',')}`)
+  return fields
+}
 async function input (file, context) {
   if (!file) throw usage('--body-file is required; use - to read stdin')
   let bytes
@@ -152,9 +158,7 @@ async function execute (name, options, args, context) {
       if (!Array.isArray(data.specs)) throw new OperationError('INVALID_RESPONSE', 'Spec list has no specs array')
       let rows = data.specs
       if (options.fields) {
-        const fields = options.fields.split(',')
-        const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'namespace', 'tags', 'author', 'changed', 'comments', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
-        if (fields.some(f => !known.includes(f))) throw usage(`Unknown list field; choose ${known.join(',')}`)
+        const fields = listFields(options.fields)
         rows = rows.map(row => Object.fromEntries(fields.filter(f => Object.hasOwn(row, f)).map(f => [f, row[f]])))
       }
       return envelope(rows, { page: { nextCursor: data.next || null, complete: !data.next }, at: data.at, stale: !!data.stale })
@@ -217,4 +221,4 @@ async function execute (name, options, args, context) {
   }
   throw usage(`Unknown operation: ${name}`)
 }
-module.exports = { execute, input, envelope, refIdentifier, boardId, stateFile }
+module.exports = { execute, input, envelope, refIdentifier, boardId, stateFile, listFields }

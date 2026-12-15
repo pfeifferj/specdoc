@@ -36,6 +36,7 @@ function assertIntent (intent) {
       meta.noteId !== intent.note_id || meta.namespace !== intent.namespace || meta.submission !== intent.id ||
       meta.candidate !== intent.candidate_hash || digest(intent.document) !== intent.document_hash ||
       canonical(meta.relations) !== canonical(intent.relations)) throw new Error('Invalid publication merge intent')
+  return meta
 }
 
 function assertPr (pr, intent) {
@@ -192,7 +193,9 @@ function createPublicationAutoMerge ({ gh, withPublicationLock, authorize, artif
   }
 
   return async function mergePublication (intent, token) {
-    assertIntent(intent)
+    const meta = assertIntent(intent)
+    // The trait format reserves ratification for a person merging the file.
+    if (meta.trait || intent.candidate?.kind === 'trait') return { state: 'disabled' }
     const repo = `/repos/${intent.namespace}`
     const pull = `${repo}/pulls/${intent.pr_number}`
     const current = await authorize(intent)

@@ -1,6 +1,7 @@
 const assert = require('assert/strict')
 const crypto = require('crypto')
 const { createPublicationRecovery } = require('./publication-recovery')
+const { digest, publicationDocument, publicationMetadata, stripPublicationMetadata, receiptMatches } = require('./publication-candidate')
 
 const merge = 'a'.repeat(40)
 const blob = 'b'.repeat(40)
@@ -74,6 +75,45 @@ async function main () {
     f.routes['/repos/o/r/pulls/7'].head.ref = 'renamed'
     await assert.rejects(f.api.recover('o/r', 7, { specsDir: 'specs' }), /ambiguous/)
     await assert.rejects(f.api.recover('o/r', 7, { path: '../outside.md' }), /Invalid recorded/)
+  }
+  {
+    const trait = { slug: 'feature-flags' }
+    const path = 'traits/feature-flags.md'
+    const text = '---\ndescription: "Flags use the common reader."\nwhen: "Checking flags"\n---\n\n'
+    const meta = { format: 1, noteId: 'note', namespace: 'o/r', submission: crypto.randomUUID(), trait: trait.slug,
+      candidate: digest('candidate'), bodyHash: digest(text), relations: { supersedes: null, dependsOn: [] } }
+    const document = publicationDocument(text, meta)
+    assert.ok(document.startsWith('---\ndescription: "Flags use the common reader."\nwhen: "Checking flags"\n'))
+    assert.ok(document.endsWith('\n---\n\n'))
+    assert.deepEqual(publicationMetadata(document), meta)
+    assert.equal(stripPublicationMetadata(document), text)
+    assert.equal(publicationMetadata(document.replace('Checking', 'Reading')), null)
+    assert.equal(publicationMetadata(document + 'Edited body'), null)
+    const extra = text + 'Example\n---\n'
+    const marked = publicationDocument(extra, { ...meta, bodyHash: digest(extra) })
+    const line = marked.match(/^# specdoc-publication:.*\n/m)[0]
+    assert.equal(publicationMetadata(extra.replace('Example\n', 'Example\n' + line)), null, 'a copied marker in the body cannot authenticate the header')
+    assert.throws(() => publicationDocument(text, { ...meta, trait: '../bad' }))
+    const f = fixture({
+      '/repos/o/r/pulls/7/files?per_page=100&page=1': [{ filename: path }, { filename: 'traits/README.md' }, { filename: 'specs/007-spec.md' }],
+      [`/repos/o/r/contents/${path}?ref=${merge}`]: file(document)
+    })
+    f.routes['/repos/o/r/pulls/7'].base.ref = 'main'
+    const result = await f.api.recover('o/r', 7, { specsDir: 'specs', trait, noteId: 'note' })
+    assert.equal(result.path, path)
+    const intent = { id: meta.submission, path, pr_number: 7, base_branch: 'main', namespace: 'o/r', note_id: 'note',
+      candidate_hash: meta.candidate, document_hash: digest(document), relations: meta.relations }
+    assert.ok(receiptMatches(result, intent, 'o/r', 'note'))
+    const other = 'traits/another.md'
+    assert.equal(receiptMatches({ ...result, path: other }, { ...intent, path: other }, 'o/r', 'note'), false)
+    await assert.rejects(f.api.recover('o/r', 7, { trait: { slug: 'another' } }), /missing or ambiguous/)
+    f.routes[`/repos/o/r/contents/${other}?ref=${merge}`] = file(document)
+    await assert.rejects(f.api.recover('o/r', 7, { path: other }), /path/)
+    f.routes[`/repos/o/r/contents/${path}?ref=${merge}`] = file(document.replace('Flags use', 'Flags ignore'))
+    await assert.rejects(f.api.recover('o/r', 7, { path }), /Invalid publication metadata/)
+    const legacyPath = 'traits/007-spec.md'
+    f.routes[`/repos/o/r/contents/${legacyPath}?ref=${merge}`] = file(body)
+    assert.equal((await f.api.recover('o/r', 7, { path: legacyPath })).body, body)
   }
   {
     const first = Array.from({ length: 100 }, (_, i) => ({ filename: `src/${i}.txt` }))

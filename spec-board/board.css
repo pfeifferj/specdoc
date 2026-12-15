@@ -69,6 +69,8 @@
 .card:has(.card-actions) { --title-gutter: 40px; }
 .update-note { margin: 0; color: var(--accent); font-size: 12px; }
 .card h3 { margin: 0; padding-right: var(--title-gutter); font-size: 16px; line-height: 1.35; font-weight: 600; }
+.card .trait-summary { margin: 0; font-size: 14px; line-height: 1.4; }
+.card .trait-summary span { display: block; margin-top: 4px; color: var(--muted); }
 .card .title { text-decoration: none; }
 .card .title:hover { text-decoration: underline; }
 .review-state, .card-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 7px; }

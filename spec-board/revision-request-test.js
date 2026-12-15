@@ -4,7 +4,8 @@ const assert = require('node:assert/strict')
 const { test } = require('node:test')
 const { contentHash } = require('./editor-client')
 const { createRevisionRequestService, prefill, revisionBody } = require('./revision-request')
-const { retagSubmittedRevision } = require('./server')
+const { frontmatter, retagSubmittedRevision } = require('./server')
+const { parseTrait, traitDocument } = require('./trait')
 
 const id = 'specaaaa'
 const threadId = '14'
@@ -59,7 +60,7 @@ function fixture () {
     verify: token => token ? JSON.parse(Buffer.from(token, 'base64url').toString()) : null,
     loadSource: async () => structuredClone(state.source),
     authorizeActor: async () => {}, policy: async () => structuredClone(state.policy),
-    toReview: retagSubmittedRevision,
+    frontmatter, toReview: retagSubmittedRevision,
     readReceipt: async (_, key) => state.receipt?.audit.operationId === key ? state.receipt : null,
     mutateEditor: async input => {
       assert.ok(state.lease)
@@ -91,6 +92,69 @@ function fixture () {
   const submit = result => service.submit(id, threadId, who, result.preview.operationId, result.body, result.token)
   return { state, service, page, prepare, submit, viewed }
 }
+
+function traitFixture () {
+  const f = fixture()
+  const content = '---\ntitle: record-order\ndescription: "Records keep their order."\n' +
+    'tags: [spec, approved] # phase\nkind: trait\nwhen: "Removing a record"\n' +
+    'paths:\n  - "src/*.rs"\nowner: author\nnamespace: team/specs\n---\n\n' +
+    '## Pattern\n\nKeep the sequence. {>>@reader: check this<<}\n'
+  const trait = parseTrait(frontmatter(content).meta)
+  Object.assign(f.state.source, { title: trait.slug, spec: { trait }, content, contentHash: contentHash(content) })
+  const file = traitDocument(trait, content.split('\n---\n')[1])
+  return { ...f, file }
+}
+
+test('a trait revision previews and submits changes to the pattern metadata alone', async () => {
+  const f = traitFixture()
+  const form = await f.page()
+  assert.match(form.html, /Trait file<textarea[^>]*>---\ndescription:/)
+  assert.doesNotMatch(form.html, /namespace:|title:|tags:|owner:|kind:/)
+  const proposed = f.file.replace('Removing', 'Deleting').replace('paths: ["src/*.rs"]',
+    'existing: aligned\ncheck:\n  test: "tests/order"\n  covers: "The sequence remains ordered."')
+  const preview = await f.prepare(proposed)
+  assert.match(preview.diff, /Removing<\/del>/)
+  assert.doesNotMatch(preview.diff, /tags:|owner:|kind:/)
+  const before = frontmatter(f.state.source.content).meta
+  delete before.paths
+  await f.submit(preview)
+  assert.deepEqual(frontmatter(f.state.source.content).meta, { ...before,
+    ...frontmatter(proposed).meta, tags: ['spec', 'in-review'] })
+  assert.match(f.state.source.content, /# phase\n/)
+  assert.match(f.state.source.content, /Keep the sequence\. \{>>@reader: check this<<\}\n$/)
+})
+
+test('a trait without sections can be revised without adding a body or losing its review status', async () => {
+  const f = traitFixture()
+  f.state.policy.required = 0
+  const { source } = f.state
+  source.content = source.content.split('\n---\n')[0] + '\n---'
+  source.contentHash = contentHash(source.content)
+  const file = f.file.split('\n---\n')[0] + '\n---'
+  const p = await f.prepare(file.replace('Records keep', 'Records retain'))
+  await f.submit(p)
+  assert.deepEqual(frontmatter(source.content).meta.tags, ['spec', 'approved'])
+  assert.equal(frontmatter(source.content).meta.description, 'Records retain their order.')
+  assert.equal(source.content.split('\n---\n')[1].trim(), '')
+})
+
+test('a trait revision cannot change routing, hide a comment, introduce invalid fields or submit a different file', async () => {
+  const f = traitFixture()
+  const proposal = f.file.replace('Records keep', 'Records retain')
+  for (const field of ['title: renamed', 'kind: feature', 'owner: other', 'namespace: o/r', 'tags: [spec, approved]',
+    'description: "Duplicate"', 'check: { test: missing-covers }', 'existing: yes', 'extra: true']) {
+    await assert.rejects(f.prepare(proposal.replace('---\n', '---\n' + field + '\n')), { status: 400 })
+  }
+  for (const invalid of [proposal.slice(4), proposal.replace('## Pattern', '# Wrong'),
+    proposal.replace('\n---\n', '\n---extra\nowner: other\n---\n'),
+    proposal.replace('{>>@reader: check this<<}', ''), f.file.replace('"Removing a record"', 'Removing a record')]) {
+    await assert.rejects(f.prepare(invalid), { status: 400 })
+  }
+  const p = await f.prepare(proposal)
+  p.body = p.body.replace('retain', 'preserve')
+  await assert.rejects(f.submit(p), { status: 409 })
+  assert.equal(f.state.mutations, 0)
+})
 
 test('preview is owner-only, matches the exact body, and writes nothing', async () => {
   const f = fixture()

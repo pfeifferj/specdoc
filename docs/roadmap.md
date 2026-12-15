@@ -21,8 +21,8 @@ selects one, and escape closes the dropdown. a viewer who cannot assign
 reaches the same panel, and it says who may change it.
 
 to fill a milestone in one go, open it on the planning page and expand **Edit
-milestone**: the checklist covers the project's specs apart from superseded
-and top-level ones. its members and the specs no milestone holds are rows in
+milestone**. the checklist covers the project's feature specs except those
+that have been superseded. its members and the specs no milestone holds are rows in
 the list; a spec another milestone holds sits behind **Held by other
 milestones**, labelled `(in <milestone>)`, and ticking it moves it here on the
 same save. unticking a member leaves the spec with no milestone. every member
@@ -89,8 +89,9 @@ for a spec awaiting publication. [Dependency examples](spec-lifecycle.md#the-map
 itself is approved; the approval gate checks quorum, unresolved comments,
 pending suggestions and role availability. cycles, unresolved references and
 superseded prerequisites are reported as blockers on the spec; fix their
-`depends-on` references in the notes. top-level specs are inherited design
-constraints; they cannot be milestone members or prerequisites.
+`depends-on` references in the notes. only feature specs can be milestone
+members. listing a top-level spec or [code trait](spec-lifecycle.md#code-traits)
+as a prerequisite blocks readiness.
 
 the computed order (`wave`, blockers, readiness) is served by
 [`/api/roadmap`](api.md) for tools that want to plan from it.
@@ -104,8 +105,9 @@ and do not count as completed; remove them if they no longer belong in the
 milestone. an empty milestone has no progress bar.
 
 only publicly readable specs appear. if an assigned note disappears, becomes
-private, changes project, or becomes a top-level spec, the milestone shows
-an incomplete-progress warning without exposing that note's identity or count.
+private, changes project or becomes a top-level spec or code trait, the
+milestone warns that progress is incomplete without exposing that note's
+identity or count.
 project approvers and board admins can remove assignments for confirmed
 deleted notes from the **Deleted specs** panel. planning history is retained;
 private or temporarily unavailable notes cannot be removed through this action.

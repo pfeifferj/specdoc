@@ -4,7 +4,8 @@ const assert = require('node:assert/strict')
 const crypto = require('node:crypto')
 const { Pool } = require('pg')
 const intents = require('./publication-intent')
-const { candidate, canonical, digest, publicationDocument } = require('./publication-candidate')
+const { candidate, canonical, digest, publicationDocument, stripPublicationMetadata } = require('./publication-candidate')
+const { parseTrait, traitDocument } = require('./trait')
 const { supersedePendingPublication, pendingInitialIntents } = require('./publication-replacement')
 
 const connectionString = process.env.AUDIT_TEST_DATABASE_URL
@@ -80,6 +81,23 @@ async function main () {
     assert.notEqual(reverted.id, first.id, 'reapproving a superseded candidate creates a fresh submission')
     assert.equal((await create('A')).id, reverted.id, 'retrying the fresh candidate resumes it')
     await assert.rejects(tx(client => intents.createIntent(client, { ...spec('A'), id: 'missing' }, candidate(spec('A'), 'A'), [], {})), /Publication state is required/)
+
+    await db.query("INSERT INTO spec_board_state(note_id,namespace) VALUES ('pattern','team/specs')")
+    const trait = parseTrait({ kind: 'trait', title: 'feature-flags', description: 'Flags use a common reader.', when: 'Reading a flag' })
+    const pattern = { ...spec(traitDocument(trait)), id: 'pattern', title: trait.slug, trait }
+    const reviewed = candidate(pattern, '')
+    const submit = (source, path) => tx(client => intents.createIntent(client, source, reviewed, [], {}, 0, path))
+    const path = 'traits/feature-flags.md'
+    const proposal = await submit(pattern)
+    assert.equal(stripPublicationMetadata(proposal.document), pattern.publicationBody)
+    await assert.rejects(submit(pattern, 'traits/renamed.md'), /reviewed candidate/)
+    await assert.rejects(submit({ ...pattern, publicationBody: pattern.publicationBody.replace('Reading', 'Writing') }, path), /reviewed candidate/)
+    await db.query("UPDATE spec_board_publication_intents SET pr_number=3,path=$2,base_sha=$3,base_branch='main' WHERE id=$1",
+      [proposal.id, path, 'a'.repeat(40)])
+    const recovered = { number: 3, state: 'merged', namespace: pattern.namespace, path, base: 'main', commit: 'b'.repeat(40), body: proposal.document }
+    const receipt = await intents.verifiedReceipt(db, recovered, pattern.namespace, pattern.id)
+    assert.deepEqual(receipt.metadata.trait, { slug: trait.slug })
+    assert.equal(receipt.metadata.topLevel, false)
 
     // The old candidate digest included the feedback bot in the complete roles document.
     const body = 'Reviewed revision.'

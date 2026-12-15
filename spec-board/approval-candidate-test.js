@@ -16,6 +16,24 @@ const current = (body, fields) => candidate({ ...spec, ...fields }, body)
 const receiptFor = original => ({ candidate_hash: original.hash, policy_hash: original.policy,
   open_comment_ends: openCommentEnds(original.value.body) })
 
+test('a trait approval binds the filename and published fields without moving comment offsets', () => {
+  const trait = { slug: 'feature-flags', frontmatter: '---\ndescription: "Flags use the common reader."\nwhen: "Checking flags"\n---\n\n' }
+  const body = 'Read the release flag. ' + root
+  const fields = { title: trait.slug, trait }
+  const reviewed = current(body, fields)
+  assert.equal(reviewed.value.kind, 'trait')
+  assert.equal(reviewed.value.body, body)
+  const receipt = receiptFor(reviewed)
+  assert.ok(matchesApproval(current(body + marker, fields), receipt))
+  for (const change of [null, { ...trait, slug: 'renamed' },
+    { ...trait, frontmatter: trait.frontmatter.replace('Checking', 'Reading') },
+    { ...trait, frontmatter: trait.frontmatter.replace('---\n\n', 'existing: aligned\n---\n\n') }]) {
+    const changed = current(body + marker, { ...fields, trait: change })
+    assert.equal(matchesApproval(changed, receipt), false)
+    assert.equal(matchesReviewedCandidate(changed, reviewed.value, reviewed.hash), false)
+  }
+})
+
 // Reproduce the original format independently of the compatibility reader.
 function legacyCandidate (body, roles, fields = {}) {
   const rules = governance(roles)

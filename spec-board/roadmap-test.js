@@ -56,7 +56,7 @@ assert.equal(implemented.milestones[0].implemented, 1)
   const candidates = [spec('ready'), spec('unpublished'), spec('awaiting-merge'), spec('revision-in-review', [], { statusIdx: 2 }),
     spec('approval-needed', [], { required: 1 }), spec('blocked', ['ready']), spec('after-shipped', ['shipped']),
     spec('shipped', [], { namespace: 'other/project', statusIdx: 2 }), spec('tagged-implemented', [], { statusIdx: 4 }),
-    spec('retired'), spec('top-level', [], { topLevel: true })]
+    spec('retired'), spec('top-level', [], { topLevel: true }), spec('pattern', [], { trait: { slug: 'pattern' } })]
   const publications = new Map(candidates.map((s, i) => [s.id, { pr_number: i + 1, pr_state: 'merged' }]))
   publications.delete('unpublished')
   publications.get('awaiting-merge').pr_state = 'open'
@@ -89,6 +89,18 @@ assert.equal(positiveId('9223372036854775808'), false)
 assert.throws(() => milestoneInput({ title: 'a', checkpointTag: 'refs/tags/other' }))
 const people = { milestones: [ms], assignments: [assignment('a', { implementers: [{ id: 'u1', login: 'alice' }] }), assignment('b', { milestoneId: null })] }
 const decorated = decorateSpecs(specs, people)
+{
+  const trait = spec('a', [], { trait: { slug: 'pattern' } })
+  const [note] = decorateSpecs([trait], people)
+  assert.equal(note.milestone, null)
+  assert.deepEqual(note.implementers, [])
+  const plan = roadmap([trait, spec('b', ['a'])], new Map(), people)
+  assert.deepEqual(plan.nodes.map(n => n.id), ['b'])
+  assert.equal(plan.milestones[0].incomplete, true)
+  assert.equal(plan.nodes[0].dependencies[0].state, 'invalid')
+  assert.equal(plan.nodes[0].ready, false)
+  assert.match(plan.nodes[0].blockers.join(), /traits/i)
+}
 assert.equal(filterSpecs(decorated, { implementer: 'me' }, { uid: 'u1' })[0].id, 'a')
 assert.equal(filterSpecs(decorated, { implementer: 'none' }).some(s => s.id === 'a'), false)
 assert.equal(filterSpecs(decorated, { milestone: 'none' }).some(s => s.id === 'b'), true)

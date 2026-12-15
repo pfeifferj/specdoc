@@ -62,6 +62,19 @@ async function main () {
   assert.match(foreign, /Unrelated validation/)
   await assert.rejects(context(ctx, { task: 'validation', anchors: ['spec:no-such-note'] }), /unknown anchor/)
 
+  const rule = '---\ndescription: "Timers use the injected clock."\nwhen: "Scheduling a lease renewal"\n---\n\n## Pattern\n\n```rust\nclock.now()\n```\n\n## Exceptions\n\nStartup uses the system clock.\n'
+  const clock = spec('lease-clock', rule, { kind: 'trait', specPath: 'traits/lease-clock.md', prState: 'merged', when: 'Scheduling a lease renewal' })
+  const traits = fixture([spec('a', 'Another topic.'), clock])
+  traits.ctx.specs.fetchJson = async () => ({ body: { specs: traits.ctx.specs.all, next: null }, maxAge: 60 })
+  await traits.ctx.specs.load()
+  assert.deepStrictEqual(traits.ctx.specs.search('scheduling').map(s => s.id), ['lease-clock'])
+  const related = await context(traits.ctx, { task: 'scheduling', max_docs: 1, max_tokens: 1800 })
+  assert.ok(related.includes(rule), 'matching the activity keeps the pattern and exceptions in the same excerpt')
+  assert.strictEqual(related.match(/^section:/gm).length, 1)
+  assert.doesNotMatch(await context(traits.ctx, { task: 'unrelated', max_tokens: 1800 }), /injected clock|inherited top-level/)
+  const traitId = sectionId('lease-clock', bodyHash(rule), 1)
+  assert.ok((await getSection(traits.ctx, { id: traitId, max_tokens: 1800 })).includes(rule))
+
   const pinnedId = sectionId('a', bodyHash(records[0].body), 2)
   let scored = []
   const ranked = await context(ctx, { task: 'validation', anchors: [pinnedId], max_tokens: 3000 }, {

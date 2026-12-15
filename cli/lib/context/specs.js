@@ -183,7 +183,9 @@ function normalize (s) {
   return {
     ...s,
     title: oneLine(s.title),
-    abstract: oneLine(s.abstract),
+    // Search and the pre-fetch ranking both use this summary. An activity
+    // can be the only term a task shares with a trait.
+    abstract: s.kind === 'trait' ? [s.abstract, s.when].map(oneLine).filter(Boolean).join(' ') : oneLine(s.abstract),
     superseded: !!s.superseded,
     dependsOn: Array.isArray(s.dependsOn) ? s.dependsOn.map(oneLine) : [],
     supersedes: oneLine(s.supersedes) || null

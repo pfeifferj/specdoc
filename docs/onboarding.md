@@ -44,7 +44,9 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
 2. protect the default branch against deletion and force pushes. require the
    repository checks that validate published specs. projects using github
    review can also require codeowners approval for `specs/**` (`*` in repo
-   mode). projects that finish their review in specdoc can enable
+   mode). include `traits/**` in the rules for projects that publish
+   [code traits](spec-lifecycle.md#code-traits). projects that finish
+   their review in specdoc can enable
    [automatic publication](#automatic-publication).
 
 3. add the repo to the board's `NAMESPACES` env (comma-separated) and roll
@@ -98,6 +100,7 @@ flow; specs pointing anywhere else get a red chip with the repo name, titled
   specs: they stay where they are, and numbering starts over in the new dir.
   a subdir also gets a generated `README.md` [spec map](spec-lifecycle.md#the-map);
   the apex layout does not, since that file is the project's own.
+  code traits always go to `traits/<slug>.md` at the repository root.
 
 ## automatic publication
 
@@ -147,8 +150,9 @@ the publication app a pull-request-only bypass there. keep required checks and
 pr requirements in rulesets that the app cannot bypass. an administrator token
 with broader bypass grants can also bypass additional github requirements.
 
-this setting does not merge configuration changes, checkpoint requests or
-standalone map updates. those follow the repository's normal review process.
+code traits require a human merge even when automatic publication is enabled.
+configuration changes, checkpoint requests and standalone map updates also
+follow the repository's normal review process.
 
 ## repo mode
 

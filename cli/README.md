@@ -34,7 +34,15 @@ specdoc spec trailers core/201-lease --namespace owner/specs --complete
 the first prints `Spec:`. completion also prints `Implements:` using the
 original merged publication pr. `--check-ref owner/specs#83` checks a supplied
 completion reference against that mapping. the lookup refuses stale, missing
-or ambiguous data; it never guesses from filename digits.
+or ambiguous data. the lookup never guesses from filename digits.
+published traits such as `traits/lease-clock.md` accept a `Spec:` reference.
+only feature specs support completion.
+
+`spec list --fields title,kind,abstract,when,traitError` shows each trait's
+description, activity and any format error. `context search` matches the
+activity too. `context query` keeps each trait together as one section and
+selects it by task terms or reference. use `context pin` with a merged
+`traits/<slug>.md` file to keep the reviewed version for a task.
 
 login stores an expiring author token in the os keyring. linux uses secret
 service. choose `--storage file` explicitly when no keyring is available.

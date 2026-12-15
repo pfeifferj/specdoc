@@ -2,6 +2,7 @@ const { specRef } = require('./refs')
 const { dependencyGraph } = require('./direct-dependencies')
 
 const STATUSES = ['draft', 'ready-for-review', 'in-review', 'approved', 'implemented']
+const isFeature = spec => !spec.topLevel && !spec.trait
 const fail = (status, message) => Object.assign(new Error(message), { status })
 const positiveId = value => typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
 function version (value) {
@@ -26,7 +27,7 @@ function decorateSpecs (specs, data) {
   const assignments = new Map(data.assignments.map(a => [a.noteId, a]))
   return specs.map(s => {
     const a = assignments.get(s.id)
-    const valid = a && a.namespace === s.namespace && !s.topLevel
+    const valid = a && a.namespace === s.namespace && isFeature(s)
     const m = valid && milestones.get(a.milestoneId)
     return { ...s, planningVersion: a ? a.version : 0,
       milestone: m && m.namespace === s.namespace ? { id: m.id, title: m.title, dueDate: m.dueDate, state: m.state } : null,
@@ -48,7 +49,7 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
   }
   const byId = new Map(decorated.map(s => [s.id, s]))
   const graph = dependencyGraph(decorated, state)
-  const nodes = decorated.filter(s => !s.topLevel).map(s => {
+  const nodes = decorated.filter(isFeature).map(s => {
     const st = state.get(s.id) || {}
     return { id: s.id, namespace: s.namespace, title: s.title, url: s.url,
       status: st.implemented_at ? 'implemented' : STATUSES[s.statusIdx],
@@ -64,7 +65,7 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
       const dep = id && nodeMap.get(id)
       node.dependencies.push(target ? { id, title: target.title, namespace: target.namespace, url: target.url,
         milestoneId: dep && dep.milestone ? dep.milestone.id : null,
-        state: target.topLevel ? 'invalid' : dep.superseded ? 'superseded' : dep.implemented ? 'implemented' : 'pending' }
+        state: !dep ? 'invalid' : dep.superseded ? 'superseded' : dep.implemented ? 'implemented' : 'pending' }
         : { id: null, title: 'Unresolved prerequisite', state: 'unresolved' })
     }
   }
@@ -103,7 +104,8 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
     for (const d of n.dependencies) {
       if (d.state === 'unresolved') n.blockers.push('Unresolved prerequisite')
       if (d.state === 'superseded') n.blockers.push('Superseded prerequisite')
-      if (d.state === 'invalid') n.blockers.push('Top-level specs cannot be implementation prerequisites')
+      if (d.state === 'invalid') n.blockers.push(byId.get(d.id).trait
+        ? 'Traits cannot be implementation prerequisites' : 'Top-level specs cannot be implementation prerequisites')
     }
     const pending = edges(n).map(id => nodeMap.get(id))
     if (!n.cycle && pending.some(d => d.wave === null)) n.blockers.push('Blocked by an unresolved dependency or cycle')
@@ -130,7 +132,7 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
   for (const a of data.assignments) {
     const count = counts.get(a.milestoneId)
     const spec = byId.get(a.noteId)
-    if (count && (!spec || spec.namespace !== count.namespace || spec.topLevel)) count.incomplete = true
+    if (count && (!spec || spec.namespace !== count.namespace || !isFeature(spec))) count.incomplete = true
   }
   const milestones = data.milestones.map(m => {
     const { total, implemented, incomplete } = counts.get(m.id)
@@ -144,7 +146,7 @@ function roadmap (specs, state, data, now = new Date(), approvalAllowed = () => 
 function implementationSpecIds (specs, state, selection, approvalAllowed) {
   const waiting = new Set(specs.filter(spec => {
     const publication = state.get(spec.id)
-    return !spec.topLevel && STATUSES[spec.statusIdx] !== 'implemented' && publication?.pr_number &&
+    return isFeature(spec) && STATUSES[spec.statusIdx] !== 'implemented' && publication?.pr_number &&
       publication.pr_state === 'merged' && !publication.implemented_at && !publication.superseded_at
   }).map(spec => spec.id))
   if (selection === 'waiting') return waiting
@@ -152,4 +154,4 @@ function implementationSpecIds (specs, state, selection, approvalAllowed) {
   return new Set(nodes.filter(node => node.ready && waiting.has(node.id)).map(node => node.id))
 }
 
-module.exports = { fail, positiveId, version, milestoneInput, decorateSpecs, filterSpecs, roadmap, implementationSpecIds }
+module.exports = { fail, positiveId, version, milestoneInput, decorateSpecs, filterSpecs, roadmap, implementationSpecIds, isFeature }

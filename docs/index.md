@@ -15,8 +15,10 @@ a note becomes a spec via frontmatter `tags: [spec, <status>]` with statuses
 `draft`, `ready-for-review`, `in-review`, `approved`, `implemented`. reviewers
 and quorum come from `.specs/roles.yml` in the branch-protected target repo. a
 comment thread starts the review. once quorum is met and every thread is
-resolved, the board locks the note and opens `<specs-dir>/NNN-slug.md` as
-a pr. a commit containing `Implements: owner/spec-repo#N` closes the loop.
+resolved, the board locks the note and opens a pr. a commit containing
+`Implements: owner/spec-repo#N` marks a feature implemented.
+[top-level specs](spec-lifecycle.md#top-level-specs) and
+[code traits](spec-lifecycle.md#code-traits) have no implementation stage.
 
 ## where to go next
 

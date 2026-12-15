@@ -2,6 +2,7 @@
 
 const crypto = require('crypto')
 const { canonical, digest, candidateForPolicy, publicationDocument, receiptMatches } = require('./publication-candidate')
+const { traitPath } = require('./trait')
 
 async function migrate (db) {
   for (const [name, type] of [['candidate_hash', 'text'], ['policy_hash', 'text'], ['provider', 'text'], ['subject', 'text'], ['open_comment_ends', 'integer[]']]) {
@@ -62,6 +63,11 @@ async function recordEvent (db, noteId, actor, action, evidence) {
 }
 
 async function createIntent (db, spec, candidate, approvals, identities, revision = 0, path = null) {
+  const trait = candidate.value.trait
+  if (trait && (!traitPath(trait.slug) || (path && path !== traitPath(trait.slug)) ||
+      !trait.frontmatter || !spec.publicationBody.startsWith(trait.frontmatter))) {
+    throw new Error('The trait path and header must match the reviewed candidate')
+  }
   const locked = await db.query('SELECT note_id FROM spec_board_state WHERE note_id=$1 FOR UPDATE', [spec.id])
   if (locked.rows.length !== 1) throw new Error('Publication state is required before authorizing a submission')
   const existing = await db.query(`SELECT i.* FROM spec_board_publication_intents i
@@ -81,6 +87,7 @@ async function createIntent (db, spec, candidate, approvals, identities, revisio
   const relations = { supersedes: candidate.value.supersedes, dependsOn: candidate.value.dependsOn }
   const metadata = { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,
     candidate: candidate.hash, bodyHash: digest(spec.publicationBody), relations }
+  if (trait) metadata.trait = trait.slug
   const document = publicationDocument(spec.publicationBody, metadata)
   const branch = `specdoc/${spec.id}-${id}`
   const { rows: [intent] } = await db.query(`INSERT INTO spec_board_publication_intents
@@ -103,7 +110,8 @@ async function verifiedReceipt (db, recovered, namespace, noteId) {
     [intent.id, recovered.number, recovered.commit])
   return { submission: intent.id, candidate: intent.candidate_hash, commit: recovered.commit,
     number: recovered.number, namespace, noteId, relations: intent.relations,
-    metadata: { title: intent.candidate.title, category: intent.candidate.area, topLevel: intent.candidate.kind === 'top-level' } }
+    metadata: { title: intent.candidate.title, category: intent.candidate.area, topLevel: intent.candidate.kind === 'top-level',
+      ...(meta.trait ? { trait: { slug: meta.trait } } : {}) } }
 }
 
 async function retire (db, targetId, receipt) {

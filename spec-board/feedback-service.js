@@ -38,7 +38,7 @@ function createFeedbackService (deps) {
     const eligible = specs.filter(s => {
       const st = state.get(s.id)
       return st && (st.namespace || s.namespace) === ns && st.spec_path && st.pr_state === 'merged' &&
-        s.admitted === true && !st.superseded_at && publicSpec(s) && (s.topLevel ? s.statusIdx >= 3 : linked.has(st.pr_number))
+        s.admitted === true && !s.trait && !st.superseded_at && publicSpec(s) && (s.topLevel ? s.statusIdx >= 3 : linked.has(st.pr_number))
     })
     return eligible.some(s => !s.topLevel) ? eligible : []
   }
@@ -251,7 +251,7 @@ function createFeedbackService (deps) {
       }
     }
     await processJob(job)
-    const visible = await deps.permittedTargets(specs.filter(s => s.admitted && publicSpec(s)).map(s => s.id))
+    const visible = await deps.permittedTargets(specs.filter(s => s.admitted && !s.trait && publicSpec(s)).map(s => s.id))
     if (deps.applyProposals) {
       const byNote = new Map()
       const sources = scans.map(({ ns, repo }) => ({ namespace: ns, repo }))

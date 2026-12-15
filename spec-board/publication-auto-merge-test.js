@@ -11,6 +11,7 @@ function fixture (change = {}, reviewedBody = 'Reviewed body.', historicalRoles 
   const roles = change.roles || { approvers: ['42'], authors: ['42'], 'approvals-required': 1,
     'auto-merge': { method: 'merge', checks: [{ name: 'validate', 'app-id': 15368 }] } }
   const spec = { id: 'note', namespace: 'team/specs', title: 'A requirement', permission: 'editable', ownerSubject: '42', roles }
+  if (change.trait) Object.assign(spec, { title: change.trait.slug, trait: change.trait })
   const current = candidate(spec, reviewedBody)
   let value = current
   if (historicalRoles) {
@@ -22,11 +23,13 @@ function fixture (change = {}, reviewedBody = 'Reviewed body.', historicalRoles 
   }
   const id = '11111111-2222-4333-8444-555555555555'
   const relations = { supersedes: null, dependsOn: [] }
-  const document = publicationDocument('Reviewed body.', { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,
-    candidate: value.hash, bodyHash: digest('Reviewed body.'), relations })
+  const text = (spec.trait?.frontmatter || '') + 'Reviewed body.'
+  const document = publicationDocument(text, { format: 1, noteId: spec.id, namespace: spec.namespace, submission: id,
+    candidate: value.hash, bodyHash: digest(text), relations, trait: spec.trait?.slug })
   const intent = { id, note_id: spec.id, namespace: spec.namespace, candidate: value.value, candidate_hash: value.hash, policy_hash: value.policy,
     document, document_hash: digest(document), spec: { ...spec, roles: historicalRoles || roles }, relations, path: 'specs/001-requirement.md', base_sha: base,
     branch: 'specdoc/note-submission', base_branch: 'main', pr_number: 3 }
+  if (spec.trait) intent.path = `traits/${spec.trait.slug}.md`
   const pr = { number: 3, state: 'open', draft: false, mergeable: true, mergeable_state: 'clean',
     body: `<!-- specdoc-intent:${id};candidate:${value.hash};note:note -->`,
     head: { ref: intent.branch, sha: head, repo: { full_name: 'team/specs' } },
@@ -119,6 +122,12 @@ test('merge policy is opt-in and requires explicit check names and App IDs', () 
     { method: 'merge', checks: [{ name: 'validate', 'app-id': 1 }], bypass: true }]) {
     assert.throws(() => mergePolicy({ 'auto-merge': value }))
   }
+})
+
+test('a trait needs a human merge even when automatic merging is configured', async () => {
+  const f = fixture({ trait: { slug: 'feature-flags', frontmatter: '---\ndescription: "Flags use one reader."\nwhen: "Reading flags"\n---\n\n' } })
+  assert.deepEqual(await f.merge(), { state: 'disabled' })
+  assert.deepEqual(f.calls, [])
 })
 
 test('merges only the reviewed head after two current authorization reads', async () => {

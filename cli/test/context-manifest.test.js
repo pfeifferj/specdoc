@@ -68,6 +68,24 @@ test('pinned authority stays on exact Git bytes when the board, selected branch 
   }
 })
 
+test('pinning one code trait retains the activity, pattern and exceptions as one section', async t => {
+  const f = fixture(t)
+  const body = '---\ndescription: "Timers use the injected clock."\nwhen: "Scheduling a lease renewal"\n---\n\n## Pattern\n\n```rust\nclock.now()\n```\n\n## Exceptions\n\nStartup uses the system clock.\n'
+  const file = 'traits/lease-clock.md'
+  fs.mkdirSync(path.join(f.repo, 'traits'))
+  fs.writeFileSync(path.join(f.repo, file), body)
+  f.git('add', file)
+  f.git('-c', 'commit.gpgsign=false', 'commit', '-qm', 'Describe timer use')
+  Object.assign(f.config.sources[0], { path: file, requirements: [{ id: 'lease-clock', sections: [1] }] })
+  const ctx = await f.context(f.pin())
+  assert.equal(ctx.specs.specs[0].kind, 'trait')
+  const packet = await ctx.contextPacket({ task: 'renewal', require_complete: true, max_tokens: 3000 })
+  assert.equal(packet.sections.length, 1)
+  assert.equal(packet.sections[0].text, body)
+  assert.deepEqual(packet.sections[0].lines, { start: 1, end: 14 })
+  assert.ok((await ctx.get({ id: packet.sections[0].id, max_tokens: 3000 })).includes(body))
+})
+
 test('declared missing dependencies and unconfirmed selections remain gaps, and strict mode refuses them', async t => {
   const f = fixture(t)
   f.config.sources[0].dependencies = ['recovery']

@@ -93,7 +93,13 @@ function createManifest (config, base = process.cwd()) {
       ...(s.reference ? { reference: s.reference } : {}), role: s.role, authority: s.authority,
       selectedRef: s.revision, dependencies: [...s.dependencies], requirements: s.requirements }
     const { blob, sha256: hash, body } = readSource(source)
-    const parsed = sections(body)
+    // Record the choice when pinning so old manifests keep their original
+    // section numbers, including ordinary specs under an area named traits.
+    if (/^traits\/[a-z0-9]+(?:-[a-z0-9]+)*\.md$/.test(source.path)) {
+      const header = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(body)?.[1] || ''
+      if (/^description:[ \t]*"/m.test(header) && /^when:[ \t]*"/m.test(header)) source.kind = 'trait'
+    }
+    const parsed = sections(body, source.kind)
     const requirements = s.requirements.map(r => ({ id: r.id, sections: r.sections.map(selector => {
       const matches = parsed.filter(section => Number.isSafeInteger(selector) ? section.number === selector : section.label === selector)
       if (matches.length !== 1) throw invalid(`Source ${s.id} requirement ${r.id} section selector ${selector} must match exactly one section`)
@@ -125,7 +131,7 @@ function loadManifest (file) {
     if (!bounded(source.repository, 4096) || !path.isAbsolute(source.repository) || !fullRevision(source.revision) || !fullRevision(source.blob) || !/^[a-f0-9]{64}$/.test(source.sha256 || '')) throw invalid(`Source ${source.id} lacks a pinned repository, revision, blob or SHA-256`)
     const actual = readSource(source)
     if (actual.blob !== source.blob || actual.sha256 !== source.sha256) throw invalid(`Source ${source.id} hash mismatch; pinned bytes cannot be replaced`)
-    const numbers = new Set(sections(actual.body).map(s => s.number))
+    const numbers = new Set(sections(actual.body, source.kind).map(s => s.number))
     if (source.requirements.some(r => r.sections.some(n => !Number.isSafeInteger(n) || !numbers.has(n)))) throw invalid(`Source ${source.id} has an invalid pinned section mapping`)
   }
   const gaps = gapsFor(manifest)
@@ -139,7 +145,7 @@ class ManifestSpecs extends Specs {
     this.manifest = manifest
     this.requiredGaps = manifest.requiredGaps
     this.all = manifest.sources.map(source => ({ id: source.id, namespace: source.namespace, title: source.path,
-      status: 'pinned', kind: 'feature', abstract: '', dependsOn: source.dependencies, supersedes: null, superseded: false,
+      status: 'pinned', kind: source.kind === 'trait' ? 'trait' : 'feature', abstract: '', dependsOn: source.dependencies, supersedes: null, superseded: false,
       pr: source.reference ? Number(source.reference.split('#')[1]) : null, specPath: source.path, url: '', pinned: source,
       requiredSections: source.role === 'governing' ? [...new Set(source.requirements.flatMap(r => r.sections))] : [] }))
     this.select()

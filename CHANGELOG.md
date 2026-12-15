@@ -4,6 +4,9 @@
 
 ### changes
 
+- choose **New spec** then **Code trait** to review one recurring code
+  pattern in ensured's trait format. a person merges the resulting
+  `traits/<slug>.md` pull request even when automatic publication is enabled.
 - Review reminders skip the spec owner and stop when a spec leaves review.
   Digests still explain when an earlier approval no longer counts.
 - Each board lane shows its five most recently edited specs. Expand older

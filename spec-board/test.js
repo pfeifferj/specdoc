@@ -171,11 +171,12 @@ const supd = buildBoard(specs, new Map([['abc', { pr_number: 7, superseded_at: n
 assert.strictEqual(supd.reduce((n, b) => n + b.length, 0), 0)
 // non-implemented spec keeps its PR + state on its card
 const shown = buildBoard(specs, new Map([['abc', { pr_number: 9 }]]))
-// the header's New spec menu offers both kinds, each aimed at the namespace
+// the header's New spec menu offers all kinds, each aimed at the namespace
 {
   const menu = /<details class="new">[\s\S]*?<\/details>/.exec(render(buildBoard([], new Map()), '', ''))[0]
   assert.ok(menu.includes('>New spec · o/r '), menu)
   assert.ok(menu.includes('/new/spec?namespace=o%2Fr">Feature spec<'), menu)
+  assert.ok(menu.includes('/new/spec?kind=trait&amp;namespace=o%2Fr">Code trait<'), menu)
   assert.ok(menu.includes('/new/spec?kind=top-level&amp;namespace=o%2Fr">Top-level spec<'), menu)
 }
 assert.strictEqual(shown[3][0].pr, 9)
@@ -849,6 +850,45 @@ assert.strictEqual(applyRoles(specsFromRows([note('---\ntags: [spec]\narea: a/b\
   assert.strictEqual(top.topLevel, true)
   assert.strictEqual(top.category, '')
   assert.strictEqual(specsFromRows([note('---\ntags: [spec]\nkind: feature\n---\nx')])[0].topLevel, false)
+}
+
+require('./test-trait').run()
+
+// A trait can consist of a header alone. The exported file and the source
+// reviewed for approval contain the pattern but no board metadata.
+{
+  const body = '---\ndescription: "Clients share one pool."\nwhen: "Opening connections"\n---\n\n'
+  const content = body.replace('---\n', '---\ntitle: pool-use\ntags: [spec, approved]\nnamespace: o/r\nkind: trait\narea: api\n')
+  const get = (text, state) => applyRoles(specsFromRows([note(text)], state)[0], { areas: ['api'] })
+  const trait = get(content)
+  const summary = specSummary(trait, new Map())
+  assert.deepStrictEqual([summary.kind, summary.title, summary.area, summary.abstract, summary.when],
+    ['trait', 'pool-use', '', 'Clients share one pool.', 'Opening connections'])
+  assert.strictEqual(trait.topLevel, false)
+  assert.strictEqual(canPublish(trait), true)
+  assert.strictEqual(publishedBody(trait), body)
+  assert.match(reviewContext(trait, [trait], new Map()).text, /code trait/)
+  assert.strictEqual(canPublish(get(content.replace('area: api', 'supersedes: 7'))), false)
+  assert.strictEqual(canPublish(get(content.replace('area: api', 'depends-on: [7]'))), false)
+  assert.strictEqual(publishedBody({ content }), body)
+  const changed = content.replace('Opening connections', 'Opening multiple connections')
+  assert.notStrictEqual(reviewHash(content), reviewHash(changed))
+  assert.notStrictEqual(trait.candidate.hash, get(changed).candidate.hash)
+  assert.strictEqual(reviewHash(content), reviewHash(content.replace('approved', 'draft')))
+  const invalid = get(content + '# Feature\n')
+  assert.ok(specSummary(invalid, new Map()).traitError)
+  assert.strictEqual(canPublish(invalid), false)
+  const card = render(buildBoard([trait], new Map()), '', '')
+  assert.ok(card.includes('Clients share one pool.') && card.includes('Opening connections'))
+  assert.ok(!card.includes('Implementation plan'))
+  const state = new Map([['abc', { pr_number: 5, spec_path: 'traits/pool-use.md', pr_state: 'merged',
+    publication_receipt: { metadata: { trait: { slug: 'pool-use' }, title: 'pool-use', topLevel: false } } }]])
+  assert.ok(canPublish(get(changed, state)))
+  assert.ok(!canPublish(get(content.replace('pool-use', 'new-pool'), state)))
+  assert.ok(!canPublish(get(content.replace('kind: trait', 'kind: top-level'), state)))
+  const graph = specGraphActual([get(content.replace('pool-use', 'new-pool'), state)], state)
+  assert.strictEqual(graph[0].slug, 'traits/pool-use')
+  assert.strictEqual(graph[0].area, 'traits')
 }
 
 // commit prefix: default spec, custom, empty bare, trailing-colon dedupe

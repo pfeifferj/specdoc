@@ -1,4 +1,4 @@
-const { fail, positiveId, version, milestoneInput, roadmap, decorateSpecs, filterSpecs } = require('./roadmap')
+const { fail, positiveId, version, milestoneInput, roadmap, decorateSpecs, filterSpecs, isFeature } = require('./roadmap')
 const { roadmapPage, query, personName } = require('./roadmap-ui')
 const { canManageFeedback } = require('./feedback')
 const { esc } = require('./prosediff')
@@ -301,7 +301,7 @@ function createRoadmapService (deps) {
         if (rawQuery.length > 80) throw fail(400, 'Use at most 80 characters.')
         if (!await allowed(who, namespace)) throw fail(403, 'Only project approvers and board admins can find implementers.')
         const snapshot = await deps.snapshot()
-        const spec = snapshot.specs.find(s => s.id === specId && s.namespace === namespace && !s.topLevel)
+        const spec = snapshot.specs.find(s => s.id === specId && s.namespace === namespace && isFeature(s))
         if (!spec || (snapshot.state.get(specId) || {}).superseded_at) throw fail(404, 'Spec is no longer available for assignment.')
         if (userQuery.length < 2) { json(200, { users: [] }); return }
         const stored = await data(namespace, [specId])
@@ -331,7 +331,7 @@ function createRoadmapService (deps) {
           validate: async db => {
             const spec = await deps.currentSpec(noteId, db)
             const removing = action === 'remove-implementer' || (action === 'milestone' && !milestoneId)
-            if (!spec || spec.namespace !== namespace || spec.topLevel || (spec.superseded && !removing)) throw durable(409, `Spec is no longer available for assignment. Reload the ${origin}.`)
+            if (!spec || spec.namespace !== namespace || !isFeature(spec) || (spec.superseded && !removing)) throw durable(409, `Spec is no longer available for assignment. Reload the ${origin}.`)
           } })
         if (action === 'save-milestone') {
           const id = form.get('id') || null

@@ -17,11 +17,56 @@ names a project.
 
 ## creating a spec
 
-the board's "new spec" button (with a project picker when more than one
-repo is onboarded) offers the two kinds, each with a line on what it is for,
-and opens the editor with that kind's template: `spec` and `draft` tags set,
-`owner` prefilled with your github login, `namespace` from the picker or the
-default. the second kind is a [top-level spec](#top-level-specs).
+select **New spec** on the board. choose **Feature spec** for one capability,
+[**Top-level spec**](#top-level-specs) for shared constraints or
+[**Code trait**](#code-traits) for a recurring code pattern. the editor sets
+the `spec` and `draft` tags, fills in `owner` with your github login and uses
+the selected project or the default for `namespace`.
+
+## code traits
+
+write one note per pattern using [ensured's trait format 2](https://github.com/ensured/traits/blob/86767a6c84390cf13b022fac14ca57af8fb5d6e9/plugins/traits/skills/index/SPEC.md).
+set `title` to a short, stable lowercase filename without `.md`, separating
+words with hyphens. the names `readme`, `spec` and `audit` are reserved.
+describe what the code does in `description` and the activity that calls for
+it in `when`. put each value in double quotes on its own line.
+
+````markdown
+---
+title: escape-spec-titles
+tags: [spec, draft]
+owner: octocat
+namespace: owner/repo
+kind: trait
+description: "the board escapes spec titles with esc before inserting them into html."
+when: "displaying a spec title in a server-rendered page"
+---
+
+## Pattern
+
+```html
+<h1>${esc(spec.title)}</h1>
+```
+````
+
+the body is optional. use only the parts that help, in order. start with
+a short paragraph if needed. include `## Why` only when a person has
+confirmed the reason. show a minimal excerpt from real code under
+`## Pattern`. record permitted departures under `## Exceptions`.
+
+optional `paths` globs help readers find examples. under `check`, provide
+both `test` and `covers` to identify a test and what it checks. add
+`existing: aligned` only once all earlier code follows the pattern.
+
+leave out `depends-on` and `supersedes`. the usual review and quorum
+apply to the body and trait fields. the board
+opens a pr for `traits/escape-spec-titles.md` at the root of `owner/repo`,
+regardless of `specs-dir`. the file keeps the trait fields and omits the
+board fields. a yaml comment identifies the reviewed submission.
+
+a person must merge the pr for the trait to take effect. traits have no
+implementation stage and are never inherited as top-level rules. specdoc
+leaves index generation and any changes in other repos to the project.
 
 ## statuses
 
@@ -141,9 +186,9 @@ see its source markdown and the changes since the preceding revision.
 ![saved revisions and a diff in the editor](editor-history.png)
 
 for a comparison tied to an approval, status change or publication, use the
-board's `/changes/<note>` page. these review snapshots show word changes and
-changes to requirement ids, with frontmatter removed and inline review markup
-resolved. its `from` and `to` parameters accept a snapshot id,
+board's `/changes/<note>` page. it shows word changes and changes to requirement
+ids. the snapshots retain trait fields, omit board fields and resolve inline
+review markup. the page's `from` and `to` parameters accept a snapshot id,
 `approval:<login>`, `status:<phase>`, `published:rN` or `current`.
 
 in **Discussion**, **Generate summary** creates a short explanation
@@ -186,11 +231,11 @@ the board starts this work on its next poll:
   the owner edits. one-shot; an owner who deliberately unlocks later isn't
   re-locked. the editor defers the lock while anyone has the note open; close
   those tabs to let it finish. reopening a review similarly defers the unlock.
-- opens the spec pr: `<specs-dir>/NNN-slug.md` (or
-  `<specs-dir>/<area>/NNN-slug.md` when the note declares an area;
-  `<specs-dir>/<slug>.md` for a top-level spec),
-  criticmarkup resolved to its accepted form, frontmatter stripped, first
-  paragraph as the pr abstract. the board opens it with its own service token.
+- opens the pr with its own service token. a feature goes to
+  `<specs-dir>/NNN-slug.md` or `<specs-dir>/<area>/NNN-slug.md` when filed
+  under an area. a top-level spec goes to `<specs-dir>/<slug>.md` and a
+  [code trait](#code-traits) to `traits/<slug>.md`. the board resolves
+  criticmarkup and removes board fields from the published text.
 - the pr number becomes the spec's reference number.
 
 if the approved text or project policy changes before that pr merges, the new
@@ -270,13 +315,14 @@ generate the pair with `specdoc spec trailers core/201-presence-cursors
 --namespace owner/spec-repo --complete`. the number comes from the spec's
 original merged publication pr, independently of its filename. use
 `--check-ref owner/spec-repo#12` to check an existing completion reference.
-the command rejects ambiguous mappings and top-level completion requests.
+the command rejects ambiguous mappings and completion requests for top-level
+specs and code traits.
 
 a bare `#12` resolves against the repo being scanned, so qualify the reference
 with the spec repository. the board marks
 the spec implemented, sends a notification, and drops the card while keeping
-its state. a top-level spec never becomes implemented; a reference to its pr
-is ignored. new messages should use the colon so git recognizes the line as a
+its state. the board ignores completion references to top-level specs and
+code traits. new messages should use the colon so git recognizes the line as a
 trailer. readers retain the legacy `implements owner/spec-repo#12` syntax for
 existing history. the grammar upgrade preserves scan progress and existing
 implemented state; it does not force a rescan of old commit prose.
@@ -495,9 +541,10 @@ publications do not conflict over it. administrators update the repository map
 with **Open map refresh PR** on the project's checkpoint page. the board's map
 continues to update on each poll.
 
-without auto-merge, the repository map is included in spec prs. it refreshes
-when a spec is published; implementation updates wait for the next publication
-or map refresh.
+without auto-merge, feature and top-level prs refresh the repository map.
+trait prs contain only the trait file. changes to traits and implementation
+status appear in the next map refresh. the board leaves `traits/README.md`
+to the trait index generator even if `specs-dir` is set to `traits`.
 
 cutting a [checkpoint](spec-checkpoints.md) refuses on a stale copy, and offers
 a pull request that regenerates it.
