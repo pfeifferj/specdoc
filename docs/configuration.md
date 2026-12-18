@@ -42,6 +42,7 @@ debounce minutes accept zero and fractions up to 10080; stale days accept 0 to
 | --- | --- | --- |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY` | unset | per-project installation tokens; preferred, and self-refreshing |
 | `GITHUB_TOKEN` | unset | service pat: resolves `roles.yml`, scans for `implements` commits, and backs the app up where it is not installed |
+| `SPEC_UNLOCK_ORGS` | `[]` | repositories where members of the owning GitHub organization can [unlock specs](#unlocking-specs) |
 | `PR_INTAKE` | `[]` | optional pull-request intake policies; see below |
 | `DOCUMENTATION_FOLLOWUPS` | `[]` | optional model-assisted documentation updates after implementation prs merge; see below |
 | `SPECS_DIR` | `specs` | fallback target dir for spec files. a project's `specs-dir` in `roles.yml` wins ([onboarding](onboarding.md)) |
@@ -73,6 +74,29 @@ reopened prs are checked again. prs stay open if identity or membership cannot
 be verified, an api call fails, or a scan limit is reached. `prIntake` in
 `/statusz` reports failures, including budget deferrals. repository files and
 note text cannot enable or change this policy.
+
+### unlocking specs
+
+Set `SPEC_UNLOCK_ORGS` on the board to let active members and administrators
+of a GitHub organization [unlock public specs](spec-lifecycle.md#unlocking-a-spec)
+that the board locked on approval. Once unlocked, **all signed-in users** can
+edit the spec, including people outside the organization.
+
+List each repository once. Use a namespace from `NAMESPACES` and the owning
+organization's numeric GitHub ID as a string. Omit the setting or use `[]`
+to disable the action.
+
+```json
+[{"namespace":"example/specs","organizationId":"12345"}]
+```
+
+Configure [board sign-in](#settings-page-and-review-bots), `EDITOR_SECRET`,
+`GITHUB_APP_ID` and `GITHUB_APP_PRIVATE_KEY`. Install the GitHub App on the
+repository and grant organization [Members read access](https://docs.github.com/en/rest/orgs/members#get-organization-membership-for-a-user).
+Keep the App's [publication permissions](onboarding.md#prerequisites).
+For membership checks, the board requests a separate token restricted to
+that repository with only `Members: read` and `Metadata: read`.
+It never falls back to `GITHUB_TOKEN` for these checks.
 
 ### notifications and email
 

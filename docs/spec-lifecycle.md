@@ -227,10 +227,10 @@ once the `approved` tag is set, quorum is met, and no inline or general thread
 or suggestion remains open,
 the board starts this work on its next poll:
 
-- locks the note via hedgedoc's `locked` permission: everyone reads, only
-  the owner edits. one-shot; an owner who deliberately unlocks later isn't
-  re-locked. the editor defers the lock while anyone has the note open; close
-  those tabs to let it finish. reopening a review similarly defers the unlock.
+- locks the note once per approval round. Everyone can read it and only the
+  owner can edit it. If the owner or an [organization member](#unlocking-a-spec)
+  unlocks it, the board leaves it unlocked for the rest of that round.
+  Automatic locking and unlocking wait until everyone closes the editor.
 - opens the pr with its own service token. a feature goes to
   `<specs-dir>/NNN-slug.md` or `<specs-dir>/<area>/NNN-slug.md` when filed
   under an area. a top-level spec goes to `<specs-dir>/<slug>.md` and a
@@ -299,6 +299,23 @@ which). so does a missing or invalid `roles.yml`, a note that is not public, an
 owner not listed in `roles.yml`, an invalid relation, or moderation (a hidden
 note or a suspended owner). the tag alone never publishes.
 
+## unlocking a spec
+
+If your repository [allows organization members to unlock specs](configuration.md#unlocking-specs),
+sign in to the board with GitHub and choose **Unlock spec** from the card menu.
+The action applies only to public specs the board locked on approval. Locks
+set by the owner stay in place.
+
+Confirm only if **everyone signed in to the editor** should be able to edit
+the spec, including people outside your organization. Guests can still only
+read it. Have everyone close the spec in all editor tabs before you confirm.
+The board requires a sign-in within the last hour and checks your organization
+membership when you open the confirmation page and again when you confirm.
+
+Unlocking changes the permission from `locked` to `editable`. It preserves the
+owner, text, status tags and approvals. To change the reviewed text, follow the
+usual [revision process](#revising-a-merged-spec).
+
 ## implemented
 
 the spec completes when a commit referencing it merges to the default branch
@@ -346,10 +363,10 @@ Choose **Dismiss without changes** to close a request that should not be
 applied. Dismissal does not change the note or its approvals. If another request
 remains open, the board still shows that a decision is needed.
 
-a change that keeps the spec's identity, like a correction the implementation
-forced, is edited in place rather than replaced. approval locks the note, so
-the owner can unlock it or make the edit themselves. a board administrator
-can also use **Edit as administrator** in the locked spec's board menu:
+For a correction that keeps the spec's identity, edit it in place. The owner
+can make the edit or unlock the note. On configured projects, an organization
+member can also [unlock the spec](#unlocking-a-spec). A board administrator
+can use **Edit as administrator** in the locked spec's board menu.
 
 - sign in within the last hour and give a reason for the correction.
 - edit the source, preview the change and choose **Save admin edit**.

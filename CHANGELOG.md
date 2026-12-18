@@ -4,6 +4,9 @@
 
 ### changes
 
+- Projects can enable **Unlock spec** for members of the repository's GitHub
+  organization with `SPEC_UNLOCK_ORGS`. Unlocking a spec the board locked
+  on approval lets all signed-in users edit it. Owner locks stay in place.
 - Read public Discussion threads with `specdoc discussion get`. To resolve
   or reopen threads with an updated editor, run `specdoc auth login --discussions`
   or choose discussion access when creating a token. Existing tokens keep

@@ -61,6 +61,18 @@ submission that retired the note cannot retire it again.
 privileged actions require sign-in within the last hour; ordinary sessions
 last eight hours.
 
+## unlocking a public spec
+
+[`SPEC_UNLOCK_ORGS`](configuration.md#unlocking-specs) lets active members and
+administrators of the repository's GitHub organization release a lock placed
+by the board. The board verifies the GitHub IDs and logins of both the user
+and the organization. If GitHub cannot confirm membership, the spec stays
+locked. Pending invitations and billing manager access do not qualify.
+
+An unlocked spec accepts edits from any signed-in user, including people
+outside the organization. Membership grants no approval or board administrator
+rights. Changes to the reviewed text still require the project's usual review.
+
 ## moderation and spam
 
 signed-in readers can report a board card with **Report content**, giving a

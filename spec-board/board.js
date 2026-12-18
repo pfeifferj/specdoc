@@ -129,7 +129,7 @@
     // reaches. They are dropped once the browser has used them to scroll.
     if (painted) { next.delete('saved'); next.delete('spec') }
     const search = next.toString()
-    for (const link of document.querySelectorAll('[data-admin-edit]')) {
+    for (const link of document.querySelectorAll('[data-admin-edit], [data-org-unlock]')) {
       const destination = new URL(link.href, location.href)
       destination.searchParams.set('nextQuery', search)
       link.href = destination.pathname + destination.search

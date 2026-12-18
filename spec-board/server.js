@@ -36,6 +36,8 @@ const { publicationGuard } = require('./schema-guard')
 const { numericConfig } = require('./config')
 const { parsePrIntake, createPrIntake } = require('./pr-intake')
 const { createPrIntakeAuth } = require('./pr-intake-auth')
+const { parseUnlockOrgs, createUnlockAuth } = require('./org-unlock-auth')
+const { approvalLockId, createOrgUnlockService } = require('./org-unlock')
 const { documentationTargets } = require('./docs-followup-config')
 const { createDocsFollowupStore } = require('./docs-followup-store')
 const { createDocsFollowupService } = require('./docs-followup-service')
@@ -93,6 +95,7 @@ const NAMESPACES = (process.env.NAMESPACES || '')
   .split(',').map(s => s.trim()).filter(Boolean)
 const DEFAULT_NAMESPACE = process.env.DEFAULT_NAMESPACE || NAMESPACES[0] || ''
 const PR_INTAKE_POLICIES = parsePrIntake(process.env.PR_INTAKE, NAMESPACES)
+const UNLOCK_ORGS = parseUnlockOrgs(process.env.SPEC_UNLOCK_ORGS, NAMESPACES)
 const INTAKE_NAMESPACES = new Set(PR_INTAKE_POLICIES.map(policy => policy.namespace.toLowerCase()))
 const DOCUMENTATION_TARGETS = documentationTargets(process.env.DOCUMENTATION_FOLLOWUPS, NAMESPACES)
 const GITHUB_TOKEN = process.env.GITHUB_TOKEN // service token: roles, scans, PR fallback
@@ -147,10 +150,13 @@ function outboundSignal (timeout, { mutation = false } = {}) {
   if (mutation) return AbortSignal.timeout(timeout)
   return AbortSignal.any([lifecycle.signal, ...(leadership ? [leadership.signal] : []), AbortSignal.timeout(timeout)])
 }
-const intakeGitHub = (method, path, body, token) => {
-  if (typeof token !== 'string' || !token) throw new Error('PR intake requires an explicit GitHub App token')
-  beat()
+const appGitHub = (method, path, body, token) => {
+  if (typeof token !== 'string' || !token) throw new Error('This request requires an explicit GitHub App token')
   return gh(method, path, body, token, { redirect: 'error' })
+}
+const intakeGitHub = (...args) => {
+  beat()
+  return appGitHub(...args)
 }
 const prIntake = createPrIntake({
   policies: PR_INTAKE_POLICIES,
@@ -198,6 +204,8 @@ const OAUTH_CLIENT_ID = process.env.BOARD_OAUTH_CLIENT_ID
 const OAUTH_CLIENT_SECRET = process.env.BOARD_OAUTH_CLIENT_SECRET
 const SETTINGS_ENABLED = !!(OAUTH_CLIENT_ID && OAUTH_CLIENT_SECRET && SESSION_SECRET && /^https?:\/\//.test(SPEC_BOARD_BASE_URL))
 const REVISION_REQUESTS_ENABLED = !!(SETTINGS_ENABLED && EDITOR_SECRET)
+const UNLOCK_ENABLED = !!(SETTINGS_ENABLED && EDITOR_SECRET && GITHUB_APP_ID && GITHUB_APP_PRIVATE_KEY && UNLOCK_ORGS.size)
+if (UNLOCK_ORGS.size && !UNLOCK_ENABLED) console.warn('Organization unlocks disabled. Configure board sign-in, the editor secret and the GitHub App.')
 if ((OAUTH_CLIENT_ID || OAUTH_CLIENT_SECRET) && !SETTINGS_ENABLED) console.warn('settings disabled: set BOARD_OAUTH_CLIENT_ID, BOARD_OAUTH_CLIENT_SECRET, and SESSION_SECRET')
 // Administrator authority follows immutable GitHub account IDs.
 const BOARD_ADMINS = principals(process.env.BOARD_ADMIN_IDS) || []
@@ -640,6 +648,7 @@ function buildBoard (specs, state) {
     const ageDays = (Date.now() - new Date(s.changed).getTime()) / 86400000
     buckets[idx].push({
       ...s,
+      orgUnlock: UNLOCK_ENABLED && UNLOCK_ORGS.has(s.namespace?.toLowerCase()) && !!approvalLockId(s, st),
       pendingApprovalSubjects: pendingApprovalSubjects(s, st),
       pr: st && st.pr_number,
       prState: (st && st.pr_state) || 'open',
@@ -1258,6 +1267,7 @@ function render (buckets, q, ns, planning = {}) {
         // milestone here, which is the one thing the card can save itself.
         isFeature(c) && canAssign && !noMilestones && assign,
         isFeature(c) && !rolesCold && `<a href="${panel}">Implementation plan</a>`,
+        planning.who && c.orgUnlock && `<a data-org-unlock href="/specs/${encodeURIComponent(c.id)}/unlock?nextQuery=${encodeURIComponent(nextQuery)}">Unlock spec</a>`,
         isAdmin(planning.who) && c.permission === 'locked' && `<a data-admin-edit href="/admin/specs/${encodeURIComponent(c.id)}/edit?nextQuery=${encodeURIComponent(nextQuery)}">Edit as administrator</a>`,
         SETTINGS_ENABLED && `<a href="/moderation/report?note=${encodeURIComponent(c.id)}">Report content</a>`,
         !c.trait && (c.pr || i === IMPLEMENTED_IDX) && `<a href="${esc(BASE_URL)}/new/spec?namespace=${encodeURIComponent(c.namespace)}&amp;supersedes=${encodeURIComponent(c.pr || c.id)}">Replace this spec</a>`
@@ -5430,7 +5440,7 @@ function startLogin (req, res, next) {
 }
 
 // Allowlisted so the round trip cannot be steered to an arbitrary path.
-const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|revision\/[\w-]{1,128}\/[1-9]\d{0,18}$|discussion\/[1-9]\d{0,18}\/recover$|admin\/specs\/[\w-]{7,14}\/edit$|admin\/cli\/authorize$)/
+const NEXT_PATH = /^\/(?:$|map$|roadmap$|bots$|checkpoints$|settings$|privacy$|unsub$|moderation(?:\/report)?$|changes\/[\w-]{1,128}$|revision\/[\w-]{1,128}\/[1-9]\d{0,18}$|discussion\/[1-9]\d{0,18}\/recover$|specs\/[\w-]{7,14}\/unlock$|admin\/specs\/[\w-]{7,14}\/edit$|admin\/cli\/authorize$)/
 function safeNext (raw) {
   if (typeof raw !== 'string' || raw[0] !== '/' || raw[1] === '/' || raw.includes('\\')) return '/settings'
   // Anything outside printable ASCII (CR, LF, spaces) makes writeHead throw on the Location header.
@@ -7087,7 +7097,7 @@ async function recordFeedbackDiscussion (db, proposal) {
     revisionRequest: REVISION_REQUESTS_ENABLED && ['approved', 'implemented'].includes(current.reviewStatus) }, async () => {})
 }
 
-async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true, withEtag = false } = {}) {
+async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = true, withEtag = false, withApprovalLock = false } = {}) {
   const { rows } = await db.query(`SELECT n.id, n.shortid, n.alias, n.title, n.content, n.authorship, n.permission,
     n."lastchangeAt"${withEtag ? ', n."updatedAt"' : ''}, n."ownerId" AS owner_id, ou.profile AS owner_profile,
     ou.email AS owner_email, ou.profileid AS owner_profileid, eu.profile AS editor_profile
@@ -7112,6 +7122,7 @@ async function reviewCurrentSource (id, db = pool, { lock = false, publicOnly = 
   return { id: spec.id, namespace: spec.namespace, title: spec.title, permission: spec.permission,
     content: spec.content, body: publishedBody(spec), contentHash: contentHash(spec.content),
     ...(withEtag ? { etag: editorNoteEtag(rows[0]) } : {}),
+    ...(withApprovalLock ? { approvalLockId: approvalLockId(spec, st) } : {}),
     public: publicSpecs([spec]).length > 0, ownerId: rows[0].owner_id, ownerSubject,
     ownerLogin: ownerSubject ? String(owner.username || '') : '',
     author: owner.displayName || owner.username || '', editor: spec.editor,
@@ -7592,6 +7603,19 @@ const roadmapService = createRoadmapService({
 const moderationService = createModerationService({ pool, session, csrfToken, isAdmin, readBody, startLogin, basicPage,
   visibleSpecs: async () => (await visibleSnapshot()).specs })
 
+const orgUnlock = createOrgUnlockService({ session, csrfToken, readBody, startLogin, basicPage,
+  policies: UNLOCK_ORGS,
+  isMember: createUnlockAuth({ github: appGitHub, jwt: appJwt, appId: GITHUB_APP_ID, enabled: UNLOCK_ENABLED }),
+  currentSource: id => reviewCurrentSource(id, pool, { withApprovalLock: true }),
+  // Keep locked_at until the round ends so polling cannot re-lock the note.
+  // A later owner lock must not inherit this round's unlock action.
+  forgetLock: (id, lockId) => pool.query(`UPDATE spec_board_state SET permission_lock_id=NULL
+    WHERE note_id=$1 AND permission_lock_id=$2 AND permission_intent IS NULL`, [id, lockId]),
+  authorizeActor: who => assertModerationAllowed(pool, { id: '', ownerSubject: who.subject }),
+  withPublicationLock: (id, task) => reviewStore.withPublicationLock(id, task),
+  mutateEditor: mutation => { assertPublicationLock(); return mutateEditor(mutation) }
+})
+
 const adminEditService = createAdminEditService({ session, isAdmin, csrfToken, readBody, startLogin, basicPage,
   noteUrl: id => `${BASE_URL}/${encodeURIComponent(id)}`,
   currentSource: id => reviewCurrentSource(id, pool, { withEtag: true }),
@@ -7788,6 +7812,13 @@ async function handleRequest (req, res) {
       if (!REVISION_REQUESTS_ENABLED) { res.writeHead(503).end('Revision requests are not configured'); return }
       if (req.method === 'POST' && rateLimited(req, ':revision-request', 12)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
       await revisionRequests.handle(req, res, url, revisionRequest[1], revisionRequest[2])
+      return
+    }
+    const unlock = /^\/specs\/([\w-]{7,14})\/unlock$/.exec(url.pathname)
+    if (unlock) {
+      if (!UNLOCK_ENABLED) { res.writeHead(404).end('Organization unlocks are disabled.'); return }
+      if (rateLimited(req, ':org-unlock', 8)) { res.writeHead(429, { 'Retry-After': '10' }).end('slow down'); return }
+      await orgUnlock.handle(req, res, url, unlock[1])
       return
     }
     const adminEdit = /^\/admin\/specs\/([\w-]{7,14})\/edit$/.exec(url.pathname)
