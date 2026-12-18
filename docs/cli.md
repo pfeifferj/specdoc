@@ -35,10 +35,13 @@ the waiting terminal saves its credential automatically. this also works
 over ssh: the browser can run on a different machine. `--open-browser` asks
 the cli to open the link for you.
 
-login grants read/write access for 30 days by default. use `--read-only` or
-`--expires-in-days 7` to reduce that access. there is no refresh token; sign in
-again after expiry. existing login credentials are preserved if a replacement
-login is denied, interrupted or cannot be stored.
+by default, browser login grants read and write access to notes for 30 days.
+use `--read-only` to restrict access to reading notes or `--expires-in-days 7`
+to shorten the lifetime. to [resolve or reopen threads](#discussion-threads),
+request the additional scope with `--discussions`. this option cannot be
+combined with `--read-only`. there is no refresh token. sign in again after
+expiry. existing login credentials are preserved if a replacement login is
+denied, interrupted or cannot be stored.
 
 the default credential store is the os keyring. linux requires a running,
 unlocked Secret Service. use `--storage file` explicitly on machines without
@@ -129,6 +132,67 @@ author updates retain the editor's permission and lifecycle rules. publishing
 a changed approved spec follows the [revision workflow](spec-lifecycle.md#revising-a-merged-spec),
 including fresh approval when the project requires it.
 
+## discussion threads
+
+`spec list` can show how many discussions are open on each note.
+`discussion get` reads public threads from the board without signing in.
+use a note id or copy a thread link from the editor's **Discussion** panel.
+
+```sh
+specdoc spec list --fields id,title,openDiscussions --format json
+specdoc discussion get NOTE_ID --format json
+specdoc discussion get NOTE_ID --thread 17 --format json
+specdoc discussion get 'https://md.example.com/NOTE_ID#discussion-17' --format json
+```
+
+pass `data.nextCursor` as `--after ID` to see the next page of threads. for a
+single thread, use its `nextMessageCursor` with `--message-after ID` to
+continue reading replies. `--after` cannot be combined with a thread selection.
+
+resolving or reopening a thread requires `discussions:write`. existing
+`notes:write` tokens keep their original permissions. once the editor
+advertises `capabilities.discussionActions`, sign in again on your
+configured profile and confirm the additional scope in the browser.
+
+```sh
+specdoc auth login --discussions
+specdoc auth status --format json
+```
+
+check that `data.token.scopes` includes `discussions:write`. for a personal
+access token, choose discussion access when creating it on the editor's
+`/me/tokens` page. the board checks your github account's
+[permissions](spec-lifecycle.md#review) on every affected spec. resolving a
+shared thread closes it on both specs. resolving a revision request dismisses
+it without changing the note.
+
+pass the selected thread's `data.threads[].version` to `--version`. this
+guards against changes to the discussion. if a reply says the author fixed
+the spec, check the current wording separately. for example, resolving
+thread 17 at version 2 advances that thread to version 3.
+
+```sh
+specdoc discussion resolve NOTE_ID --thread 17 --version 2
+```
+
+to reopen it later, check the latest version first. the link supplies the
+thread id in place of `--thread`.
+
+```sh
+specdoc discussion reopen 'https://md.example.com/NOTE_ID#discussion-17' --version 3
+```
+
+the cli generates a UUID unless you supply `--request-id ID` with 16 to
+128 letters, digits, underscores or hyphens. if the reply is lost, retry
+with the same account, action, note, thread, version and request id.
+`OUTCOME_UNKNOWN` includes the id in the recovery instructions. a replay
+returns the original result, which can differ from the thread's current
+state. if the board rejects a stale version, read the thread again before
+submitting a new action with a fresh id.
+
+these commands leave inline comments and approvals unchanged. approvals
+and administrator recovery of restricted threads still require a browser.
+
 ## admin edits
 
 board administrators can correct public locked specs with `note admin-edit`.
@@ -165,7 +229,7 @@ ordinary author permissions.
 
 bot tokens belong to the board, independently of the editor login. set both
 `SPECDOC_BOT_TOKEN` and its matching `SPECDOC_BOARD_URL` in your automation
-environment. the cli never sends an editor token to the board.
+environment. the cli never sends an editor personal access token to the board.
 
 ```sh
 specdoc review get NOTE_ID --format json
@@ -186,10 +250,12 @@ Suggested text is not automatically accepted.
 
 ## recovery and automation
 
-admin edits use the separate authorization and recovery flow above.
+[discussion threads](#discussion-threads) use request ids.
+[admin edits](#admin-edits) have their own authorization and recovery flow.
 
-author and bot writes record an operation key before each request. on servers advertising
-durable receipts, bounded retries reuse that key, payload and original guard.
+note creation, note updates and bot writes record an operation key before
+each request. on servers advertising durable receipts, bounded retries
+reuse that key, payload and original guard.
 a lost response may leave an unknown result:
 
 ```sh

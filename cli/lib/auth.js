@@ -172,6 +172,12 @@ function validateGrant (grant, config) {
 }
 
 async function login (options, context) {
+  if (options.discussions && options.readOnly) throw require('./errors').usage('Choose either --discussions or --read-only')
+  function checkScopes (identity) {
+    if (options.discussions && !identity.token.scopes.includes('discussions:write')) {
+      throw error('SCOPE_REQUIRED', 'The token does not grant permission to resolve discussions. Run specdoc auth login --discussions.')
+    }
+  }
   if (options.nonInteractive && !options.tokenStdin) {
     throw error('INTERACTION_REQUIRED', 'Browser authorization requires user interaction. Supply an existing token with --token-stdin for non-interactive login.')
   }
@@ -185,11 +191,13 @@ async function login (options, context) {
     const discovery = await request(context, route)
     if (discovery?.protocolVersion !== 1 || discovery.role !== 'editor' ||
         discovery.capabilities?.deviceAuthorization !== true) throw unsupported(context, route)
+    if (options.discussions) require('./discussion').checkEditor(discovery, context.config)
   }
   const storage = await preflightStorage(context.config, 'author', options.storage)
   if (options.tokenStdin) {
     const secret = context.config.authorToken || await readToken(context.stdin)
     const identity = metadata(await request(context, '/api/v1/auth', { token: secret }))
+    checkScopes(identity)
     return installCredential(context, secret, identity, storage, false)
   }
   const aborter = new AbortController()
@@ -203,7 +211,7 @@ async function login (options, context) {
     grant = await request(context, '/oauth/device/code', {
       body: {
         client_id: CLIENT,
-        scope: options.readOnly ? 'notes:read' : 'notes:read notes:write',
+        scope: options.readOnly ? 'notes:read' : options.discussions ? 'notes:read notes:write discussions:write' : 'notes:read notes:write',
         name: options.name || `SpecDoc CLI (${context.config.profile})`,
         expires_in_days: Number(options.expiresInDays || 30)
       },
@@ -237,6 +245,7 @@ async function login (options, context) {
         throw cause
       }
       const identity = metadata(authorized)
+      checkScopes(identity)
       const secret = checkedSecret(authorized.access_token)
       const result = await installCredential(context, secret, identity, storage, true)
       installed = true

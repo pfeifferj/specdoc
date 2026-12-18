@@ -57,7 +57,7 @@ is older still: the poller reads the notes at the start of a tick and stamps
 a floor, not a guarantee.
 
 per spec: `id`, `urlId`, `alias`, `title`, `url`, `status`, `area`, `kind`,
-`namespace`, `tags`, `author`, `changed`, `comments`, `suggestions`, `pr`,
+`namespace`, `tags`, `author`, `changed`, `comments`, `openDiscussions`, `suggestions`, `pr`,
 `prState`, `specPath`, `superseded`, `abstract`, `dependsOn`, `supersedes`,
 `relationIssues`.
 
@@ -332,11 +332,16 @@ the bot's projects or a thread that is not open, and 429 above 20 writes per
 ## personal access tokens
 
 sign in to the editor, open the account menu on its home page, and choose
-**Personal access tokens** (`/me/tokens`). give the token a name, choose read
-access or read and write access, and set an expiry. the default lifetime is
-30 days and the maximum is 365 days. copy the secret when it is displayed:
-it is shown once. the same page lists tokens and revokes them. creation and
-revocation are limited to ten attempts per account in five minutes.
+**Personal access tokens** (`/me/tokens`). give the token a name, choose
+permissions and set an expiry. the default lifetime is 30 days and the
+maximum is 365 days. copy the secret when it appears. it is shown once.
+the same page lists tokens and revokes them. creation and revocation are
+limited to ten attempts per account in five minutes.
+
+choose read-only or read and write access to notes. to resolve and reopen
+threads, choose the option that includes discussion access alongside note
+editing. only this option grants `discussions:write`. existing tokens keep
+their scopes after an editor update.
 
 tokens belong to the editor, not the board. send them in the
 `Authorization: Bearer <token>` header to the editor's `/api/v1` routes.
@@ -350,20 +355,22 @@ request.
 | `GET /api/v1/notes/<id>` | `notes:read` | raw note content and its current ETag |
 | `POST /api/v1/notes` | `notes:write` | creates a note owned by the token owner; `201` with its url and ETag |
 | `PUT /api/v1/notes/<id>` | `notes:write` | replaces content if `If-Match` matches and any connected editor has the same saved text |
+| `POST /api/v1/notes/<id>/discussion-assertion` | `discussions:write` | [signs one discussion action](#discussion-assertions) for the board |
 | `GET /api/v1/auth` | any valid pat | current user and safe token metadata |
 | `DELETE /api/v1/auth/token` | any valid pat | revokes the calling token |
 | `GET /api/v1/operations/<key>` | `notes:write` | recovers an operation belonging to this user |
 
 write tokens also have read access. `<id>` accepts the note's alias, shortid,
 encoded uuid from its url, or uuid. reads never create a missing note.
-responses contain `id`, `url`, `title`, `content`, `permission`, and `updatedAt`.
+note responses contain `id`, `url`, `title`, `content`, `permission`, and `updatedAt`.
 `content` includes frontmatter and review comments, unlike the board's published
 body. reads return the saved database text; an open editor may have newer edits.
 
-POST and PUT take json with exactly one field, `content`, containing the complete
-markdown. creation needs nonempty content and follows the editor's configured
-default permission. updates may empty a note. both enforce the configured
-document length limit, normalize line endings, and reject NUL characters.
+note creation and replacement take json with exactly one field, `content`,
+containing the complete markdown. creation needs nonempty content and follows
+the editor's configured default permission. updates may empty a note.
+both enforce the configured document length limit, normalize line endings,
+and reject NUL characters.
 ownership and permissions cannot be changed through these endpoints.
 
 the existing note permissions apply: a token may read its owner's private
@@ -378,6 +385,48 @@ csrf token, reason and exact saved version. this does not grant personal access
 tokens an owner-lock override. the board sends a signed `admin-edit` operation
 to the editor; ownership, note permissions and approval requirements remain
 unchanged. see [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
+
+### discussion assertions
+
+[the cli](cli.md#discussion-threads) reads public discussions directly from
+the board at `GET /api/note/<id>/review`. to resolve or reopen a thread,
+check the editor's `GET /.well-known/specdoc` response first. it must
+advertise `capabilities.discussionActions: true` and the configured
+`editorOrigin` and `boardOrigin`. older editors need an update to sign
+these actions.
+
+send a personal access token with `discussions:write` only to the editor.
+`notes:write` alone is insufficient. use the `id` and `version` of a thread
+in the board's `threads` array to build the request body for
+`POST /api/v1/notes/<id>/discussion-assertion` on the editor.
+
+```json
+{
+  "action": "resolve",
+  "payload": {
+    "threadId": "17",
+    "version": 2,
+    "requestId": "4cae2631-824a-4297-9f3e-bb61d35bb446"
+  }
+}
+```
+
+`action` accepts only `resolve` or `reopen`. `threadId` is a decimal string
+and `version` is an integer from 1 through 2147483646. the editor returns
+`{ token, boardOrigin }`. the token is a short-lived `spec-review`
+assertion bound to this account, note, action and payload. issuing it
+leaves the thread unchanged.
+
+check that `boardOrigin` matches the configured board origin before sending
+the assertion as `token` with the same `action` and unchanged `payload` to
+`POST /api/note/<id>/review` on that board. preserve the payload's property
+order for the signature check. the board enforces discussion permissions,
+checks the thread version and records the result. see
+[review discussions](#review-discussions) for request id limits and retries.
+if an assertion expires during a retry, obtain another for the same action
+and payload, including the original request id.
+
+this route cannot authorize approvals, inline edits or administrator recovery.
 
 ### cli admin edits
 
@@ -487,9 +536,19 @@ there is no refresh token or loopback listener.
 
 all protocol posts below take json. the public client id is `specdoc-cli`.
 
+| browser login | requested `scope` |
+| --- | --- |
+| `specdoc auth login --read-only` | `notes:read` |
+| `specdoc auth login` | `notes:read notes:write` |
+| `specdoc auth login --discussions` | `notes:read notes:write discussions:write` |
+
+`--discussions` requires an editor advertising `capabilities.discussionActions`
+and cannot be combined with `--read-only`. the board still checks permission
+to resolve or reopen the selected thread.
+
 | route | input and behavior |
 | --- | --- |
-| `POST /oauth/device/code` | `client_id`, optional `scope` (`notes:read` or `notes:read notes:write`), `name`, `expires_in_days` (1 to 365, default 30). returns `device_code`, `user_code`, verification urls, `expires_in: 600` and `interval: 5` |
+| `POST /oauth/device/code` | `client_id`, optional `scope` from the table above, `name`, `expires_in_days` (1 to 365, default 30). returns `device_code`, `user_code`, verification urls, `expires_in: 600` and `interval: 5` |
 | `GET /cli/authorize?user_code=...` | browser session login and consent page |
 | `POST /cli/authorize` | browser form with session-bound `_csrf`, `user_code`, and `decision: approve` or `deny` |
 | `POST /oauth/token` | `client_id`, `device_code`, and `grant_type: urn:ietf:params:oauth:grant-type:device_code`. returns a bearer `access_token`, lifetime, scope and safe user/token metadata once |

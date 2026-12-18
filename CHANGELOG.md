@@ -4,6 +4,10 @@
 
 ### changes
 
+- Read public Discussion threads with `specdoc discussion get`. To resolve
+  or reopen threads with an updated editor, run `specdoc auth login --discussions`
+  or choose discussion access when creating a token. Existing tokens keep
+  their permissions. Approvals still require a browser.
 - choose **New spec** then **Code trait** to review one recurring code
   pattern in ensured's trait format. a person merges the resulting
   `traits/<slug>.md` pull request even when automatic publication is enabled.

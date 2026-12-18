@@ -289,3 +289,31 @@ test('successful keyring replacement switches the profile before clearing the pr
   assert.equal(await loadCredential(context.config), TOKEN)
   assert.equal(passwords.size, 1)
 })
+
+test('discussion access is explicit and a declined scope leaves the original credential intact', async t => {
+  const discovery = { protocolVersion: 1, role: 'editor', capabilities: { deviceAuthorization: true, discussionActions: true },
+    editorOrigin: 'https://editor.test', boardOrigin: 'https://board.test' }
+  let scopes = ['notes:read', 'notes:write']
+  const context = fixture(t, request => {
+    if (request.route === '/oauth/device/code') {
+      assert.equal(request.body.scope, 'notes:read notes:write discussions:write')
+      return response(device)
+    }
+    if (request.route === '/oauth/token') return response({ access_token: TOKEN, user: identity.user, token: { ...identity.token, scopes } })
+    if (request.route === '/oauth/device/cancel') return response({ cancelled: true, revoked: true })
+    throw new Error('unexpected route')
+  }, discovery)
+  const options = { storage: 'file', discussions: true }
+  await saveCredential(context.config, 'author', OLD_TOKEN, identity, 'file')
+  await assert.rejects(runAuth('login', { ...options, readOnly: true }, context), { code: 'USAGE' })
+  assert.equal(context.calls.length, 0)
+  await assert.rejects(runAuth('login', options, context), { code: 'SCOPE_REQUIRED' })
+  assert.equal(await loadCredential(context.config), OLD_TOKEN)
+  scopes = [...scopes, 'discussions:write']
+  const result = await runAuth('login', options, context)
+  assert.deepEqual(result.token.scopes, scopes)
+  assert.equal(await loadCredential(context.config), TOKEN)
+  const old = fixture(t, () => { throw new Error('must not request a grant') })
+  await assert.rejects(runAuth('login', options, old), { code: 'DISCUSSION_UNAVAILABLE' })
+  assert.equal(old.calls.length, 1)
+})

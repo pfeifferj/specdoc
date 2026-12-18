@@ -42,7 +42,7 @@ test('remote workflows preserve source, guards, origins and mutation identity', 
     if (url.pathname === '/.well-known/specdoc') return json(200, { protocolVersion: 1, capabilities: { publicReceipts: true } })
     if (url.pathname === '/api/v1/auth') return json(200, { user: { id: 'user-1', name: 'Fixture' }, token: { id: 'token-1', scopes: ['notes:read', 'notes:write'], expiresAt: '2030-01-01T00:00:00.000Z' } })
     if (url.pathname === '/api/v1/auth/token' && req.method === 'DELETE') return json(200, { revoked: true })
-    if (url.pathname === '/api/specs') return json(200, { specs: [{ id: 'abcdefg', title: 'Example', namespace: 'org/specs', pr: 6, relationIssues, kind: 'trait', when: 'Scheduling a lease', traitError: 'Choose a lowercase title' }], next: url.searchParams.get('cursor') ? null : 'opaque' })
+    if (url.pathname === '/api/specs') return json(200, { specs: [{ id: 'abcdefg', title: 'Example', namespace: 'org/specs', pr: 6, openDiscussions: 1, relationIssues, kind: 'trait', when: 'Scheduling a lease', traitError: 'Choose a lowercase title' }], next: url.searchParams.get('cursor') ? null : 'opaque' })
     if (url.pathname === '/api/specs/abcdefg/revisions') return json(200, { revisions: [{ time: 'current' }] })
     if (url.pathname === '/api/specs/abcdefg/revisions/current') { res.writeHead(200, { 'content-type': 'text/markdown' }); return res.end(content) }
     if (url.pathname === '/api/specs/abcdefg/changes') return json(200, { from: { id: 1 }, to: { id: 2 }, diff: 'changed', same: false })
@@ -90,6 +90,9 @@ test('remote workflows preserve source, guards, origins and mutation identity', 
   result = await run(['spec', 'list', '--fields', 'id,relationIssues', '--format=json'], env)
   assert.equal(result.code, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout).data, [{ id: 'abcdefg', relationIssues }])
+  result = await run(['spec', 'list', '--fields', 'id,title,openDiscussions'], env)
+  assert.equal(result.code, 0, result.stderr)
+  assert.match(result.stdout, /^abcdefg\tExample\t1 open discussion\n/)
   result = await run(['spec', 'list', '--fields', 'kind,when,traitError', '--format=json'], env)
   assert.equal(result.code, 0, result.stderr)
   assert.deepEqual(JSON.parse(result.stdout).data, [{ kind: 'trait', when: 'Scheduling a lease', traitError: 'Choose a lowercase title' }])

@@ -4,7 +4,7 @@ const path = require('node:path')
 const { request, mutation, credential, originFor, digest, UUID } = require('./client')
 const { usage, OperationError } = require('./errors')
 function listFields (selection) {
-  const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'when', 'traitError', 'namespace', 'tags', 'author', 'changed', 'comments', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
+  const known = ['id', 'urlId', 'alias', 'title', 'url', 'status', 'area', 'kind', 'when', 'traitError', 'namespace', 'tags', 'author', 'changed', 'comments', 'openDiscussions', 'suggestions', 'pr', 'prState', 'specPath', 'superseded', 'abstract', 'dependsOn', 'milestone', 'implementers', 'supersedes', 'relationIssues']
   const fields = selection.split(',')
   if (fields.some(f => !known.includes(f))) throw usage(`Unknown list field; choose ${known.join(',')}`)
   return fields
@@ -95,6 +95,10 @@ async function reviewPayload (name, options, context) {
 }
 async function execute (name, options, args, context) {
   const config = context.config
+  if (name.startsWith('discussion.')) {
+    const { discussion } = require('./discussion')
+    return envelope(await discussion(name.split('.')[1], args[0], options, config))
+  }
   if (name.startsWith('auth.')) return envelope(await require('./auth').runAuth(name.split('.')[1], options, context))
   if (name === 'note.admin-edit') return envelope(await require('./admin-edit').adminEdit(args[0], options, context))
   if (name === 'context.pin') {
