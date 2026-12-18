@@ -2981,6 +2981,8 @@ assert.notStrictEqual(reviewHash(specDoc.replace('retries', 'attempts')), review
     assert.strictEqual(safeNext(path), path)
   }
   assert.strictEqual(safeNext('/map?ns=o%2Fr'), '/map?ns=o%2Fr') // the query survives
+  assert.strictEqual(safeNext('/specs/source123/unlock'), '/specs/source123/unlock')
+  assert.strictEqual(safeNext('/specs/source123/unlock/other'), '/settings')
   assert.strictEqual(safeNext('/unsub?t=abc'), '/unsub?t=abc') // the unsubscribe page needs its signed token back
   assert.strictEqual(safeNext('/map#frag'), '/map') // the fragment does not
   // anything that could leave the board falls back to the settings page

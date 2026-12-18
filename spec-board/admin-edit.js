@@ -204,4 +204,4 @@ function createAdminEditService (deps) {
   return { handle, save, recentAdmin }
 }
 
-module.exports = { createAdminEditService }
+module.exports = { createAdminEditService, boardQuery }
