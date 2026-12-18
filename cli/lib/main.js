@@ -72,7 +72,7 @@ function parse (argv) {
   return { name, options, args, schemaName: name === 'schema' ? argv[1] : undefined }
 }
 const safe = value => String(value).replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`)
-function render (result, format) {
+function render (result, format, fields) {
   if (format === 'json') return JSON.stringify(result) + '\n'
   const data = result.data
   if (format === 'markdown') {
@@ -84,7 +84,15 @@ function render (result, format) {
   if (data?.text) return safe(data.text) + '\n'
   if (data?.diff) return safe(data.diff)
   if (Array.isArray(data)) {
-    const rows = data.map(row => typeof row === 'object' ? [row.id, row.title, row.status].filter(Boolean).map(safe).join('\t') || safe(JSON.stringify(row)) : safe(row))
+    const showDiscussions = fields?.split(',').includes('openDiscussions')
+    const rows = data.map(row => {
+      if (!row || typeof row !== 'object') return safe(row)
+      const columns = [row.id, row.title, row.status]
+      if (showDiscussions && Number.isInteger(row.openDiscussions)) {
+        columns.push(`${row.openDiscussions} open discussion${row.openDiscussions === 1 ? '' : 's'}`)
+      }
+      return columns.filter(Boolean).map(safe).join('\t') || safe(JSON.stringify(row))
+    })
     if (result.page) rows.push(result.page.complete ? 'Complete.' : `Next cursor: ${safe(result.page.nextCursor)}`)
     return rows.join('\n') + '\n'
   }
@@ -113,7 +121,7 @@ async function main (argv = process.argv.slice(2), io = {}) {
       if (!token || /\s/.test(token)) throw usage('stdin must contain one credential')
       config[name.startsWith('review.') || name === 'operation.get' && options.identity === 'bot' ? 'botToken' : 'authorToken'] = token
     }
-    stdout.write(render(await execute(name, options, args, context), format))
+    stdout.write(render(await execute(name, options, args, context), format, options.fields))
     return 0
   } catch (e) {
     const error = { code: e.code || 'OPERATION_FAILED', message: e.message, ...(e.status ? { status: e.status } : {}), ...(e.details !== undefined ? { details: e.details } : {}) }

@@ -68,6 +68,26 @@ the diff and requests browser authorization for that exact correction,
 with a required reason and operation UUID. see the [admin edit workflow](../docs/cli.md#admin-edits)
 for its checkout, authorization and retry instructions.
 
+read a public **Discussion** thread without signing in. an editor link
+ending in `#discussion-17` also selects thread 17.
+
+```sh
+specdoc discussion get NOTE_ID --thread 17 --format json
+```
+
+to resolve or reopen a thread, sign in with `--discussions` on an updated
+editor. this adds `discussions:write` to the default note permissions.
+existing tokens keep their original scopes. use the version you reviewed.
+
+```sh
+specdoc auth login --discussions
+specdoc discussion resolve NOTE_ID --thread 17 --version 2
+```
+
+`discussion resolve` and `discussion reopen` follow board permissions.
+see [discussion threads](../docs/cli.md#discussion-threads) for pagination,
+version conflicts and retries. approvals still require a browser.
+
 commands and flags use exact spellings. json results go to stdout; structured
 errors go to stderr. exit codes are 0 (success), 2 (usage), 1 (failure), and
 130 (interruption). stdin is explicit with `--body-file -` or `--token-stdin`.

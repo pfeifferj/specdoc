@@ -9,9 +9,15 @@ const bool = { type: 'boolean' }
 const integer = (min, max, value) => ({ type: 'integer', min, max, ...(value === undefined ? {} : { default: value }) })
 const body = { bodyFile: text }
 const mutation = { ...body, operationKey: text }
+const discussionThread = { ...text, description: 'Thread ID from discussion get or a #discussion-ID link' }
+const discussionAction = {
+  thread: discussionThread,
+  version: { ...integer(1, 2147483646), description: 'Required thread version from discussion get' },
+  requestId: { ...text, description: 'Reuse this ID and the same arguments when retrying a write' }
+}
 const context = { repo: text, namespace: text, manifest: text, maxTokens: integer(50, 20000, 1500) }
 const operations = {
-  'auth.login': { description: 'Authorize this terminal through a browser', flags: { readOnly: bool, expiresInDays: integer(1, 365, 30), storage: { type: 'string', enum: ['keyring', 'file'] }, openBrowser: bool, name: text }, args: [] },
+  'auth.login': { description: 'Authorize this terminal through a browser', flags: { readOnly: bool, discussions: { ...bool, description: 'Also allow resolving and reopening discussions' }, expiresInDays: integer(1, 365, 30), storage: { type: 'string', enum: ['keyring', 'file'] }, openBrowser: bool, name: text }, args: [] },
   'auth.status': { description: 'Verify the saved author credential', flags: { offline: bool }, args: [] },
   'auth.logout': { description: 'Revoke and remove the author credential', flags: { localOnly: bool }, args: [] },
   'spec.list': { description: 'List public specs with bounded pagination', flags: { limit: integer(1, 500, 20), cursor: text, namespace: text, status: text, fields: text }, args: [] },
@@ -25,6 +31,9 @@ const operations = {
   'note.create': { description: 'Create an author note', flags: mutation, args: [], write: true },
   'note.update': { description: 'Replace complete source using the original ETag', flags: { ...mutation, state: text, ifMatch: text }, args: ['reference?'], write: true },
   'note.admin-edit': { description: 'Edit a locked public spec with browser administrator consent for this operation', flags: { ...mutation, state: text, reason: text, namespace: text, openBrowser: bool }, args: ['reference'], write: true },
+  'discussion.get': { description: 'Read general discussions and their thread versions', flags: { thread: discussionThread, after: { ...text, description: 'Next thread cursor' }, messageAfter: { ...text, description: 'Next message cursor for one thread' } }, args: ['reference'] },
+  'discussion.resolve': { description: 'Resolve a general discussion as your signed-in account', flags: discussionAction, args: ['reference'], write: true },
+  'discussion.reopen': { description: 'Reopen a general discussion as your signed-in account', flags: discussionAction, args: ['reference'], write: true },
   'review.get': { description: 'Read raw source and threads as a bot', flags: {}, args: ['reference'] },
   'review.comment': { description: 'Add review comments as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
   'review.suggest': { description: 'Suggest replacements or open revision requests as a bot', flags: { ...mutation, expectedHash: text }, args: ['reference'], write: true },
@@ -51,6 +60,7 @@ const bodies = {
   'review.suggest': { mediaType: 'application/json', schema: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['quote', 'replacement', 'rationale'], properties: { quote: { type: 'string', minLength: 1 }, replacement: { type: 'string', maxLength: 2000 }, rationale: { type: 'string', minLength: 1, maxLength: 500 } } } } }
 }
 const requiredFlags = {
+  'discussion.resolve': ['version'], 'discussion.reopen': ['version'],
   'spec.trailers': ['namespace'],
   'context.preview': ['config'],
   'context.pin': ['config', 'output'],
