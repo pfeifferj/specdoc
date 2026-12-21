@@ -1,6 +1,6 @@
 'use strict'
 
-const SCHEMA_VERSION = 14
+const SCHEMA_VERSION = 15
 const identifier = value => {
   if (typeof value !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(value)) throw new Error('Database role and schema names must be simple PostgreSQL identifiers')
   return '"' + value + '"'
@@ -161,7 +161,7 @@ async function verifyRuntime (db, { allowMigrationRole = false } = {}) {
       WHERE attrelid=to_regclass('spec_board_bots') AND attname=$1 AND NOT attisdropped) AS present`, [name])
     if (!column?.present) throw new Error(`Database schema is missing spec_board_bots.${name}; rerun the migration job`)
   }
-  for (const column of ['model_attempts', 'model_attempt_lease', 'expires_at']) {
+  for (const column of ['model_attempts', 'model_attempt_lease', 'expires_at', 'observations']) {
     const { rows: [row] } = await db.query(`SELECT EXISTS (SELECT 1 FROM pg_attribute
       WHERE attrelid='spec_board_docs_jobs'::regclass AND attname=$1 AND NOT attisdropped) AS present`, [column])
     if (!row?.present) throw new Error(`Database schema is missing spec_board_docs_jobs.${column}; rerun the migration job`)

@@ -6,6 +6,7 @@ const hash = value => crypto.createHash('sha256').update(JSON.stringify(value)).
 const jobOf = row => row && ({ id: String(row.id), namespace: row.namespace, sourceRepo: row.source_repo,
   targetRepo: row.target_repo, number: row.number, manual: row.manual, phase: row.phase,
   configHash: row.config_hash, source: row.source, baseline: row.baseline, botFingerprint: row.bot_fingerprint,
+  observations: row.observations ?? [],
   token: row.lease_token, attempts: row.attempts, modelAttempts: row.model_attempts, activatedAt: row.activated_at })
 const scopeOf = row => ({ namespace: row.namespace, sourceRepo: row.source_repo, targetRepo: row.target_repo,
   activatedAt: row.activated_at, generation: row.generation, cursor: row.cursor, configHash: row.config_hash })
@@ -41,7 +42,7 @@ function createDocsFollowupStore (pool) {
         id bigserial PRIMARY KEY, namespace text NOT NULL, source_repo text NOT NULL, target_repo text NOT NULL,
         number integer NOT NULL CHECK(number>0), manual boolean NOT NULL DEFAULT false,
         phase text NOT NULL DEFAULT 'inspect' CHECK(phase IN ('inspect','assess','publish','complete','no-change','stopped')),
-        config_hash text NOT NULL, bot_fingerprint text, source jsonb, baseline jsonb,
+        config_hash text NOT NULL, bot_fingerprint text, source jsonb, baseline jsonb, observations jsonb,
         next_at timestamptz NOT NULL DEFAULT now(), attempts integer NOT NULL DEFAULT 0,
         model_attempts integer NOT NULL DEFAULT 0 CHECK(model_attempts BETWEEN 0 AND 3), model_attempt_lease text,
         expires_at timestamptz NOT NULL DEFAULT now()+interval '30 days',
@@ -66,6 +67,7 @@ function createDocsFollowupStore (pool) {
       await db.query(`ALTER TABLE spec_board_docs_jobs ADD COLUMN IF NOT EXISTS model_attempts integer NOT NULL
         DEFAULT 0 CHECK(model_attempts BETWEEN 0 AND 3)`)
       await db.query('ALTER TABLE spec_board_docs_jobs ADD COLUMN IF NOT EXISTS model_attempt_lease text')
+      await db.query('ALTER TABLE spec_board_docs_jobs ADD COLUMN IF NOT EXISTS observations jsonb')
       await db.query('ALTER TABLE spec_board_docs_jobs ADD COLUMN IF NOT EXISTS expires_at timestamptz')
       await db.query("UPDATE spec_board_docs_jobs SET expires_at=created_at+interval '30 days' WHERE expires_at IS NULL")
       await db.query("ALTER TABLE spec_board_docs_jobs ALTER COLUMN expires_at SET DEFAULT now()+interval '30 days', ALTER COLUMN expires_at SET NOT NULL")
@@ -74,7 +76,7 @@ function createDocsFollowupStore (pool) {
 
   async function stopDisabled (db) {
     await db.query(`WITH stopped AS (
-      UPDATE spec_board_docs_jobs j SET phase='stopped',reason='docs-scope-changed',error_code=NULL,
+      UPDATE spec_board_docs_jobs j SET phase='stopped',reason='docs-scope-changed',error_code=NULL,observations=NULL,
         lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now()
       WHERE phase IN ('inspect','assess','publish') AND NOT EXISTS (
         SELECT 1 FROM spec_board_docs_sources s WHERE s.namespace=j.namespace AND s.source_repo=j.source_repo
@@ -148,7 +150,7 @@ function createDocsFollowupStore (pool) {
     return tx(async db => {
       await lockScope(db, scope)
       await queue(db, scope, number, true)
-      await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,
+      await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,observations=NULL,
         bot_fingerprint=NULL,error_code=NULL,reason=NULL,attempts=0,model_attempts=0,model_attempt_lease=NULL,
         expires_at=now()+interval '30 days',next_at=now(),redacted_at=NULL,updated_at=now()
         WHERE namespace=$1 AND source_repo=$2 AND target_repo=$3 AND number=$4 AND phase='stopped'
@@ -157,7 +159,7 @@ function createDocsFollowupStore (pool) {
         AND (lease_until IS NULL OR lease_until<=now())
         AND NOT EXISTS(SELECT 1 FROM spec_board_docs_intents i WHERE i.job_id=j.id)`,
       [scope.namespace, scope.sourceRepo, scope.targetRepo, number, scope.configHash])
-      const runnable = await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,
+      const runnable = await db.query(`UPDATE spec_board_docs_jobs j SET phase='inspect',config_hash=$5,source=NULL,baseline=NULL,observations=NULL,
         bot_fingerprint=NULL,next_at=now(),error_code=NULL,reason=NULL,attempts=0,model_attempts=0,model_attempt_lease=NULL,
         expires_at=now()+interval '30 days',updated_at=now()
         WHERE namespace=$1 AND source_repo=$2 AND target_repo=$3 AND number=$4 AND phase IN ('inspect','assess')
@@ -197,7 +199,7 @@ function createDocsFollowupStore (pool) {
   async function saveInputs (job, { source, baseline, botFingerprint }) {
     await tx(async db => {
       if ((await leased(db, job)).phase !== 'inspect') throw busy()
-      await db.query(`UPDATE spec_board_docs_jobs SET source=$2,baseline=$3,bot_fingerprint=$4,phase='assess',
+      await db.query(`UPDATE spec_board_docs_jobs SET source=$2,baseline=$3,observations=NULL,bot_fingerprint=$4,phase='assess',
         error_code=NULL,lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now() WHERE id=$1`,
       [job.id, JSON.stringify(source), JSON.stringify(baseline), botFingerprint])
     })
@@ -208,7 +210,7 @@ function createDocsFollowupStore (pool) {
       const row = await leased(db, job)
       if (row.phase !== 'assess' || row.model_attempt_lease === job.token) throw busy()
       if (row.model_attempts >= 3) throw exhausted()
-      const { rows: [updated] } = await db.query(`UPDATE spec_board_docs_jobs SET model_attempts=model_attempts+1,
+      const { rows: [updated] } = await db.query(`UPDATE spec_board_docs_jobs SET model_attempts=model_attempts+1,error_code=NULL,
         model_attempt_lease=$2,updated_at=now() WHERE id=$1 RETURNING model_attempts`, [job.id, job.token])
       return updated.model_attempts
     })
@@ -224,12 +226,32 @@ function createDocsFollowupStore (pool) {
     })
   }
 
+  async function refreshBaseline (job, baseline) {
+    await tx(async db => {
+      const row = await leased(db, job)
+      if (row.phase !== 'assess' || row.baseline.commit !== job.baseline.commit) throw busy()
+      await db.query('UPDATE spec_board_docs_jobs SET baseline=$2,updated_at=now() WHERE id=$1', [job.id, baseline])
+    })
+  }
+
+  async function saveBatch (job, observations) {
+    await tx(async db => {
+      const row = await leased(db, job)
+      if (row.phase !== 'assess' || row.model_attempt_lease !== job.token || !Array.isArray(observations) ||
+          observations.length <= (row.observations?.length || 0) || observations.length > row.source.files.length) throw busy()
+      // Only completed batches get a fresh attempt allowance for the next step.
+      await db.query(`UPDATE spec_board_docs_jobs SET observations=$2,attempts=0,model_attempts=0,
+        next_at=now(),error_code=NULL,lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now()
+        WHERE id=$1`, [job.id, JSON.stringify(observations)])
+    })
+  }
+
   async function assessed (job, assessment) {
     await tx(async db => {
       const row = await leased(db, job)
-      if (row.phase !== 'assess') throw busy()
+      if (row.phase !== 'assess' || (row.observations && row.observations.length !== row.source.files.length)) throw busy()
       if (assessment.needed === false) {
-        await db.query(`UPDATE spec_board_docs_jobs SET phase='no-change',reason=$2,error_code=NULL,
+        await db.query(`UPDATE spec_board_docs_jobs SET phase='no-change',reason=$2,error_code=NULL,observations=NULL,
           lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now() WHERE id=$1`, [job.id, String(assessment.reason || '').slice(0, 2000)])
         return
       }
@@ -239,7 +261,7 @@ function createDocsFollowupStore (pool) {
         number,merge_sha,config_hash,bot_fingerprint,source,baseline,proposal) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
         ON CONFLICT(operation_key) DO NOTHING RETURNING id`, [row.id, key, row.namespace, row.source_repo, row.target_repo,
         row.number, row.source.mergeSha, row.config_hash, row.bot_fingerprint, row.source, row.baseline, JSON.stringify(assessment.proposal)])
-      await db.query(`UPDATE spec_board_docs_jobs SET phase=$2,reason=$3,error_code=NULL,
+      await db.query(`UPDATE spec_board_docs_jobs SET phase=$2,reason=$3,error_code=NULL,observations=NULL,
         lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now() WHERE id=$1`,
       [job.id, inserted.rowCount ? 'publish' : 'complete', inserted.rowCount ? null : 'already-proposed'])
     })
@@ -265,16 +287,17 @@ function createDocsFollowupStore (pool) {
     })
   }
 
-  async function stop (job, reason, { redact = false } = {}) {
+  async function stop (job, reason, { redact = false, code } = {}) {
+    const diagnostic = typeof code === 'string' && /^[a-z0-9_-]{1,80}$/i.test(code) ? code : null
     await tx(async db => {
       await leased(db, job)
       await db.query("UPDATE spec_board_docs_intents SET stage='stopped',updated_at=now() WHERE job_id=$1", [job.id])
-      await db.query(`UPDATE spec_board_docs_jobs SET phase='stopped',reason=$2,error_code=NULL,
+      await db.query(`UPDATE spec_board_docs_jobs SET phase='stopped',reason=$2,error_code=$3,observations=NULL,
         lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now()
-        WHERE id=$1`, [job.id, String(reason).slice(0, 200)])
+        WHERE id=$1`, [job.id, String(reason).slice(0, 200), diagnostic])
       if (redact) {
         await db.query("UPDATE spec_board_docs_intents SET source='{}',baseline='{}',proposal='{}',redacted_at=now() WHERE job_id=$1", [job.id])
-        await db.query('UPDATE spec_board_docs_jobs SET source=NULL,baseline=NULL,redacted_at=now() WHERE id=$1', [job.id])
+        await db.query('UPDATE spec_board_docs_jobs SET source=NULL,baseline=NULL,observations=NULL,redacted_at=now() WHERE id=$1', [job.id])
       }
     })
   }
@@ -285,7 +308,7 @@ function createDocsFollowupStore (pool) {
       const row = await leased(db, job)
       if (!['inspect', 'assess'].includes(row.phase) || (await db.query('SELECT 1 FROM spec_board_docs_intents WHERE job_id=$1', [job.id])).rowCount) throw busy()
       const delay = targetChanged ? Math.min(3600000, 60000 * 2 ** Math.min(row.attempts, 6)) : 0
-      await db.query(`UPDATE spec_board_docs_jobs SET phase='inspect',config_hash=$2,source=NULL,baseline=NULL,bot_fingerprint=NULL,
+      await db.query(`UPDATE spec_board_docs_jobs SET phase='inspect',config_hash=$2,source=NULL,baseline=NULL,observations=NULL,bot_fingerprint=NULL,
         error_code=$3,reason=NULL,attempts=$4,next_at=now()+$5*interval '1 millisecond',
         lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now() WHERE id=$1`,
       [job.id, configHash, targetChanged ? 'docs-target-changed' : null, targetChanged ? row.attempts + 1 : 0, delay])
@@ -301,7 +324,9 @@ function createDocsFollowupStore (pool) {
         stopped AS (
           UPDATE spec_board_docs_jobs j SET phase='stopped',
             reason=CASE WHEN expires_at<=now() THEN 'docs-expired' ELSE 'docs-assessment-failed' END,
-            error_code=NULL,lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now()
+            error_code=CASE WHEN phase='assess' AND model_attempts>=3
+              THEN COALESCE(error_code,'docs-assessment-interrupted') ELSE error_code END,
+            observations=NULL,lease_token=NULL,lease_until=NULL,model_attempt_lease=NULL,updated_at=now()
           FROM expired WHERE j.id=expired.id RETURNING j.id)
         UPDATE spec_board_docs_intents SET stage='stopped',updated_at=now() WHERE job_id IN (SELECT id FROM stopped)`)
       const { rows } = await db.query(`SELECT id FROM spec_board_docs_jobs WHERE phase IN ('complete','no-change','stopped')
@@ -310,7 +335,7 @@ function createDocsFollowupStore (pool) {
       if (!ids.length) return 0
       await db.query(`UPDATE spec_board_docs_intents SET source='{}',baseline='{}',proposal='{}',redacted_at=now()
         WHERE job_id=ANY($1::bigint[])`, [ids])
-      await db.query(`UPDATE spec_board_docs_jobs SET source=NULL,baseline=NULL,
+      await db.query(`UPDATE spec_board_docs_jobs SET source=NULL,baseline=NULL,observations=NULL,
         reason=CASE WHEN phase='stopped' THEN reason ELSE NULL END,redacted_at=now()
         WHERE id=ANY($1::bigint[])`, [ids])
       return ids.length
@@ -334,12 +359,15 @@ function createDocsFollowupStore (pool) {
       count(*) FILTER(WHERE error_code IS NOT NULL AND phase IN ('inspect','assess','publish'))::integer AS deferred,
       count(*) FILTER(WHERE phase='no-change')::integer AS unchanged,
       count(*) FILTER(WHERE phase='complete')::integer AS completed,
-      count(*) FILTER(WHERE phase='stopped')::integer AS stopped FROM spec_board_docs_jobs`)
+      count(*) FILTER(WHERE phase='stopped')::integer AS stopped,
+      count(*) FILTER(WHERE phase='stopped' AND reason='docs-assessment-failed')::integer AS "assessmentFailed",
+      count(*) FILTER(WHERE phase='stopped' AND reason='docs-evidence-limit')::integer AS "evidenceLimit"
+      FROM spec_board_docs_jobs`)
     return row
   }
 
   return { migrate, reconcileTargets, retireSources, syncSources, saveScan, enqueue, claim, assertLease, saveInputs,
-    beginAssessment, refundBudgetAttempt, assessed, intent, saveStep, stop, replan, cleanup, defer, status }
+    beginAssessment, refundBudgetAttempt, refreshBaseline, saveBatch, assessed, intent, saveStep, stop, replan, cleanup, defer, status }
 }
 
 module.exports = { createDocsFollowupStore }

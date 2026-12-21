@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict')
 const test = require('node:test')
 const crypto = require('crypto')
+const { sourceBatches } = require('./docs-followup')
 const { createDocumentationGitHub } = require('./docs-followup-github')
 
 const blob = content => crypto.createHash('sha1').update(`blob ${Buffer.byteLength(content)}\0`).update(content).digest('hex')
@@ -53,6 +54,7 @@ function fixture () {
         const item = { id: 80, user: { id: 99 }, body: body.body }; state.comments.push(item); result = item
       } else throw new Error('Unexpected write ' + path)
       if (state.failAfter === path) { state.failAfter = null; throw new Error('Connection lost after write') }
+      if (state.largeResponse) return { ...result, padding: 'x'.repeat(4000000) }
       return clone(result)
     }
     state.beforeRead?.(path)
@@ -112,6 +114,61 @@ test('multi-commit rebase uses every PR path at the final merged revision', asyn
   await assert.rejects(f.provider().inspect('example/core', 7), { code: 'docs-evidence-mismatch' })
 })
 
+test('collection shares its 100 calls across the source tree and guide files', async () => {
+  for (const directories of [25, 26, 64]) {
+    const f = fixture()
+    const api = f.provider()
+    const change = f.changes[0]
+    const entry = f.trees[sha('2')][0]
+    f.sourcePr.changed_files = 64
+    f.changes.length = 0
+    f.trees[sha('1')] = []
+    for (let i = 0; i < 64; i++) {
+      const directory = 'dir' + (i % directories)
+      const id = blob(directory)
+      if (!f.trees[id]) {
+        f.trees[sha('1')].push({ path: directory, type: 'tree', mode: '040000', sha: id })
+        f.trees[id] = []
+      }
+      const path = 'file' + i + '.rs'
+      f.trees[id].push({ ...entry, path })
+      f.changes.push({ ...change, filename: directory + '/' + path })
+    }
+    const inspection = api.inspect('example/core', 7)
+    if (directories === 64) await assert.rejects(inspection, { code: 'docs-evidence-limit' })
+    else {
+      assert.equal((await inspection).files.length, 64)
+      if (directories === 25) assert.equal((await api.target()).complete, true)
+      else await assert.rejects(api.target(), { code: 'docs-evidence-limit' })
+    }
+    assert.equal(f.state.requests.length, 100)
+  }
+})
+
+test('oversized response data stops collection but leaves publication recoverable', async () => {
+  const f = fixture()
+  const intent = await f.intent()
+  f.sourcePr.body = 'é'.repeat(2000000)
+  await assert.rejects(f.provider().inspect('example/core', 7), { code: 'docs-evidence-limit' })
+  await assert.rejects(f.advance(intent), { code: 'incomplete' })
+  assert.equal(f.state.mutations.length, 0)
+  f.sourcePr.body = ''
+  f.state.largeResponse = true
+  await assert.rejects(f.advance(intent), { code: 'incomplete' })
+  f.state.largeResponse = false
+  assert.equal((await f.advance(intent)).stage, 'commit')
+  assert.equal(f.state.mutations.filter(item => item.path.endsWith('/git/refs')).length, 1)
+})
+
+test('collection defers rate limits and incomplete responses', async () => {
+  const f = fixture()
+  f.state.beforeRead = () => { throw Object.assign(new Error('Try later'), { status: 429 }) }
+  await assert.rejects(f.provider().inspect('example/core', 7), { code: 'docs-github-unavailable', status: 429 })
+  f.state.beforeRead = null
+  f.sourcePr.changed_files++
+  await assert.rejects(f.provider().inspect('example/core', 7), { code: 'incomplete' })
+})
+
 test('release and stacked merges cannot update the default-branch documentation', async () => {
   for (const branch of ['release/1.x', 'feature/stack']) {
     const f = fixture()
@@ -149,13 +206,11 @@ test('source bytes include complete UTF-8 file contents and patches at the inclu
       Object.assign(change, { status: 'modified', sha: blob(content), patch, additions: 1, deletions: 1 })
       Object.assign(f.trees[sha('2')][index], { sha: change.sha, size: Buffer.byteLength(content) })
     }
-    const inspection = f.provider().inspect('example/core', 7)
-    if (extra) await assert.rejects(inspection, { code: 'docs-evidence-limit' })
-    else {
-      const source = await inspection
-      assert.deepEqual(source.files.map(file => file.content), bodies)
-      assert.deepEqual(source.files.map(file => file.patch), [patch, patch])
-    }
+    const api = f.provider()
+    const source = await api.inspect('example/core', 7)
+    assert.deepEqual(source.files.map(file => file.content), bodies)
+    assert.deepEqual(source.files.map(file => file.patch), [patch, patch])
+    assert.equal(sourceBatches(source, await api.target()).length, extra ? 2 : 1)
   }
 })
 

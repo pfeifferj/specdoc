@@ -105,8 +105,11 @@
   and placing one amendment keeps its siblings queued. operators can retry
   a review from the board container. upgrading refreshes active analyses
   and their unplaced proposals.
-- documentation follow-ups count complete file contents and patches against
-  the source allowance. json escaping counts toward the combined input limit.
+- documentation follow-ups resume large assessments at the next unfinished
+  batch. changes that exceed collection limits stop with `docs-evidence-limit`.
+  complete files and patches count toward the source limit. json escaping
+  counts toward the combined input limit.
+  migrate the board database to schema 15 before starting the new worker.
 - projects can enable documentation follow-ups for merged implementation prs.
   specdoc proposes updates to selected markdown files and links the docs pr
   from the source pr for the author's review.

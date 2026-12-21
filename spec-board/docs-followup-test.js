@@ -187,3 +187,90 @@ test('added process reports are rejected without banning durable testing instruc
   const existing = beforeText('# Guide\n\n## Review notes\n\nExisting text.\n')
   assert.ok(validateProposal(replaceText(existing.files[0].content + '\nUse the feature.\n', existing), source, existing, config))
 })
+
+function largeInput () {
+  const files = Array.from({ length: 43 }, (_, i) => ({ ...source.files[0],
+    path: 'src/' + i, patch: '+change ' + i, content: 'change ' + i + '\n' + 'x'.repeat(27000) }))
+  return { config, source: { ...source, files }, baseline, bot: {} }
+}
+
+const observationsFor = files => files.map(file => ({
+  path: file.path, effect: 'Describes a change.', quote: file.content.split('\n')[0]
+}))
+
+test('complete files are checkpointed once before deriving one proposal for a large merge', async () => {
+  const input = largeInput()
+  const seen = []
+  let observations = []
+  const modelCall = async (bot, system, user, name, schema) => {
+    const request = JSON.parse(user)
+    assert.deepEqual(request.baseline, baseline)
+    assert.ok(Buffer.byteLength(user) <= 300000)
+    assert.equal(request.source.author, undefined)
+    if (request.source.files) {
+      const files = request.source.files
+      assert.ok(files.reduce((n, file) => n + Buffer.byteLength(file.content + file.patch), 0) <= 200000)
+      assert.equal(name, 'documentation_batch')
+      seen.push(...files)
+      return { observations: observationsFor(files).reverse() }
+    }
+    assert.equal(name, 'documentation')
+    assert.deepEqual(request.source.observations, observationsFor(input.source.files))
+    return { needed: true, ...proposal, evidence: [{ path: 'src/42', quote: 'change 42' }] }
+  }
+  for (let step = 0; step <= 16; step++) {
+    const result = await assessDocumentation({ ...input, observations, modelCall })
+    if (!result.next) {
+      assert.deepEqual(seen, input.source.files)
+      assert.deepEqual(validateProposal(result.proposal, input.source, baseline, config), result.proposal)
+      return
+    }
+    assert.equal(result.needed, undefined)
+    observations = JSON.parse(JSON.stringify(result.next))
+  }
+  assert.fail('large assessment did not finish')
+})
+
+test('batches reject omitted, duplicate and mismatched sources and unverified final citations', async () => {
+  const input = largeInput()
+  const assess = (observations, modelCall) => assessDocumentation({ ...input, observations, modelCall })
+  const all = observationsFor(input.source.files)
+  for (const [detail, change] of [
+    ['docs-batch-coverage', rows => rows.pop()],
+    ['docs-batch-coverage', rows => { rows[0] = rows[1] }],
+    ['docs-batch-quote', rows => { rows[0].quote = 'unrelated' }]
+  ]) {
+    await assert.rejects(assess([], async (_, system, user) => {
+      const rows = observationsFor(JSON.parse(user).source.files)
+      change(rows)
+      return { observations: rows }
+    }), { code: 'docs-model-invalid', detail })
+  }
+  for (const partial of [all.slice(1), all.slice(0, 1), [...all, all[0]]]) {
+    await assert.rejects(assess(partial, async () => assert.fail('bad checkpoint reached model')), { code: 'incomplete' })
+  }
+  await assert.rejects(assess(all, async () => ({ needed: true, ...proposal, evidence: [{ path: 'src/0', quote: 'xxx' }] })),
+    { code: 'docs-model-invalid', detail: 'docs-proposal-evidence' })
+  const unchanged = await assess(all, async () => ({ needed: false, reason: 'No public changes.', summary: '', edits: [], evidence: [] }))
+  assert.equal(unchanged.needed, false)
+})
+
+test('a later oversized or sensitive file stops the first batch before dispatch', async () => {
+  for (const [content, code] of [['x'.repeat(100001), 'docs-evidence-limit'], ['ghp_' + 'a'.repeat(36), 'SENSITIVE_CONTENT']]) {
+    const input = largeInput()
+    input.source.files.at(-1).content = content
+    await assert.rejects(assessDocumentation({ ...input, modelCall: async () => assert.fail('unexpected model call') }), { code })
+  }
+})
+
+test('file count and aggregate byte limits apply before sending any batch', async () => {
+  for (const change of [
+    files => files.push(...files.slice(0, 22).map((file, i) => ({ ...file, path: 'more/' + i, content: 'x' }))),
+    files => files.forEach(file => { file.content = 'y'.repeat(35000) })
+  ]) {
+    const input = largeInput()
+    change(input.source.files)
+    await assert.rejects(assessDocumentation({ ...input, modelCall: async () => assert.fail('unexpected model call') }),
+      { code: 'docs-evidence-limit' })
+  }
+})

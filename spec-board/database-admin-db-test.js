@@ -254,7 +254,7 @@ async function main () {
         await migration.query(`REVOKE DELETE ON ${name} FROM ${runtime}`)
       }
     }
-    for (const column of ['model_attempts', 'model_attempt_lease', 'expires_at']) {
+    for (const column of ['model_attempts', 'model_attempt_lease', 'expires_at', 'observations']) {
       await migration.query(`ALTER TABLE spec_board_docs_jobs RENAME COLUMN ${column} TO ${column}_missing`)
       try { await assert.rejects(verifyRuntime(service), new RegExp('missing spec_board_docs_jobs.' + column)) } finally {
         await migration.query(`ALTER TABLE spec_board_docs_jobs RENAME COLUMN ${column}_missing TO ${column}`)
