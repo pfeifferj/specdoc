@@ -1,6 +1,7 @@
 const crypto = require('crypto')
+const { isDeepStrictEqual } = require('node:util')
 const { modelOptions } = require('./model-output')
-const { checkInputSize } = require('./docs-followup')
+const { sourceBatches } = require('./docs-followup')
 
 const repoName = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_.-]*\/[A-Za-z0-9][A-Za-z0-9_.-]*$/.test(value)
 const stable = value => Array.isArray(value) ? value.map(stable) : value && typeof value === 'object'
@@ -12,6 +13,29 @@ const terminal = new Set(['docs-scope-changed', 'docs-before-activation', 'docs-
   'docs-branch-collision', 'docs-comment-changed', 'docs-comment-removed'])
 const staticEvidence = new Set(['docs-evidence-limit', 'docs-evidence-unsupported', 'docs-evidence-mismatch'])
 const expectedWait = new Set(['budget', 'incomplete', 'docs-lease-lost', 'docs-model-changed', ...staticEvidence])
+// Keep remote text, credentials and arbitrary provider error codes out of
+// persisted diagnostics and health responses. The HTTP message is produced
+// locally by model-client, never by parsing the remote response body.
+const diagnostics = new Set([...terminal, ...expectedWait, 'docs-assessment-failed', 'docs-assessment-interrupted',
+  'docs-model-invalid', 'docs-scope-unavailable', 'docs-bot-unavailable', 'docs-github-unavailable',
+  'docs-app-unavailable', 'docs-public-repository-required', 'docs-config-invalid', 'docs-phase-invalid',
+  'MODEL_ENDPOINT_DENIED', 'SENSITIVE_CONTENT', 'inaccessible', 'model-provider', 'model-output-invalid',
+  'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN', 'ABORT_ERR', 'AbortError', 'TimeoutError'])
+function diagnostic (error) {
+  if (['TimeoutError', 'AbortError'].includes(error.name)) return error.name
+  if (error.code === 'docs-model-invalid' && ['docs-batch-coverage', 'docs-batch-quote', 'docs-proposal-evidence',
+    'docs-hunk-mismatch'].includes(error.detail)) return error.detail
+  if (error.message === 'Model endpoint timed out') return 'TimeoutError'
+  if (error.message === 'Model response exceeds byte limit') return 'docs-model-size'
+  if (error.message === 'Model response must be JSON') return 'docs-model-content-type'
+  if (error.message === 'Model response did not complete') return 'docs-model-incomplete'
+  if (error.message === 'Model result does not match the requested schema') return 'docs-model-schema'
+  const status = /^Model endpoint returned HTTP ([1-5][0-9]{2})$/.exec(error.message)
+  if (status) return 'docs-model-http-' + status[1]
+  if (diagnostics.has(error.code) || /^docs-auth-[a-z-]{1,32}$/.test(error.code)) return error.code
+  return 'unavailable'
+}
+
 const botFingerprint = bot => fingerprint({ name: bot.name, url: bot.url, model: bot.model, prompt: bot.prompt,
   api_key: bot.api_key, ...modelOptions(bot),
   namespaces: [...(bot.namespaces || [])].sort() })
@@ -26,7 +50,7 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
   let turn = 0
   let running = false
   const positions = new Map()
-  let health = { pending: 0, deferred: 0, unchanged: 0, completed: 0, stopped: 0 }
+  let health = { pending: 0, deferred: 0, unchanged: 0, completed: 0, stopped: 0, assessmentFailed: 0, evidenceLimit: 0 }
 
   async function configuration (target, signal) {
     signal?.throwIfAborted()
@@ -81,13 +105,28 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
       const baseline = await api.target(target, { signal })
       progress()
       if (!baseline || baseline.complete !== true || baseline.repo?.toLowerCase() !== target.targetRepo.toLowerCase() || !baseline.files?.length) throw fail('incomplete')
-      checkInputSize(source, baseline)
+      sourceBatches(source, baseline)
       await assertActive()
       await store.saveInputs(job, { source, baseline, botFingerprint: config.botHash })
     } else if (job.phase === 'assess') {
       if (job.modelAttempts >= 3) throw fail('docs-assessment-failed')
       if (!job.source || !job.baseline) throw fail('incomplete')
-      await api.preflight({ source: job.source, baseline: job.baseline, config: target, expectedBot: job.botFingerprint, signal })
+      const preflight = async checkpoint => {
+        const check = baseline => api.preflight({ source: job.source, baseline, config: target, expectedBot: job.botFingerprint, signal })
+        try { await check(job.baseline) } catch (error) {
+          if (error.code !== 'docs-target-changed' || (!checkpoint && !job.observations?.length)) throw error
+          // A multi-day review can span unrelated commits in the docs repo.
+          // Retain progress only after verifying every selected file again.
+          const current = await api.target(target, { signal })
+          if (!current?.complete || current.repo !== job.baseline.repo || current.branch !== job.baseline.branch ||
+              !isDeepStrictEqual(current.files, job.baseline.files)) throw error
+          await check(current)
+          await assertActive()
+          await store.refreshBaseline(job, current)
+          job.baseline = current
+        }
+      }
+      await preflight(false)
       let dispatched = false
       const attemptModel = async (...args) => {
         if (dispatched) throw fail('docs-model-invalid')
@@ -103,12 +142,15 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
           throw error
         }
       }
-      const result = await assess({ modelCall: attemptModel, bot: config.bot, source: job.source, baseline: job.baseline, config: target, signal })
+      const result = await assess({ modelCall: attemptModel, bot: config.bot, source: job.source, baseline: job.baseline,
+        config: target, signal, observations: job.observations })
       progress()
       await assertActive()
-      if (!result || typeof result.needed !== 'boolean') throw fail('docs-model-invalid')
-      await api.preflight({ source: job.source, baseline: job.baseline, config: target, expectedBot: job.botFingerprint, signal })
-      await store.assessed(job, result)
+      const checkpoint = dispatched && Array.isArray(result?.next) && result.needed === undefined
+      if (!checkpoint && typeof result?.needed !== 'boolean') throw fail('docs-model-invalid')
+      await preflight(checkpoint)
+      if (checkpoint) await store.saveBatch(job, result.next)
+      else await store.assessed(job, result)
     } else if (job.phase === 'publish') {
       if (!intent || intent.configHash !== config.configHash) throw fail('docs-scope-changed')
       await api.preflight({ source: intent.source, baseline: intent.baseline, config: target,
@@ -159,17 +201,18 @@ function createDocsFollowupService ({ store, targets = [], roles, getBots, creat
       health = await store.status()
       healthState?.success('documentation', health)
     } catch (error) {
-      const code = typeof error.code === 'string' && /^[a-z0-9_-]{1,80}$/i.test(error.code) ? error.code
-        : ['TimeoutError', 'AbortError'].includes(error.name) ? error.name : 'unavailable'
+      const code = diagnostic(error)
       if (job) {
         try {
           if (error.code === 'SENSITIVE_CONTENT') await store.stop(job, error.code, { redact: true })
           else if (staticEvidence.has(error.code)) await store.stop(job, error.code)
-          else if (error.code === 'docs-assessment-failed' || (job.phase === 'assess' && job.modelAttempts >= 3 && error.code !== 'budget')) await store.stop(job, 'docs-assessment-failed')
-          else if (['docs-scope-changed', 'docs-model-changed'].includes(error.code) && error.replanHash && ['inspect', 'assess'].includes(job.phase)) await store.replan(job, error.replanHash)
+          else if (error.code === 'docs-assessment-failed' || (job.phase === 'assess' && job.modelAttempts >= 3 && error.code !== 'budget')) {
+            const cause = error.code === 'docs-assessment-failed' ? 'docs-assessment-interrupted' : code
+            await store.stop(job, 'docs-assessment-failed', { code: cause })
+          } else if (['docs-scope-changed', 'docs-model-changed'].includes(error.code) && error.replanHash && ['inspect', 'assess'].includes(job.phase)) await store.replan(job, error.replanHash)
           else if (error.code === 'docs-target-changed' && ['inspect', 'assess'].includes(job.phase)) await store.replan(job, job.configHash, true)
           else if (terminal.has(error.code)) await store.stop(job, error.code)
-          else await store.defer(job, { ...error, code, ...(job.modelAttempted ? { retryAt: Date.now() + 86400000 } : {}) })
+          else await store.defer(job, { code, retryAt: error.retryAt, ...(job.modelAttempted ? { retryAt: Date.now() + 86400000 } : {}) })
         } catch (saveError) { if (saveError.code !== 'docs-lease-lost') throw saveError }
       }
       health = { ...await store.status(), lastReason: code }

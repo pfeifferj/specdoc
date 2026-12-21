@@ -340,22 +340,43 @@ it opens a pr and links it from the source pr for the author's review. it never
 merges the update or overwrites a person's changes. unavailable input does not
 count as a finding that no update is needed.
 
-the board reads up to 32 changed text files and checks their complete patches
-and merged blob identities. the 200,000-byte source allowance counts the
-UTF-8 bytes of the patches and final file contents. a deleted file contributes
-only its patch. each file can be up to 100,000 bytes. the serialized
-documentation baseline has a 100,000-byte limit. the source and baseline
-together, including json escaping and metadata, have a 300,000-byte limit.
-exceeding a limit stops the job before a model attempt. proposals use the
-recorded documentation revision, so later edits may require a rebase.
+the board verifies the patches and merged blobs for up to 64 changed text
+files. the patches and final file contents together can total 1,500,000 UTF-8
+bytes. a deleted file contributes only its patch. a file can be up to 100,000
+bytes. the serialized documentation baseline can be up to 100,000 bytes.
+collection must also fit in 100 github requests and 4,000,000 bytes of
+serialized responses, including tree listings and encoded blobs. exceeding
+either collection limit stops the job with `docs-evidence-limit`.
+
+small changes use one assessment. larger changes use up to 16 batches of
+complete files, followed by one assessment of the combined observations.
+each batch includes the entire documentation baseline and at most 32 changed
+files. its patches and merged contents can total 200,000 bytes. the serialized
+input to each request can be up to 300,000 bytes including metadata and json
+escaping. the board checks that every file fits before sending the first batch.
+
+each batch must cover every assigned file. the board checks quotes against
+the merged text or the deletion patch and saves at most 150,000 bytes of
+observations in total. the final assessment must cite the verified quotes for
+any proposed edits. partial results cannot open a pr or mark a change as
+already documented.
+
+budget for every batch and the final assessment. each request reserves the
+UTF-8 byte count of the full serialized payload plus 8,192 output tokens and
+a 1,024-token margin. for example, two sent requests of 250,000 bytes each
+would exceed the default `MODEL_PROJECT_DAILY_TOKENS` limit of 500,000.
+requests confirmed unsent release their token reservation. allow for other
+reviews sharing the project and global budgets during the 30-day window.
 
 the model proposes small, exact markdown edits. existing includes and complex
-markup stay unchanged; large rewrites need a human edit. files must use LF line
+markup stay unchanged. large rewrites need a human edit. files must use LF line
 endings.
 
-an assessment stops after three model attempts; waiting for budget does not use
-an attempt. unfinished work stops after 30 days. `documentation` in `/statusz`
-reports pending, deferred, unchanged, completed and stopped work, with the latest reason.
+each batch and the final assessment have up to three model attempts. waiting
+for budget does not use an attempt. the worker sends at most one model request per
+documentation tick. unfinished work stops after 30 days. the `documentation`
+section in `/statusz` reports pending, deferred, unchanged, completed and stopped
+work, including counts of exhausted assessments and evidence size failures.
 
 ### deployment themes
 

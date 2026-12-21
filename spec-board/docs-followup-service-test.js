@@ -5,7 +5,8 @@ const { createHealthState } = require('./health-state')
 function fixture () {
   const target = { namespace: 'team/specs', targetRepo: 'team/docs', paths: ['guide.md'], exclude: [], bot: 'docs-bot' }
   const bot = { name: 'docs-bot', url: 'https://model.invalid', model: 'model', api_key: 'encrypted-fixture', namespaces: ['team/specs'] }
-  const source = { repo: 'team/app', number: 4, mergeSha: 'a'.repeat(40), mergedAt: '2026-11-08T00:00:00Z', complete: true }
+  const source = { repo: 'team/app', number: 4, mergeSha: 'a'.repeat(40), mergedAt: '2026-11-08T00:00:00Z', complete: true,
+    files: [{ path: 'src/main.rs', content: 'Public behavior.', patch: '+Public behavior.' }] }
   const baseline = { repo: 'team/docs', commit: 'b'.repeat(40), complete: true, files: [{ path: 'guide.md' }] }
   const f = { targets: [target], bot, source, baseline, manual: false, roles: { 'implementation-repos': ['team/app'] }, phase: 'inspect',
     calls: [], stopped: null, deferred: null, assessments: 0, mutations: 0, onInspect: () => {}, onAssess: () => {}, onAdvance: () => {},
@@ -21,14 +22,16 @@ function fixture () {
     },
     async saveScan () { f.calls.push('scan') },
     async claim (options) { f.claimOptions = options; return f.stopped ? undefined : { id: '1', phase: f.phase, number: 4, sourceRepo: 'team/app', source: f.source, baseline: f.baseline, manual: f.manual,
-      configHash: f.configHash, botFingerprint: f.savedBotHash || botFingerprint(bot), activatedAt: '2026-11-07T00:00:00Z', modelAttempts: f.modelAttempts } },
+      observations: f.observations || [], configHash: f.configHash, botFingerprint: f.savedBotHash || botFingerprint(bot), activatedAt: '2026-11-07T00:00:00Z', modelAttempts: f.modelAttempts } },
     async assertLease () { if (!f.lease) throw Object.assign(new Error('expired'), { code: 'docs-lease-lost' }) },
     async saveInputs (job, input) { f.phase = 'assess'; f.savedBotHash = input.botFingerprint },
+    async refreshBaseline (job, current) { f.baseline = current; f.calls.push('refresh') },
+    async saveBatch (job, observations) { f.calls.push('checkpoint'); f.observations = observations; f.modelAttempts = 0 },
     async assessed () { f.calls.push('assessed') },
     async intent (job) { return { configHash: job.configHash, botFingerprint: job.botFingerprint, source, baseline,
       proposal: { edits: [{ path: 'guide.md' }] }, stage: f.intentStage || 'prepared' } },
     async saveStep () { f.calls.push('saved-step') },
-    async stop (job, reason, { redact = false } = {}) { f.stopped = reason; f.redacted = redact },
+    async stop (job, reason, { redact = false, code } = {}) { f.stopped = reason; f.redacted = redact; f.code = code },
     async beginAssessment () {
       if (f.modelAttempts >= 3) throw Object.assign(new Error('Assessment exhausted'), { code: 'docs-assessment-failed' })
       f.events.push('reserve')
@@ -45,10 +48,15 @@ function fixture () {
   }, getBots: async () => [bot], createProvider: () => ({
     async discover () { f.calls.push('discover'); return { cursor: {}, items: [], complete: true } },
     async inspect (repo, number, options) { f.calls.push('inspect'); f.inspectOptions = options; f.onInspect(); return f.source },
-    async target () { return f.baseline },
-    async preflight () { f.calls.push('preflight'); if (f.preflightError) throw f.preflightError },
+    async target () { return f.currentBaseline || f.baseline },
+    async preflight ({ baseline }) {
+      f.calls.push('preflight')
+      if (f.preflightError) throw f.preflightError
+      if (f.currentBaseline && baseline.commit !== f.currentBaseline.commit) throw Object.assign(new Error('Moved'), { code: 'docs-target-changed' })
+    },
     async advance (intent, { assertActive }) { f.passedIntent = intent; f.onAdvance(); await assertActive(); f.mutations++; return { stage: 'branch', branch: 'docs/fixed-key' } }
-  }), assess: async ({ modelCall, signal }) => {
+  }), assess: async ({ modelCall, signal, observations }) => {
+    f.resumed = observations
     f.assessments++; await modelCall(); f.onAssess(signal); if (f.assessError) throw f.assessError; return f.result
   }, modelCall: async () => {
     if (f.modelError?.code === 'budget') throw f.modelError
@@ -117,6 +125,31 @@ async function main () {
     assert.equal(f.modelAttempts, 0)
     assert.equal(f.modelCalls, 0)
     assert.equal(f.phase, 'inspect')
+  }
+  for (const change of ['unrelated', 'guide', 'branch']) {
+    const f = fixture(); f.phase = 'assess'
+    const next = [{ path: 'src/main.rs', effect: 'A change', quote: 'Public' }]
+    f.result = { next }
+    await f.service.tick(); await f.service.tick()
+    assert.deepEqual(f.calls.filter(action => action === 'checkpoint'), ['checkpoint'])
+    assert.equal(f.modelCalls, 1)
+    assert.ok(!f.calls.includes('assessed'))
+    f.currentBaseline = { ...structuredClone(f.baseline), commit: 'c'.repeat(40) }
+    if (change === 'guide') f.currentBaseline.files[0].blob = 'b'.repeat(40)
+    if (change === 'branch') f.currentBaseline.branch = 'new'
+    f.result = { needed: false, reason: 'Already documented.' }
+    await f.service.tick()
+    if (change === 'unrelated') {
+      assert.deepEqual(f.resumed, next)
+      assert.ok(f.calls.includes('refresh'))
+      assert.ok(f.calls.includes('assessed'))
+      assert.equal(f.modelCalls, 2)
+    } else {
+      assert.equal(f.phase, 'inspect')
+      assert.equal(f.modelCalls, 1)
+      assert.ok(!f.calls.includes('refresh'))
+      assert.ok(!f.calls.includes('assessed'))
+    }
   }
   for (const code of ['docs-source-changed', 'docs-source-branch', 'docs-generated-source', 'docs-proposal-changed', 'docs-proposal-removed',
     'docs-branch-changed', 'docs-branch-collision', 'docs-comment-changed']) {
@@ -263,6 +296,7 @@ async function main () {
     for (let tick = 0; tick < 12; tick++) await f.service.tick()
     assert.equal(f.modelCalls, 3, 'invalid model output has a finite attempt budget')
     assert.equal(f.modelAttempts, 3)
+    assert.equal(f.code, 'docs-model-invalid')
     assert.equal(f.stopped, 'docs-assessment-failed')
     assert.ok(f.retryAt >= Date.now() + 86300000, 'failed model attempts do not retry hourly')
     assert.deepEqual(f.events, ['reserve', 'call', 'reserve', 'call', 'reserve', 'call'], 'attempts are persisted before model dispatch')
@@ -288,6 +322,7 @@ async function main () {
     assert.equal(f.health.get('documentation').error, 'TimeoutError')
     assert.equal(f.health.get('documentation').ok, false)
     for (let tick = 0; tick < 10; tick++) await f.service.tick()
+    assert.equal(f.code, 'TimeoutError')
     assert.equal(f.modelCalls, 3, 'timed-out model requests consume the durable attempt budget')
     assert.equal(f.stopped, 'docs-assessment-failed')
   }
@@ -319,6 +354,20 @@ async function main () {
       assert.equal(f.claimOptions.leaseMs, 120000)
       assert.equal(f.claimOptions.assessmentLeaseMs, 240000, 'the assessment lease outlives its three-minute deadline')
     } finally { AbortSignal.timeout = originalTimeout }
+  }
+  for (const [error, expected] of [
+    [new Error('Model endpoint returned HTTP 429'), 'docs-model-http-429'],
+    [Object.assign(new Error('Bad evidence'), { code: 'docs-model-invalid', detail: 'docs-batch-quote' }), 'docs-batch-quote'],
+    [Object.assign(new Error('Bad evidence'), { code: 'docs-model-invalid', detail: 'private-text' }), 'docs-model-invalid'],
+    [Object.assign(new Error('Model response did not complete'), { code: 'docs-model-invalid' }), 'docs-model-incomplete'],
+    [Object.assign(new Error('Model result does not match the requested schema'), { code: 'docs-model-invalid' }), 'docs-model-schema'],
+    [Object.assign(new Error('Private content'), { code: 'private_provider_text' }), 'unavailable']
+  ]) {
+    const f = fixture(); f.phase = 'assess'; f.modelError = error
+    for (let tick = 0; tick < 6; tick++) await f.service.tick()
+    assert.equal(f.stopped, 'docs-assessment-failed')
+    assert.equal(f.code, expected)
+    assert.equal(f.deferred, expected)
   }
   for (const change of ['scope', 'lease']) {
     const f = fixture(); f.phase = 'publish'

@@ -165,14 +165,17 @@ async function assessmentRecovery (pool, store) {
   assert.equal(job.modelAttempts, 2, 'automatic replanning retains spent attempts')
   await store.saveInputs(job, inputs(301))
   job = await store.claim(claim)
+  await store.defer(job, { code: 'budget' })
+  await pool.query('UPDATE spec_board_docs_jobs SET next_at=now() WHERE id=$1', [job.id])
+  job = await store.claim(claim)
   assert.equal(await store.beginAssessment(job), 3)
   await store.cleanup()
   assert.equal((await pool.query('SELECT phase FROM spec_board_docs_jobs WHERE id=$1', [job.id])).rows[0].phase, 'assess',
     'cleanup does not stop the final model request while its lease is active')
   await pool.query("UPDATE spec_board_docs_jobs SET lease_until=now()-interval '1 second' WHERE id=$1", [job.id])
   await store.cleanup()
-  assert.deepEqual((await pool.query('SELECT phase,reason FROM spec_board_docs_jobs WHERE id=$1', [job.id])).rows[0],
-    { phase: 'stopped', reason: 'docs-assessment-failed' })
+  assert.deepEqual((await pool.query('SELECT phase,reason,error_code FROM spec_board_docs_jobs WHERE id=$1', [job.id])).rows[0],
+    { phase: 'stopped', reason: 'docs-assessment-failed', error_code: 'docs-assessment-interrupted' })
   assert.equal(await store.claim(claim), undefined, 'an exhausted crashed assessment cannot issue a fourth request')
   await store.enqueue(scope, 301)
   job = await store.claim(claim)
@@ -224,6 +227,55 @@ async function assessmentRecovery (pool, store) {
   const receipt = await store.intent(job)
   assert.deepEqual([receipt.source, receipt.baseline, receipt.proposal], [{}, {}, {}])
   assert.equal(receipt.prNumber, 303, 'immediate sensitive-content redaction keeps delivery identity')
+}
+
+async function batchRecovery (pool, store) {
+  const config = { namespace: 'batch/specs', targetRepo: 'batch/docs', repos: ['batch/app'], configHash: '2'.repeat(64) }
+  const [scope] = await store.syncSources(config)
+  const claim = { namespace: config.namespace, targetRepo: config.targetRepo, sourceRepos: config.repos }
+  const inputs = { source: { ...source(1), repo: 'batch/app' }, baseline: { ...baseline, repo: 'batch/docs' }, botFingerprint: '3'.repeat(64) }
+  inputs.source.files.push({ ...inputs.source.files[0], path: 'src/second.rs' })
+  const first = [{ path: 'src/main.rs', effect: 'A new option.', quote: 'Public' }]
+  const all = [...first, { ...first[0], path: 'src/second.rs' }]
+  const status = await store.status()
+  await store.enqueue(scope, 1)
+  await store.saveInputs(await store.claim(claim), inputs)
+  const one = await store.claim(claim)
+  await assert.rejects(store.saveBatch(one, first), { code: 'docs-lease-lost' })
+  await store.beginAssessment(one)
+  await store.saveBatch(one, first)
+  await assert.rejects(store.saveBatch(one, all), { code: 'docs-lease-lost' })
+  const two = await createDocsFollowupStore(pool).claim(claim)
+  assert.deepEqual(two.observations, first)
+  assert.equal(two.modelAttempts, 0)
+  await assert.rejects(store.assessed(two, assessment), { code: 'docs-lease-lost' })
+  assert.equal(await store.intent(two), undefined, 'partial observations do not result in a publication')
+  const current = { ...inputs.baseline, commit: 'd'.repeat(40) }
+  await store.refreshBaseline(two, current)
+  await store.beginAssessment(two)
+  await store.saveBatch(two, all)
+  const final = await store.claim(claim)
+  assert.deepEqual(final.baseline, current)
+  assert.deepEqual(final.observations, all)
+  await store.beginAssessment(final)
+  await store.stop(final, 'docs-assessment-failed', { code: 'docs-model-invalid' })
+  assert.equal((await store.status()).assessmentFailed, status.assessmentFailed + 1)
+  await pool.query("UPDATE spec_board_docs_jobs SET updated_at=now()-interval '91 days' WHERE id=$1", [final.id])
+  await store.cleanup()
+  assert.deepEqual((await pool.query('SELECT reason,error_code,observations,source FROM spec_board_docs_jobs WHERE id=$1', [final.id])).rows[0],
+    { reason: 'docs-assessment-failed', error_code: 'docs-model-invalid', observations: null, source: null })
+  await store.enqueue(scope, 1)
+  await store.saveInputs(await store.claim(claim), inputs)
+  const retry = await store.claim(claim)
+  assert.deepEqual(retry.observations, [])
+  await store.beginAssessment(retry)
+  await store.saveBatch(retry, first)
+  await store.replan(await store.claim(claim), config.configHash)
+  const replanned = await store.claim(claim)
+  assert.deepEqual(replanned.observations, [], 'a changed baseline invalidates all observations')
+  await store.stop(replanned, 'docs-evidence-limit')
+  assert.equal((await store.status()).evidenceLimit, status.evidenceLimit + 1)
+  assert.equal((await store.status()).assessmentFailed, status.assessmentFailed)
 }
 
 async function main () {
@@ -340,6 +392,7 @@ async function main () {
     await removedScope(pool, store)
     await retryEvidence(pool, store)
     await assessmentRecovery(pool, store)
+    await batchRecovery(pool, store)
     console.log('documentation follow-up database tests passed')
   } finally {
     if (pool) await pool.end()

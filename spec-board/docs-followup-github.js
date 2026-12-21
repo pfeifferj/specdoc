@@ -2,7 +2,7 @@ const { readGitTree } = require('./git-tree')
 const crypto = require('crypto')
 const { createFeedbackGitHub } = require('./feedback-github')
 const { markdownPath } = require('./docs-followup-config')
-const { validateProposal } = require('./docs-followup')
+const { validateProposal, MAX_FILES, MAX_SOURCE_BYTES } = require('./docs-followup')
 
 const fail = code => Object.assign(new Error('Documentation GitHub operation could not continue.'), { code })
 const sha = value => typeof value === 'string' && /^[a-f0-9]{40}$/.test(value)
@@ -20,9 +20,19 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
   if (!config || !repoOf(config.targetRepo) || typeof github !== 'function' || typeof authenticate !== 'function') throw fail('docs-config-invalid')
   let calls = 0
   let received = 0
+  // Only deterministic limits during evidence collection stop a job. A
+  // publication step can have written remotely before its response arrives.
+  const requestLimit = fail('incomplete')
+  const collect = readEvidence => async (...args) => {
+    try { return await readEvidence(...args) } catch (error) {
+      if (error === requestLimit) throw fail('docs-evidence-limit')
+      throw error
+    }
+  }
   async function request (repo, method, path, body, permissions = read) {
     signal?.throwIfAborted()
-    if (!repoOf(repo) || ++calls > 100) throw fail('incomplete')
+    if (!repoOf(repo)) throw fail('incomplete')
+    if (++calls > 100) throw requestLimit
     const auth = await authenticate(repo, permissions)
     if (!auth?.token || !Number.isSafeInteger(auth.botId) || auth.botId < 1 || !/^[a-z0-9-]+\[bot\]$/i.test(auth.botLogin || '')) throw fail('docs-app-unavailable')
     let result
@@ -36,7 +46,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     }
     signal?.throwIfAborted()
     received += Buffer.byteLength(JSON.stringify(result) || '')
-    if (received > 4000000) throw fail('incomplete')
+    if (received > 4000000) throw requestLimit
     progress()
     return result
   }
@@ -102,7 +112,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
       if (Date.parse(pr.merged_at) < Date.parse(activatedAt)) throw fail('docs-before-activation')
     }
     if (!Number.isInteger(pr.changed_files) || pr.changed_files < 1) throw fail('incomplete')
-    if (pr.changed_files > 32) throw fail('docs-evidence-limit')
+    if (pr.changed_files > MAX_FILES) throw fail('docs-evidence-limit')
     const changes = await pages(repo, `${route}/files`, 100)
     if (changes.length !== pr.changed_files || new Set(changes.map(file => file.filename)).size !== changes.length) throw fail('incomplete')
     const lookup = await treeReader(repo, pr.merge_commit_sha)
@@ -113,7 +123,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
           !Number.isInteger(change.additions) || !Number.isInteger(change.deletions)) throw fail('incomplete')
       if (typeof change.patch !== 'string') throw fail('docs-evidence-unsupported')
       sourceBytes += Buffer.byteLength(change.patch)
-      if (sourceBytes > 200000) throw fail('docs-evidence-limit')
+      if (sourceBytes > MAX_SOURCE_BYTES) throw fail('docs-evidence-limit')
       const lines = change.patch.split('\n')
       if (lines.filter(line => line.startsWith('+')).length !== change.additions || lines.filter(line => line.startsWith('-')).length !== change.deletions) throw fail('docs-evidence-unsupported')
       const entry = await lookup(change.filename)
@@ -125,7 +135,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
         if (!entry || entry.sha !== change.sha) throw fail('docs-evidence-mismatch')
         if (change.status === 'renamed' && (!pathOf(change.previous_filename) || await lookup(change.previous_filename))) throw fail('incomplete')
         sourceBytes += entry.size
-        if (sourceBytes > 200000) throw fail('docs-evidence-limit')
+        if (sourceBytes > MAX_SOURCE_BYTES) throw fail('docs-evidence-limit')
         files.push({ path: change.filename, status: change.status, content: await content(repo, entry), blob: entry.sha,
           mode: entry.mode, patch: change.patch, ...(change.status === 'renamed' ? { previousPath: change.previous_filename } : {}) })
       }
@@ -299,7 +309,7 @@ function createDocumentationGitHub ({ config, github, authenticate, signal, prog
     if (!Number.isSafeInteger(created?.id) || created.id < 1) throw fail('docs-github-unavailable')
     return { stage: 'comment', branch, commit, prNumber: pr.number, prUrl, commentId: created.id }
   }
-  return { discover, inspect, target, preflight, advance }
+  return { discover, inspect: collect(inspect), target: collect(target), preflight, advance }
 }
 
 module.exports = { createDocumentationGitHub }

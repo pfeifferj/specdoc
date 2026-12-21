@@ -109,7 +109,7 @@ async function main () {
     await f.tick()
     assert.equal(f.models, 0, 'a link to a trait does not request implementation feedback')
   }
-  for (const change of ['complete', 'private source', 'target edit', 'new discussion', 'credential', 'suspended', 'invalid output', 'reconcile changed']) {
+  for (const change of ['complete', 'private source', 'target edit', 'new discussion', 'credential', 'suspended', 'invalid output', 'retry claims', 'park claims', 'reconcile changed']) {
     const f = fixture()
     f.budget = 12
     largeSource(f)
@@ -127,9 +127,16 @@ async function main () {
     f.store.cancelBatch = f.store.unavailable = async () => { withdrawn = true }
     f.store.saveEvidence = async () => { stored++ }
     if (change === 'invalid output') f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, attempts: 2 }]
-    const modelCall = async (bot, system, text, name, schema, tokens, { beforeDispatch }) => {
-      const payload = jsonRequest(bot, system, text, name, schema, tokens).payload
-      assert.equal(saved.nextTokens, Buffer.byteLength(JSON.stringify(payload)) + tokens + 1024)
+    const badClaim = change === 'retry claims' || change === 'park claims'
+    if (badClaim) f.store.due = async () => [{ id: '1', namespace: 'o/specs', repo: 'o/app', number: 9, attempts: f.failures.length }]
+    let firstPrompt
+    const modelCall = async (bot, system, text, name, schema, tokens, { beforeDispatch, responseSchema }) => {
+      const { payload, validate } = jsonRequest(bot, system, text, name, schema, tokens, { responseSchema })
+      const reservation = Buffer.byteLength(JSON.stringify(payload)) + tokens + 1024
+      if (change === 'invalid output' || (badClaim && dispatched)) {
+        if (firstPrompt) assert.notEqual(system, firstPrompt)
+        assert.ok(reservation <= saved.nextTokens)
+      } else assert.equal(saved.nextTokens, reservation)
       if (saved.phase === 'batch' && change === 'private source') f.privateSource = true
       if (saved.phase === 'batch' && change === 'target edit') f.spec.content += '\nMore context.'
       if (saved.phase === 'batch' && change === 'new discussion') f.source = { ...f.source, hash: 'edited' }
@@ -139,8 +146,11 @@ async function main () {
       if (saved.phase === 'batch' && change === 'suspended') f.suspended = true
       if (saved.phase === 'reconcile' && change === 'reconcile changed') f.source = { ...f.source, hash: 'edited-during-reconcile' }
       const data = JSON.parse(text)
-      if (saved.phase === 'claims') return { claims: [{ groupId: 'thread:1', sourceId: 'inline:1',
-        quote: 'Recover the journal', question: 'Must recovery finish first?' }] }
+      if (saved.phase === 'claims') {
+        firstPrompt ||= system
+        const quote = change === 'park claims' || (badClaim && dispatched === 1) ? 'paraphrased evidence' : 'Recover the journal'
+        return validate({ claims: [{ sourceId: 'inline:1', quote, question: 'Must recovery finish first?' }] })
+      }
       if (saved.phase === 'batch') {
         const supported = data.files.some(f => f.path === 'state.js')
         return { observations: [{ claimId: 'c1', status: supported ? 'supported' : 'irrelevant',
@@ -163,6 +173,25 @@ async function main () {
     await tick()
     if (change === 'invalid output') {
       assert.equal(f.parked.reason, 'Model response did not complete')
+      continue
+    }
+    if (badClaim) {
+      const reason = 'Review claim 1 quotation does not match the cited entry'
+      assert.deepEqual(f.failures, [reason])
+      assert.equal(saved.phase, 'claims')
+      await tick()
+      assert.equal(dispatched, 2)
+      if (change === 'park claims') {
+        assert.deepEqual(f.failures, [reason, reason])
+        await tick()
+        assert.equal(dispatched, 3)
+        assert.equal(f.parked.reason, reason)
+      } else {
+        assert.equal(saved.phase, 'batch')
+        assert.equal(saved.claims[0].groupId, 'thread:1')
+      }
+      assert.equal(f.verifications, 1)
+      assert.equal(f.writes.length, 0)
       continue
     }
     assert.equal(dispatched, 1)

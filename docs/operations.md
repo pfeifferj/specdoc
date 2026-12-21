@@ -334,6 +334,10 @@ limit had parked. when an active review first reads its source under the new
 format, it replaces the previous analysis and marks its unplaced proposals
 stale. suggestions already delivered stay in the note. retired jobs keep
 their existing schedule.
+
+on upgrade to feedback batch format 3, the worker restarts active reviews
+that have saved batches in the previous format when it next processes them.
+
 large reviews checkpoint their claims and observations in
 `spec_board_feedback_batches`. a worker resumes at the next unfinished batch,
 or retries an interrupted step after its ten-minute lease expires. each review
@@ -394,11 +398,40 @@ editor's saved operation receipt.
 
 ## documentation follow-ups
 
-when a documentation job stops with `docs-evidence-limit`, compare its source
-and documentation sizes with the [configured limits](configuration.md#documentation-follow-ups).
-review changes that exceed those limits manually. if the complete evidence
-now fits, run this command in the board container with its runtime database
-role. the last argument is the configured documentation repository.
+board schema 15 adds a checkpoint for large documentation assessments.
+run the board migration before starting the new worker. existing stopped
+jobs stay stopped until explicitly retried.
+
+monitor `documentation.assessmentFailed` and `documentation.evidenceLimit`
+in the authenticated `/statusz` response. these counts include stopped jobs
+even when the latest poll succeeded. check `reason` and `error_code` in
+`spec_board_docs_jobs` for the affected source and pull request.
+
+- `docs-assessment-failed` means a batch or the final assessment ran out of
+  attempts. `error_code` records a short diagnostic when available. older
+  records may have none. `docs-model-incomplete` means generation stopped
+  early. `docs-model-schema` and `docs-model-invalid` indicate a response
+  that did not satisfy the requested format or the documentation checks.
+  `docs-batch-coverage` and `docs-batch-quote` identify missing observations
+  or quotes that could not be verified. `docs-hunk-mismatch` means an edit
+  did not identify a unique passage. `docs-proposal-evidence` means an
+  edit lacked a verifiable source citation.
+  `docs-assessment-interrupted` means the worker lost the last attempt
+  before recording an outcome.
+- for `docs-evidence-limit`, check the [collection and assessment limits](configuration.md#documentation-follow-ups).
+  even small files spread across many directories can exhaust the github
+  request allowance while the worker reads the merge tree. review any
+  change that still exceeds a limit manually.
+
+a restarted worker resumes the next unfinished batch. it discards saved
+observations if the model, selected paths or guide contents change. when
+the documentation branch advances during a batched assessment, the worker
+can keep the observations after verifying that the branch and every selected
+file are unchanged.
+
+after correcting the cause, run this command in the board container with
+its runtime database role. the last argument is the configured documentation
+repository.
 
 ```sh
 node server.js --retry-documentation example/specs example/app 42 example/docs
@@ -406,11 +439,8 @@ node server.js --retry-documentation example/specs example/app 42 example/docs
 
 the command checks the source and target configuration. it can reopen a
 stopped assessment that has a retryable reason and no active lease or
-publication intent. the worker reads fresh evidence and can open a
-documentation pr.
-
-an incomplete or invalid model response records `docs-model-invalid`.
-check that the configured model can finish the requested structured response.
+publication intent. an explicit retry discards batch progress, reads fresh
+evidence and can open a documentation pr.
 
 ## deploying a change
 
