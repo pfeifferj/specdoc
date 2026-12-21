@@ -102,9 +102,9 @@
 - implementation feedback can review large merged prs across multiple polls.
   it splits the final patch by file, hunk or line range and proposes amendments
   after checking the complete review. PR label changes preserve progress,
-  and placing one amendment keeps its siblings queued. operators can retry
-  a review from the board container. upgrading refreshes active analyses
-  and their unplaced proposals.
+  and placing one amendment keeps its siblings queued. retry a review
+  from the board container. upgrading refreshes active analyses and unplaced
+  proposals. reviews with older saved batches restart once.
 - documentation follow-ups resume large assessments at the next unfinished
   batch. changes that exceed collection limits stop with `docs-evidence-limit`.
   complete files and patches count toward the source limit. json escaping

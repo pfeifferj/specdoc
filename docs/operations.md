@@ -334,6 +334,10 @@ limit had parked. when an active review first reads its source under the new
 format, it replaces the previous analysis and marks its unplaced proposals
 stale. suggestions already delivered stay in the note. retired jobs keep
 their existing schedule.
+
+on upgrade to feedback batch format 3, the worker restarts active reviews
+that have saved batches in the previous format when it next processes them.
+
 large reviews checkpoint their claims and observations in
 `spec_board_feedback_batches`. a worker resumes at the next unfinished batch,
 or retries an interrupted step after its ten-minute lease expires. each review

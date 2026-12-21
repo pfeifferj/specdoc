@@ -1,6 +1,6 @@
 const test = require('node:test')
 const assert = require('node:assert/strict')
-const { batchContext, batchStep, planBatches, screenFeedback } = require('./feedback-batches')
+const { batchContext, batchStep, nextBatchReservation, planBatches, screenFeedback } = require('./feedback-batches')
 const { containsFinalQuote } = require('./feedback')
 const { jsonRequest } = require('./model-output')
 
@@ -13,7 +13,7 @@ const file = name => ({ path: name, patch: '@@ -0,0 +1,2 @@\n+' + name + '\n+' +
 const source = { repo: 'team/code', number: 3, mergedAt: '2026-12-08', headSha: 'head', mergeSha: 'merge', hash: 'source',
   links: [{ ns: 'team/specs', n: 2 }], groups, files: [file('exception'), file('normal')] }
 const context = batchContext(source, targets)
-const questions = { claims: groups.map(g => ({ groupId: g.id, sourceId: g.entries[0].id, quote: g.entries[0].body, question: g.entries[0].body })) }
+const questions = { claims: groups.map(g => ({ sourceId: g.entries[0].id, quote: g.entries[0].body, question: g.entries[0].body })) }
 const irrelevant = id => ({ claimId: id, status: 'irrelevant', path: '', quote: '', reason: '' })
 const report = (status, path) => ({ observations: [
   status === 'irrelevant' ? irrelevant('c1') : { claimId: 'c1', status, path, quote: path, reason: 'Check this branch.' },
@@ -24,7 +24,7 @@ const proposal = { claimId: 'c1', groupId: 'review:1', targetNote: 'lease', anch
   sources: [{ id: 'review:1', quote: 'Check lease expiry.' }], finalEvidence: { path: 'normal', quote: 'normal' } }
 async function step (state, response) {
   let checks = 0
-  const model = async (b, system, user, name, schema, tokens, { beforeDispatch }) => {
+  const model = async (b, system, user, name, schema, tokens, { beforeDispatch, responseSchema }) => {
     await beforeDispatch()
     assert.equal(b.budgetKey, 'team/code#3')
     assert.equal(name, 'spec_amendments')
@@ -32,12 +32,51 @@ async function step (state, response) {
     assert.ok(user.length <= 160000)
     assert.ok(JSON.parse(user).groups[1].entries[0].body.includes('Exempt'))
     assert.equal(JSON.parse(user).targets[0].body, targets[0].canonical.body)
-    return jsonRequest(b, system, user, name, schema, tokens).validate(response)
+    return jsonRequest(b, system, user, name, schema, tokens, { responseSchema }).validate(response)
   }
   const result = await batchStep(model, bot, source, targets, context, state, () => { checks++ })
   assert.equal(checks, 1)
   return result
 }
+
+test('claims select real entries, including thread replies, with group membership derived from evidence', async () => {
+  const evidence = { ...source, groups: [{ id: 'thread:123', entries: [
+    { id: 'inline:123', body: 'Keep the journal.' },
+    { id: 'inline:456', body: 'Check a renewed lease.\r\nPreserve  **both** copies.', replyTo: 'inline:123' }
+  ] }, groups[1]] }
+  const ctx = batchContext(evidence, targets)
+  const state = { phase: 'claims' }
+  const reply = { sourceId: 'inline:456', quote: 'Preserve  **both** copies.', question: 'Does renewal preserve both copies?' }
+  const response = { claims: [reply, questions.claims[1]] }
+  for (const response_format of ['json_schema', 'json_object']) {
+    const reviewer = { ...bot, response_format }
+    const reserved = nextBatchReservation(reviewer, ctx, state)
+    const model = async (b, system, user, name, schema, tokens, { responseSchema }) => {
+      const request = jsonRequest(b, system, user, name, schema, tokens, { responseSchema })
+      assert.equal(reserved, Buffer.byteLength(JSON.stringify(request.payload)) + tokens + 1024)
+      assert.deepEqual(schema.properties.claims.items.properties.sourceId.enum, ['inline:123', 'inline:456', 'discussion:2'])
+      assert.equal(schema.properties.claims.minItems, 2)
+      assert.ok(!schema.properties.claims.items.required.includes('groupId'))
+      return request.validate(response)
+    }
+    const { next } = await batchStep(model, reviewer, evidence, targets, ctx, state)
+    assert.deepEqual(next.claims[0], { id: 'c1', groupId: 'thread:123', ...reply })
+  }
+  for (const [fields, message] of [
+    [{ sourceId: undefined }, /unknown discussion entry/],
+    [{ sourceId: 'thread:123' }, /unknown discussion entry/],
+    [{ sourceId: 'inline:123' }, /does not match the cited entry/],
+    [{ quote: 'Preserve **both** copies.' }, /does not match the cited entry/],
+    [{ quote: undefined }, /empty or oversized quotation/],
+    [{ quote: ' \t' }, /empty or oversized quotation/],
+    [{ question: undefined }, /empty or oversized question/],
+    [{ question: ' \n' }, /empty or oversized question/]
+  ]) {
+    const model = async (b, system, user, name, schema, tokens, options) => jsonRequest(b, system, user, name, schema, tokens, options)
+      .validate({ claims: [{ ...reply, ...fields }, response.claims[1]] })
+    await assert.rejects(batchStep(model, bot, evidence, targets, ctx, state), { code: 'batch-output', message })
+  }
+})
 
 test('every discussion and batch is accounted for before a final amendment', async () => {
   const start = { phase: 'claims' }
@@ -74,7 +113,7 @@ test('an earlier exception vetoes later support and an unresolved interaction ca
 test('claim and observation budgets grow with coverage and stop at a fixed maximum', async () => {
   const groups = Array.from({ length: 32 }, (_, i) => ({ id: `review:${i + 1}`, entries: [{ id: `review:${i + 1}`, body: 'Review the renewal rule.' }] }))
   const evidence = { ...source, groups }
-  const claims = groups.map(g => ({ groupId: g.id, sourceId: g.id, quote: 'renewal', question: 'Does renewal require action?' }))
+  const claims = groups.map(g => ({ sourceId: g.id, quote: 'renewal', question: 'Does renewal require action?' }))
   const context = batchContext(evidence, targets)
   let count = 0
   const model = async (bot, system, user, name, schema, tokens) => {
@@ -94,7 +133,7 @@ test('reconciliation growth stops before another patch batch is dispatched', asy
   const files = ['one', 'two', 'three'].map(path => ({ path, patch: '@@ -0,0 +1 @@\n+' + 'x'.repeat(5000) }))
   const evidence = { ...source, body: 'd'.repeat(150000), files, groups }
   const context = batchContext(evidence, targets)
-  const claims = groups.map(g => ({ groupId: g.id, sourceId: g.id, quote: 'renewal', question: 'Check renewal?' }))
+  const claims = groups.map(g => ({ sourceId: g.id, quote: 'renewal', question: 'Check renewal?' }))
   const { next } = await batchStep(async () => ({ claims }), bot, evidence, targets, context, { phase: 'claims' })
   assert.equal(next.count, 3)
   let calls = 0

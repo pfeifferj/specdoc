@@ -229,7 +229,8 @@ function createFeedbackService (deps) {
               return
             }
           }
-          const step = context ? await batchStep(modelCall, config.bot, evidence, targets, context, lease.state, () => verifyCurrent(lease.state.phase !== 'reconcile'))
+          const step = context ? await batchStep(modelCall, config.bot, evidence, targets, context, lease.state,
+            () => verifyCurrent(lease.state.phase !== 'reconcile'), job.attempts > 0)
             : { proposals: targets.length ? await analyzeFeedback(modelCall, config.bot, evidence, targets, () => verifyCurrent(false)) : [] }
           await verifyCurrent(!step.next)
           if (step.next) await store.advanceBatch(job, lease, step.next)
