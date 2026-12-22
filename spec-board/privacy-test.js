@@ -12,6 +12,7 @@ process.env.SESSION_SECRET = 'privacy-test-session'
 const file = path.join(__dirname, 'server.js')
 const title = 'Withdrawn title sentinel'
 const publicText = 'Withdrawn body sentinel.'
+const savedText = 'Saved since the last board poll.'
 const privateText = 'Fresh private snapshot sentinel.'
 const revisionText = 'Raw revision sentinel.'
 const hash = text => crypto.createHash('sha256').update(text).digest('hex')
@@ -46,6 +47,13 @@ class FakePool extends EventEmitter {
     if (sql.includes('SELECT note_id, label, hash, candidate_hash')) {
       return { rows: args[0].flatMap(id => (reviewReceipts.get(id) || []).map(row => ({ ...row, note_id: id }))) }
     }
+    if (sql.includes('SELECT n.id, n.shortid, n.alias') && sql.includes('WHERE n.shortid=$1')) {
+      assert.deepEqual(args, ['fixture'])
+      return { rows: permission === 'deleted' ? [] : [{ ...savedNote, permission }] }
+    }
+    if (sql.includes('SELECT * FROM spec_board_state WHERE note_id=$1')) return { rows: state.has(args[0]) ? [state.get(args[0])] : [] }
+    if (sql.includes("pg_advisory_xact_lock(hashtext('specdoc-moderation'))")) return { rows: [] }
+    if (sql.includes('SELECT 1 FROM spec_board_moderation_notes WHERE note_id=$1')) return { rows: suspended.has(args[1]) ? [{}] : [] }
     if (sql.includes('SELECT 1 FROM "Notes"')) return { rows: visible() ? [{ exists: true }] : [] }
     if (sql.includes('FROM spec_board_review_thread_notes')) {
       if (!visible()) assert.ok(!args[0].includes('fixture'), 'a withdrawn note is excluded before discussion counts are read')
@@ -72,6 +80,7 @@ mod._compile(fs.readFileSync(file, 'utf8') + '\nmodule.exports.fixture = { serve
 const fixture = mod.exports.fixture
 const note = (shortid, name, body, extra = '') => ({ shortid, id: shortid, title: name, permission: 'editable',
   lastchangeAt: new Date().toISOString(), content: `---\ntags: [spec, approved]\nnamespace: a/specs\n${extra}---\n# ${name}\n\n${body}\n` })
+const savedNote = { ...note('fixture', title, savedText), alias: 'withdrawn-alias' }
 const cachedSpecs = mod.exports.specsFromRows([
   { ...note('fixture', title, publicText), alias: 'withdrawn-alias' },
   note('companion', 'Companion visible spec', 'Unrelated public text.', 'depends-on: [fixture]\n')
@@ -206,10 +215,14 @@ async function main () {
         assert.equal(res.code, notes.includes(url) && !visible() ? 404 : 200, `${next} ${url}`)
         assert.ok(queries[0].includes('permission'), `visibility precedes reading ${url}`)
         if (!visible()) {
-          for (const secret of [title, publicText, privateText, revisionText, 'WithdrawnImplementer']) assert.ok(!res.body.includes(secret), `${next} ${url} leaked ${secret}`)
+          for (const secret of [title, publicText, savedText, privateText, revisionText, 'WithdrawnImplementer']) assert.ok(!res.body.includes(secret), `${next} ${url} leaked ${secret}`)
           assert.equal(external.length, 0, 'a withdrawn note never reaches the editor revision fetch')
           if (notes.includes(url)) assert.ok(queries.slice(1).every(sql => sql.includes('FROM spec_board_review_thread_notes')),
             'a denied note reads no bodies; only visible peer discussion counts may be hydrated')
+        }
+        if (url === '/api/specs/fixture/revisions/current' && visible()) {
+          assert.equal(res.body, savedNote.content, 'current reads the saved note before the next poll')
+          assert.equal(res.headers['Cache-Control'], 'no-store')
         }
         if (url === '/api/specs') {
           const listed = JSON.parse(res.body).specs
