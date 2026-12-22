@@ -35,13 +35,14 @@ the waiting terminal saves its credential automatically. this also works
 over ssh: the browser can run on a different machine. `--open-browser` asks
 the cli to open the link for you.
 
-by default, browser login grants read and write access to notes for 30 days.
-use `--read-only` to restrict access to reading notes or `--expires-in-days 7`
-to shorten the lifetime. to [resolve or reopen threads](#discussion-threads),
-request the additional scope with `--discussions`. this option cannot be
-combined with `--read-only`. there is no refresh token. sign in again after
-expiry. existing login credentials are preserved if a replacement login is
-denied, interrupted or cannot be stored.
+browser login grants read and write access to notes for 30 days by default.
+use `--read-only` for read access or `--expires-in-days 7` for a week of access.
+sign in again when the token expires.
+
+with write access, add `--discussions` to [resolve or reopen threads](#discussion-threads)
+or `--approvals` to [approve specs](#approving-a-spec). each successful login
+replaces the token for that profile. request both flags together if you need
+both permissions. a denied or interrupted login leaves the saved token in place.
 
 the default credential store is the os keyring. linux requires a running,
 unlocked Secret Service. use `--storage file` explicitly on machines without
@@ -153,6 +154,7 @@ resolving or reopening a thread requires `discussions:write`. existing
 `notes:write` tokens keep their original permissions. once the editor
 advertises `capabilities.discussionActions`, sign in again on your
 configured profile and confirm the additional scope in the browser.
+include `--approvals` in the same login to keep approval access.
 
 ```sh
 specdoc auth login --discussions
@@ -190,8 +192,51 @@ returns the original result, which can differ from the thread's current
 state. if the board rejects a stale version, read the thread again before
 submitting a new action with a fresh id.
 
-these commands leave inline comments and approvals unchanged. approvals
-and administrator recovery of restricted threads still require a browser.
+these commands leave inline comments and approvals unchanged. administrator
+recovery of restricted threads still requires a browser.
+
+## approving a spec
+
+your github account must be an approver in the project's `.specs/roles.yml`
+and have permission to edit the note. request `specs:approve` when you sign
+in. include `--discussions` in the same login to keep discussion access.
+
+```sh
+specdoc auth login --approvals
+```
+
+review the raw note, including frontmatter, suggestions and inline comments.
+save the response, then use `jq` to read the text.
+
+```sh
+specdoc spec get NOTE_ID --revision current --format json > review.json
+jq -r '.data.content' review.json | less
+```
+
+approving resolves every open inline comment in that version. it can trigger
+publication if your vote meets quorum. suggestions and general discussions
+still require separate decisions. when you're ready, use the hash you saved.
+
+```sh
+specdoc spec approve NOTE_ID --expected-hash "$(jq -r '.data.contentHash' review.json)"
+```
+
+the result shows your github login and the vote count. another reviewer's
+vote can change the hash by adding a name to `approved-by`. if the hash
+changed, review the new text before approving. never fetch a replacement
+hash automatically. `--revision current` reads the latest saved text.
+older boards can show the previous version until their next poll.
+
+if you see `REVIEW_BUSY`, retry shortly with the same hash. if you see
+`APPROVAL_RECORDED` or `OUTCOME_UNKNOWN`, open the approvals menu in the
+editor's navbar before retrying. the board can finish recording a pending
+vote on its next poll. **You approved** means your vote counts. if you see
+**Finish approval**, check the text and use that button to add your name
+and, at quorum, set the `approved` tag. publication waits for that tag.
+**Unapprove** retracts your vote.
+
+once quorum is met, close editor tabs so the board can
+[lock the note for publication](spec-lifecycle.md#what-approval-triggers).
 
 ## admin edits
 
@@ -251,6 +296,7 @@ Suggested text is not automatically accepted.
 ## recovery and automation
 
 [discussion threads](#discussion-threads) use request ids.
+[spec approvals](#approving-a-spec) are recorded in the board's review history.
 [admin edits](#admin-edits) have their own authorization and recovery flow.
 
 note creation, note updates and bot writes record an operation key before

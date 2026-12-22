@@ -95,6 +95,7 @@ async function reviewPayload (name, options, context) {
 }
 async function execute (name, options, args, context) {
   const config = context.config
+  if (name === 'spec.approve') return envelope(await require('./approval').approve(args[0], options, config))
   if (name.startsWith('discussion.')) {
     const { discussion } = require('./discussion')
     return envelope(await discussion(name.split('.')[1], args[0], options, config))
@@ -175,6 +176,9 @@ async function execute (name, options, args, context) {
       route += `/revisions/${options.revision}`
     } else if (name === 'spec.changes') route += `/changes?${new URLSearchParams({ ...(options.from ? { from: options.from } : {}), ...(options.to ? { to: options.to } : {}) })}`
     const { data } = await request(origin, route)
+    if (name === 'spec.get' && options.revision === 'current' && typeof data === 'string') {
+      return envelope({ id, content: data, revision: 'current', contentHash: digest(data) })
+    }
     return envelope(typeof data === 'string' ? { id, content: data, revision: options.revision } : data)
   }
   if (name.startsWith('note.')) {

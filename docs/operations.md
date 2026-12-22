@@ -137,21 +137,27 @@ map; spec publication prs leave the shared `README.md` alone.
 
 ## approval not counted
 
-a name in `approved-by` with no approval on the board shows as pending on the
-card and in the roster. the board only counts approvals its own route
-recorded ([review](spec-lifecycle.md#review)); the editor writes the name
-after that. usual causes: the name was typed by hand, the approval predates
-the board recording them, or the click failed. the approve button says why
-it failed: the two services do not share a secret (`EDITOR_SECRET` on the
-board, `CMD_SPEC_BOARD_SECRET` on the editor), the approver's numeric github id
-is not in `roles.yml`, the note owner's stored github identity is not admitted,
-the board has not polled the note yet, or the spec is not under review. a `409`
-also means the text changed after the editor saved
-it; review the latest text and retry. the board logs each recorded click as
-`approval: approve github:<id> on <note> (<count>/<required>)`. correct the
-reported cause before asking the approver to review and approve again. a typed
-`owner` label cannot repair a missing github identity on the note's actual
-editor account.
+check the approval history in **Discussion**. moving a spec from `approved`
+or `implemented` to an earlier phase ends the approval round. a name can
+remain in `approved-by` after that vote stops counting. typing a name
+there grants no approval. review the text and approve it in the navbar or
+[from the cli](cli.md#approving-a-spec).
+
+if the vote fails, check that the board has polled the spec, the spec is
+under review, the approver's numeric github id is in `roles.yml` and the
+note owner's stored github identity is admitted. editing the `owner` label
+cannot change the owner's account. the board's `EDITOR_SECRET` must match
+`CMD_SPEC_BOARD_SECRET` on the editor. a `409` can also mean the note
+changed between saving and voting. check the current text before retrying.
+
+for cli approvals, check the token for `specs:approve`. if the editor
+cannot reach the public board url, set `CMD_SPEC_BOARD_INTERNAL_URL` to
+the board address reachable from the editor.
+
+if the vote counted but the note update failed, publication waits for
+the `approved` tag. review the current text and choose **Finish approval**
+in the editor's approvals menu. if the text changed, approve it again
+after review.
 
 ## stale-approval mail missing
 

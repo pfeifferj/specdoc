@@ -1701,8 +1701,8 @@ async function recoverPendingApprovals () {
 
 async function noteApprovalPost (req, res, spec) {
   const cors = { 'Access-Control-Allow-Origin': BASE_ORIGIN, 'Content-Type': 'application/json' }
-  const fail = (code, msg) => { res.writeHead(code, cors).end(JSON.stringify({ error: msg })) }
-  if (!EDITOR_SECRET) return fail(503, 'the board has no EDITOR_SECRET, approvals cannot be recorded')
+  const fail = (status, error, code) => { res.writeHead(status, cors).end(JSON.stringify({ error, code })) }
+  if (!EDITOR_SECRET) return fail(503, 'The board has no EDITOR_SECRET configured.', 'APPROVAL_UNAVAILABLE')
   let body
   try { body = JSON.parse(await readBody(req, 10000)) } catch { return fail(400, 'bad request') }
   const who = verifyToken(body.token, EDITOR_SECRET)
@@ -1717,7 +1717,7 @@ async function noteApprovalPost (req, res, spec) {
     requestId: contentHash(body.token) }
   try {
     const roles = await feedbackRoles(spec.namespace, true)
-    if (body.action === 'approve' && !governance(roles)) throw approvalError(503, 'Current numeric approver identities could not be verified.')
+    if (body.action === 'approve' && !governance(roles)) return fail(503, 'Current numeric approver identities could not be verified.', 'APPROVAL_UNAVAILABLE')
     if (body.action === 'approve' && !authorized(who, roles.approvers)) throw approvalError(403, 'Your GitHub account ID is not an approver in roles.yml.')
     const result = await reviewStore.withPublicationLock(spec.id, async lease => {
       const pending = await lease.transaction(db => approvalResolutions.load(db, spec.id))
@@ -1741,6 +1741,7 @@ async function noteApprovalPost (req, res, spec) {
     Object.assign(spec, current.spec)
     res.writeHead(200, cors).end(JSON.stringify({ ...record, ...(result.approvedContentHash ? { approvedContentHash: result.approvedContentHash } : {}) }))
   } catch (error) {
+    if (error.code === 'review-busy') return fail(409, error.message, 'REVIEW_BUSY')
     if (error.status) return fail(error.status, error.message)
     throw error
   }
@@ -6350,7 +6351,8 @@ function privacyPage (who = null) {
   <h2>Finding implementers</h2>
   <p>Project approvers and board admins can search existing editor accounts by username or display name when assigning implementers. Results include account identifiers, usernames and display names. Search text is sent to the board as you type and may appear in request logs. The lookup does not save searches or results in browser storage or account preferences.</p>
   <h2>Personal access tokens</h2>
-  <p>The editor also offers an authenticated note API. A personal access token can read raw notes, including frontmatter and review comments, within its owner's note permissions; a write token can create and edit notes as that owner. Edits retain attribution for unchanged text and attribute added text to that account. Tokens do not authorize review approvals.</p>
+  <p>The editor also offers an authenticated note API. A personal access token can read raw notes, including frontmatter and review comments, within its owner's note permissions. A write token can create and edit notes as that owner. Edits retain attribution for unchanged text and attribute added text to that account.</p>
+  <p>With approval access, a client can approve specs in the token owner's name where the project permits it. The editor sends the board a signed message containing the editor and GitHub account IDs, login, note ID, action, reviewed text hash and expiry. The board never receives the personal access token. It records the vote and snapshot in the same public review history as a browser approval. Approval resolves inline comments and can trigger publication.</p>
   <p>CLI browser login records hashed authorization codes, requested access and expiry, the approving account, and the issued token's identifier. Authorization expires after ten minutes; cleanup on later login attempts removes grant records more than 24 hours past expiry. The CLI stores the token secret in your OS keyring, or in a private file when you explicitly select file storage. Raw note checkouts and their state files contain the note text on your machine.</p>
   <p>CLI admin edits use separate authorization for one correction. The board stores hashed codes, the note and operation identifiers, original and proposed hashes, the reason, the consenting administrator and expiry. It does not store the proposed source during authorization. Grants expire within ten minutes of consent or one hour of sign-in, whichever comes first; later authorization requests remove expired grants. The CLI keeps the short-lived device credential in a private local recovery file so it can retry the same edit. The saved edit has a separate durable audit record.</p>
   <p>Keyed CLI writes retain operation keys, account or bot-credential identities, target identifiers and request hashes to prevent duplicate edits. Compact results remain available for seven days; records without result content remain afterward so expired keys cannot execute again. Pending bot operations also retain the prepared replacement note until completion, note deletion or expiry. Recovery requires current authorization. The CLI keeps private local recovery records containing operation metadata and content hashes.</p>
@@ -6488,8 +6490,8 @@ function specGet (req, res, s, state) {
 }
 
 // HedgeDoc's revision saver runs on a 5-minute timer that also wants the note
-// idle, so the live document is never in its list. The board holds that
-// document and offers it as `current`. Every `time` is what the revision
+// idle, so the live document is never in its list. The board offers the
+// saved document as `current`. Every `time` is what the revision
 // endpoint below takes.
 function revisionList (spec, past) {
   const rows = (past || [])
@@ -6530,8 +6532,14 @@ async function revisionsGet (res, s) {
   sendJson(res, { revisions: revisionList(s, past) })
 }
 
-async function revisionGet (res, s, time) {
-  if (time === 'current') { sendMarkdown(res, s.content); return }
+async function revisionGet (res, s, time, readSource = reviewCurrentSource) {
+  if (time === 'current') {
+    // A previous vote may have changed the note since the last board poll.
+    // Use the same public source and visibility checks as the review page.
+    const source = await readSource(s.id)
+    if (!source) return apiMiss(res)
+    return sendMarkdown(res, source.content)
+  }
   let body
   try {
     const result = await editorRevision(s, `/${time}`)

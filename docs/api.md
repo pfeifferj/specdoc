@@ -122,14 +122,13 @@ to see the same comparison in a browser.
 
 the revision endpoints also cover specs that have not landed yet:
 
-- an edit takes five to ten minutes to appear, because hedgedoc's saver runs on
-  a five-minute timer that also wants the note idle. that is why the board
-  offers `current` from its own copy; hedgedoc's `/<note>/revision` will never
-  list the live document.
+- hedgedoc saves numbered revisions on a five-minute timer when the note is
+  idle. `GET /api/specs/<id>/revisions/current` reads the latest saved text
+  directly from the database, including frontmatter and review markup.
 - only the newest revision holds full text. older ones are patches that hedgedoc
   reconstructs on request, so asking for many is not cheap.
 - if the editor cannot be reached, the series still returns with `current`
-  alone. a single revision returns `502` instead.
+  alone. a request for a numbered revision returns `502`.
 
 ## pulling the corpus
 
@@ -165,10 +164,10 @@ text.
 (approvers the text moved past) and `changesUrl`. `openAmendments` counts
 unresolved code-review amendments within `openDiscussions`. `firstAmendment`
 identifies the first such thread. older records can omit both fields.
-`POST /api/note/<id>/approvals` with
-`{ token, action }` is where the approve button records or retracts an
-approval; the token is the version-1 assertion the editor signs after
-confirming persistence. it binds
+
+the editor uses `POST /api/note/<id>/approvals` with `{ token, action }`
+to record browser and cli approvals and browser retractions. here `token`
+is the version-1 assertion the editor signs after saving the note. it binds
 `purpose: spec-approval`, github provider and subject, username, canonical note
 shortid, action, content hash and expiry. an approval resolves the open inline
 comments in the asserted version. its response includes `approvedContentHash`,
@@ -177,9 +176,8 @@ approval metadata. closing a thread that was open at approval keeps the
 reviewer in `approvedSubjects`. a new comment, reply or wording edit moves
 the reviewer to `stale`. approval fails with `409` if the text changed before
 the board records it. unversioned assertions are refused.
-both routes name the editor origin alone
-in their cors header and follow the editor fork's shape, so they are not a
-contract for other tools; everything above is.
+both routes allow only the editor origin in their cors header. clients with
+personal access tokens should use the [editor approval api](#spec-approvals).
 
 ### review discussions
 
@@ -338,17 +336,15 @@ maximum is 365 days. copy the secret when it appears. it is shown once.
 the same page lists tokens and revokes them. creation and revocation are
 limited to ten attempts per account in five minutes.
 
-choose read-only or read and write access to notes. to resolve and reopen
-threads, choose the option that includes discussion access alongside note
-editing. only this option grants `discussions:write`. existing tokens keep
-their scopes after an editor update.
+choose read-only or read and write access to notes. with note editing you can
+also grant discussion access (`discussions:write`), approval access
+(`specs:approve`) or both. existing tokens keep their scopes after an editor update.
 
-tokens belong to the editor, not the board. send them in the
-`Authorization: Bearer <token>` header to the editor's `/api/v1` routes.
+send personal access tokens only to the editor's `/api/v1` routes in the
+`Authorization: Bearer <token>` header.
 query-string tokens and browser cookies do not authenticate these routes.
-tokens cannot create other tokens or make review approvals; those operations
-still require a browser login. revocation and expiry are checked on every
-request.
+creating another token requires a browser login. revocation and expiry are
+checked on every request.
 
 | route | scope | result |
 | --- | --- | --- |
@@ -356,6 +352,7 @@ request.
 | `POST /api/v1/notes` | `notes:write` | creates a note owned by the token owner; `201` with its url and ETag |
 | `PUT /api/v1/notes/<id>` | `notes:write` | replaces content if `If-Match` matches and any connected editor has the same saved text |
 | `POST /api/v1/notes/<id>/discussion-assertion` | `discussions:write` | [signs one discussion action](#discussion-assertions) for the board |
+| `POST /api/v1/notes/<shortid>/approval` | `specs:approve` | [approves the exact reviewed source](#spec-approvals) |
 | `GET /api/v1/auth` | any valid pat | current user and safe token metadata |
 | `DELETE /api/v1/auth/token` | any valid pat | revokes the calling token |
 | `GET /api/v1/operations/<key>` | `notes:write` | recovers an operation belonging to this user |
@@ -385,6 +382,46 @@ csrf token, reason and exact saved version. this does not grant personal access
 tokens an owner-lock override. the board sends a signed `admin-edit` operation
 to the editor; ownership, note permissions and approval requirements remain
 unchanged. see [revising a merged spec](spec-lifecycle.md#revising-a-merged-spec).
+
+### spec approvals
+
+check for `capabilities.specApprovals: true` in the editor's
+`GET /.well-known/specdoc` response. the token needs `specs:approve`.
+its owner must be able to edit the note and approve specs in the project.
+
+send `POST /api/v1/notes/<shortid>/approval` to the editor. use the canonical
+`noteId` from the board's `GET /api/note/<id>/review`. the json body takes
+one field, `expectedHash`. use the lowercase hex SHA-256 digest of the raw
+UTF-8 bytes you reviewed, including frontmatter, review markup and any final
+newline. the [cli](cli.md#approving-a-spec) returns this digest alongside
+the raw source.
+
+the editor sends the board a signed assertion for the saved version. only
+the editor receives your personal access token. the board checks the github
+account and source, resolves open inline comments and records the vote.
+the editor updates `approved-by` and sets the `approved` tag at quorum.
+
+the response identifies the vote by `noteId` and `login`. `counted` confirms
+this vote, `approvals` gives the count and `required` gives the threshold.
+`approved` means the threshold was met. [publication](spec-lifecycle.md#what-approval-triggers)
+can still be pending. `expectedHash` identifies the reviewed text.
+`contentHash` covers the saved note after the editor's changes.
+
+to check a vote, read `approvals` in the [review response](#review-discussions).
+if quorum is met but the note lacks the `approved` tag, publication waits
+for the reviewer to [finish approval](cli.md#approving-a-spec).
+
+| status | what to check |
+| --- | --- |
+| `403` | check the token scope, note permissions and project roles. if the board rejected the editor's signature, check the [shared secret](operations.md#approval-not-counted) |
+| `409` with `REVIEW_BUSY` | retry shortly with the same reviewed hash |
+| `409` with `APPROVAL_RECORDED` | the vote counted but the editor could not confirm the header update. check the approvals menu before retrying |
+| other `409` | check the current text, review phase and approval record |
+| `412` | review the changed source before approving again |
+| `413` | the note would exceed the editor's length limit |
+| `422` | check the status tag, header size and line endings. use LF and a list such as `approved-by: [alice, bob]` |
+| `503` with `APPROVAL_UNAVAILABLE` | the board refused the vote. check the shared secret and project roles |
+| other `503` or a lost response | check the approval record before retrying |
 
 ### discussion assertions
 
@@ -513,7 +550,8 @@ request through its original operation key before submitting another write.
 
 ### errors and limits
 
-errors are json with an `error` message. `401` means a missing, invalid, expired
+errors are json with an `error` message. for votes, see [spec approvals](#spec-approvals).
+for note edits, `401` means a missing, invalid, expired
 or revoked token; `403` means insufficient scope or note permission, or disabled
 note creation; `404` means an unknown or unreadable note; `428` means missing
 `If-Match`; `412` means a stale precondition; `409` means a busy note. invalid
@@ -541,10 +579,12 @@ all protocol posts below take json. the public client id is `specdoc-cli`.
 | `specdoc auth login --read-only` | `notes:read` |
 | `specdoc auth login` | `notes:read notes:write` |
 | `specdoc auth login --discussions` | `notes:read notes:write discussions:write` |
+| `specdoc auth login --approvals` | `notes:read notes:write specs:approve` |
+| `specdoc auth login --discussions --approvals` | `notes:read notes:write discussions:write specs:approve` |
 
-`--discussions` requires an editor advertising `capabilities.discussionActions`
-and cannot be combined with `--read-only`. the board still checks permission
-to resolve or reopen the selected thread.
+`--discussions` requires an editor advertising `capabilities.discussionActions`.
+`--approvals` requires `capabilities.specApprovals`. neither can be combined
+with `--read-only`. the board checks each action against project permissions.
 
 | route | input and behavior |
 | --- | --- |

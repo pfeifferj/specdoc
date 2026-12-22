@@ -110,15 +110,25 @@ async function main () {
     liveRoles = { approvers: [{ id: '9999', login: 'someone-else' }] }
     assert.equal((await approve()).code, 403, 'cached approvers cannot override a revoked role')
     liveRoles = null
-    assert.equal((await approve()).code, 503, 'role fetch failure does not authorize a cached roster')
+    const unavailable = await approve()
+    assert.equal(unavailable.code, 503, 'role fetch failure does not authorize a cached roster')
+    assert.equal(unavailable.body.code, 'APPROVAL_UNAVAILABLE')
     const staleRolesSpec = (await fixture.rolesForSpecs([makeSpec(text)]))[0]
     assert.equal(staleRolesSpec.rolesUnknown, true)
     assert.equal(api.canApprove(staleRolesSpec), false, 'failed cached roles cannot authorize publication')
     liveRoles = { approvers: [{ id: '1234', login: 'reviewer' }], 'approvals-required': 1 }
-    assert.equal((await approve()).code, 200)
+    const vote = await approve()
+    assert.equal(vote.code, 200)
+    assert.equal(vote.body.approvedContentHash, claims.contentHash)
+    assert.equal(vote.body.rolesUnknown, false)
+    assert.deepEqual(vote.body.approverSubjects, ['1234'])
+    assert.deepEqual(vote.body.approvedSubjects, ['1234'])
+    assert.equal(vote.body.approvals, 1)
+    assert.equal(vote.body.required, 1)
     await api.reviewStore.withPublicationLock(spec.id, async () => {
       const retract = await approve({ ...claims, action: 'retract' }, 'retract')
       assert.equal(retract.code, 409, 'approval retraction cannot pass a publication holding the review lock')
+      assert.equal(retract.body.code, 'REVIEW_BUSY')
     })
     const approved = (await db.query("SELECT hash FROM spec_board_snapshots WHERE kind='approval'")).rows[0].hash
     assert.equal(approved, api.publishedHash(api.publishedBody(spec)))

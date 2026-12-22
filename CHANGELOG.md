@@ -4,13 +4,21 @@
 
 ### changes
 
+- `specdoc spec approve` checks the reviewed version with `--expected-hash`
+  and resolves its inline comments. update the editor and request approval
+  access with `specdoc auth login --approvals`. if the editor cannot reach
+  the board's public url, set `CMD_SPEC_BOARD_INTERNAL_URL` on the editor.
+- the editor's approval menu flags names with no current vote, including
+  names left over from a previous review round.
+- `specdoc spec get --revision current` returns the latest saved text
+  without waiting for the next board poll.
 - Projects can enable **Unlock spec** for members of the repository's GitHub
   organization with `SPEC_UNLOCK_ORGS`. Unlocking a spec the board locked
   on approval lets all signed-in users edit it. Owner locks stay in place.
 - Read public Discussion threads with `specdoc discussion get`. To resolve
   or reopen threads with an updated editor, run `specdoc auth login --discussions`
   or choose discussion access when creating a token. Existing tokens keep
-  their permissions. Approvals still require a browser.
+  their permissions.
 - choose **New spec** then **Code trait** to review one recurring code
   pattern in ensured's trait format. a person merges the resulting
   `traits/<slug>.md` pull request even when automatic publication is enabled.

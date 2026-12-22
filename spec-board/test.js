@@ -2589,13 +2589,20 @@ assert.notStrictEqual(reviewHash(specDoc.replace('retries', 'attempts')), review
     await revisionGet(r, spec, '1757000000003')
     assert.strictEqual(r.status, 502)
 
-    // `current` is the board's own copy, raw, and costs no round trip
+    // A vote can change the saved header before the board's next poll.
     fetched.length = 0
     r = res()
-    await revisionGet(r, spec, 'current')
+    const saved = spec.content.replace('title: T', 'title: T\napproved-by: [alice]')
+    await revisionGet(r, spec, 'current', async id => {
+      assert.strictEqual(id, spec.id)
+      return { content: saved }
+    })
     assert.deepStrictEqual(fetched, [])
-    assert.strictEqual(r.body, spec.content)
+    assert.strictEqual(r.body, saved)
     assert.match(r.headers['Content-Type'], /^text\/markdown/)
+    r = res()
+    await revisionGet(r, spec, 'current', async () => null)
+    assert.strictEqual(r.status, 404)
 
     // the series still answers when the editor does not
     stub(() => { throw new Error('down') })

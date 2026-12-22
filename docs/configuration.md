@@ -473,6 +473,7 @@ these settings exist only in this fork:
 | var | what it does |
 | --- | --- |
 | `CMD_SPEC_BOARD_URL` | the board's public origin. allows it in the editor's csp `connect-src`, so the approval widget can read project roles, and returns it as the cors origin on `/me`. without it approvals never resolve |
+| `CMD_SPEC_BOARD_INTERNAL_URL` | optional board origin reachable from the editor for cli approvals. defaults to `CMD_SPEC_BOARD_URL`. use the board service address if the public origin is unreachable from the editor container |
 | `CMD_SPEC_BOARD_SECRET` | the board's `EDITOR_SECRET`. verifies signed board mutations and signs five-minute github approval assertions bound to note/action/saved text; unset, those routes return 404 |
 | `CMD_SPEC_DEFAULT_NAMESPACE` | project prefilled into the `/new/spec` template. must match the board's `DEFAULT_NAMESPACE` |
 | `CMD_THEME_DIR` | optional absolute path to public theme assets for the cli browser authorization pages; empty keeps specdoc's default appearance |

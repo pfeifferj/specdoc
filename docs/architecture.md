@@ -9,6 +9,7 @@ flowchart LR
   editor[editor<br/>hedgedoc 1.x fork] --> pg[(postgres)]
   board[spec board<br/>node poller + web] --> pg
   board -->|signed mutations| editor
+  editor -->|signed cli approvals| board
   board --> gh[(github)]
   board -.-> smtp[(smtp)]
   board -.-> bots[(review bot endpoints)]
@@ -26,7 +27,7 @@ source changes ([releases](release.md)).
 | replicas | 1 | hedgedoc 1.x holds note state in process; a second replica diverges |
 | rollout | replace, never parallel | same reason |
 | uploads | filesystem volume, rwo | `CMD_IMAGE_UPLOAD_TYPE=filesystem` |
-| login | github oauth, no `repo` scope; personal tokens for the note api | tokens inherit note permissions and do not grant browser or approval access |
+| login | github oauth without the `repo` scope | api tokens inherit note permissions and cannot start a browser session. token approvals require `specs:approve` and project eligibility |
 
 sign-in reads the provider profile and discards the oauth tokens. the one
 exception is gitlab with `CMD_OAUTH_TOKEN_KEY` set: its access token is kept,
@@ -140,16 +141,14 @@ tables and reads hedgedoc's tables. the editor owns all note mutations.
   `limited`, `protected` or `private`, or hidden by a moderator, is dropped
   from the board and cannot publish. both are checked against the database on
   every request, not taken from the poll snapshot.
-- an approval is the board's own record, not the note's `approved-by` list:
-  the editor's button sends a signed github identity, note, action and
-  saved-text hash. the board checks the approver's numeric github id against
-  `roles.yml` and compares the current candidate (the text and its publication
-  metadata) under the same row lock that records its approval snapshot. quorum
-  and the `Reviewed-by` trailer both rest on that record, so a name typed into
-  the note by anyone neither opens a pr nor earns a trailer. a commenter is
-  credited from hedgedoc's per-character authorship, a thread signature their
-  own session wrote. branch protection on the target repo still decides what
-  merges.
+- the editor signs the github identity, note id, action and saved-text hash
+  for both the approval button and the [approval api](api.md#spec-approvals).
+  the board checks the numeric github id against `roles.yml`. it holds the
+  note's row lock while checking the text and recording the approval snapshot.
+  that record determines quorum and the `Reviewed-by` trailer. for comment
+  credit, the board checks who wrote the thread signature using hedgedoc's
+  per-character authorship. the target repository's branch protection rules
+  still apply.
 - the board publishes with the project's installation token or its service
   token; its database role cannot read editor oauth tokens. before any github
   write, one transaction records the candidate, policy, approving ids and a

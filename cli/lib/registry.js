@@ -17,11 +17,12 @@ const discussionAction = {
 }
 const context = { repo: text, namespace: text, manifest: text, maxTokens: integer(50, 20000, 1500) }
 const operations = {
-  'auth.login': { description: 'Authorize this terminal through a browser', flags: { readOnly: bool, discussions: { ...bool, description: 'Also allow resolving and reopening discussions' }, expiresInDays: integer(1, 365, 30), storage: { type: 'string', enum: ['keyring', 'file'] }, openBrowser: bool, name: text }, args: [] },
+  'auth.login': { description: 'Authorize this terminal through a browser', flags: { readOnly: bool, discussions: { ...bool, description: 'Also allow resolving and reopening discussions' }, approvals: { ...bool, description: 'Also allow approving specs and resolving their inline comments' }, expiresInDays: integer(1, 365, 30), storage: { type: 'string', enum: ['keyring', 'file'] }, openBrowser: bool, name: text }, args: [] },
   'auth.status': { description: 'Verify the saved author credential', flags: { offline: bool }, args: [] },
   'auth.logout': { description: 'Revoke and remove the author credential', flags: { localOnly: bool }, args: [] },
   'spec.list': { description: 'List public specs with bounded pagination', flags: { limit: integer(1, 500, 20), cursor: text, namespace: text, status: text, fields: text }, args: [] },
   'spec.get': { description: 'Read a public spec or a raw revision', flags: { revision: text }, args: ['reference'] },
+  'spec.approve': { description: 'Approve the reviewed source and resolve its inline comments', flags: { expectedHash: { ...text, description: 'contentHash of the text you reviewed with spec get --revision current --format json' } }, args: ['reference'], write: true },
   'spec.revisions': { description: 'List available revisions', flags: {}, args: ['reference'] },
   'spec.changes': { description: 'Compare review snapshots', flags: { from: text, to: text }, args: ['reference'] },
   'spec.trailers': { description: 'Generate Spec and completion trailers from a published path', flags: { namespace: { ...text, description: 'Required specification repository, owner/repo' }, complete: { ...bool, description: 'Include Implements for a merged feature specification' }, checkRef: { ...text, description: 'Check the original publication reference; implies --complete' } }, args: ['path'] },
@@ -60,6 +61,7 @@ const bodies = {
   'review.suggest': { mediaType: 'application/json', schema: { type: 'array', minItems: 1, maxItems: 10, items: { type: 'object', additionalProperties: false, required: ['quote', 'replacement', 'rationale'], properties: { quote: { type: 'string', minLength: 1 }, replacement: { type: 'string', maxLength: 2000 }, rationale: { type: 'string', minLength: 1, maxLength: 500 } } } } }
 }
 const requiredFlags = {
+  'spec.approve': ['expected-hash'],
   'discussion.resolve': ['version'], 'discussion.reopen': ['version'],
   'spec.trailers': ['namespace'],
   'context.preview': ['config'],
@@ -68,11 +70,15 @@ const requiredFlags = {
   'note.admin-edit': ['state', 'body-file', 'reason', 'namespace', 'operation-key'],
   'review.comment': ['expected-hash', 'body-file'], 'review.suggest': ['expected-hash', 'body-file'], 'review.reply': ['expected-hash', 'thread', 'body-file']
 }
+const preconditions = {
+  'note.update': 'Supply --state, or a reference plus an exact quoted strong --if-match ETag. Never replace a stale guard automatically.',
+  'spec.approve': 'Use the contentHash of the source you reviewed. Never replace it automatically. Review the new text if the source changes.'
+}
 const kebab = name => name.replace(/[A-Z]/g, c => '-' + c.toLowerCase())
 function schema (name) {
   const operation = operations[name]
   if (!operation) throw require('./errors').usage(`Unknown operation: ${name}`)
-  return { schemaVersion: 1, operation: name, description: operation.description, sideEffects: !!operation.write || name.startsWith('auth.') && name !== 'auth.status', arguments: operation.args, requiredFlags: requiredFlags[name] || [], ...(bodies[name] ? { bodyFile: bodies[name] } : {}), ...(name === 'note.update' ? { precondition: 'Supply --state, or a reference plus an exact quoted strong --if-match ETag. Never replace a stale guard automatically.' } : {}), flags: Object.fromEntries(Object.entries({ ...common, ...operation.flags }).map(([name, value]) => [kebab(name), value])) }
+  return { schemaVersion: 1, operation: name, description: operation.description, sideEffects: !!operation.write || name.startsWith('auth.') && name !== 'auth.status', arguments: operation.args, requiredFlags: requiredFlags[name] || [], ...(bodies[name] ? { bodyFile: bodies[name] } : {}), ...(preconditions[name] ? { precondition: preconditions[name] } : {}), flags: Object.fromEntries(Object.entries({ ...common, ...operation.flags }).map(([name, value]) => [kebab(name), value])) }
 }
 function help (name) {
   if (!name) return ['specdoc — SpecDoc operations for people and agents', '', 'Usage: specdoc GROUP COMMAND [arguments] [options]', '       specdoc schema GROUP.COMMAND [--format json]', '', ...Object.entries(operations).map(([id, op]) => `  ${id.replace('.', ' ').padEnd(20)} ${op.description}`), '', 'Use --help after a command for its flags. Commands never abbreviate.'].join('\n')
