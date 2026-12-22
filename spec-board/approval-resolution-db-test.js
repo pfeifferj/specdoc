@@ -103,14 +103,27 @@ async function main () {
     ) INSERT INTO spec_board_review_thread_notes(thread_id,note_id,namespace)
       SELECT id,note_id,'team/specs' FROM discussion`)
     const first = await approve()
-    assert.equal(first.code, 200, JSON.stringify(first.body))
-    assert.equal(first.body.approvedContentHash, contentHash(resolved))
-    assert.equal(first.body.approvals, 1)
+    function checkApproval (response) {
+      assert.equal(response.code, 200, JSON.stringify(response.body))
+      assert.equal(response.body.approvedContentHash, contentHash(resolved))
+      assert.equal(response.body.rolesUnknown, false)
+      assert.deepEqual(response.body.approverSubjects, ['201'])
+      assert.deepEqual(response.body.approvedSubjects, ['201'])
+      assert.equal(response.body.approvals, 1)
+      assert.equal(response.body.required, 1)
+    }
+    checkApproval(first)
     assert.equal(first.body.openDiscussions, 1, 'approval leaves a general discussion open')
     assert.equal((await note('approval-one')).content, resolved)
-    assert.equal((await approve()).code, 200)
+    const current = { writeHead (code) { this.code = code }, end (text) { this.text = text } }
+    await server.revisionGet(current, { id: 'approval-one', content: original }, 'current')
+    assert.equal(current.code, 200)
+    assert.equal(current.text, resolved, 'current reads the saved source before the next poll')
+    checkApproval(await approve())
     assert.equal((await approvals('approval-one')).length, 1)
-    assert.equal(mutations.length, 1, 'replaying the approved version must not send a second edit')
+    const noOpenComments = await create('already-closed', resolved)
+    checkApproval(await noOpenComments())
+    assert.equal(mutations.length, 1, 'replay and already resolved comments require no further edit')
 
     // An existing vote predates automatic closure. Exercise the same record the
     // editor reads after each save, with the note in the Approved lane.

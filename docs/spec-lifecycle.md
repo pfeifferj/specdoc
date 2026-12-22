@@ -135,10 +135,10 @@ of the resulting text. the messages and replies remain under **Show resolved**.
 if someone edits the note before the editor can save the resolutions, review the
 new version and approve again. suggested edits still need **Accept** or **Reject**,
 and general discussions have their own **Resolve discussion** action.
-once the board confirms, the editor adds the name to the note's
-`approved-by` list. the roster reads the board's record, so a name typed into the list
-by hand shows as pending and is not counted until its owner approves from the
-navbar. retract works the same way in reverse.
+after the board records a vote, the editor lists the reviewer in `approved-by`.
+a name can remain there after a review round ends. check the roster to see
+whose votes still count. you can also [approve from the cli](cli.md#approving-a-spec).
+use **Unapprove** in the navbar to retract your vote.
 
 a [review bot](configuration.md#settings-page-and-review-bots) reads the
 project's approved [top-level specs](#top-level-specs) alongside the spec it
@@ -214,7 +214,7 @@ the reviewed text, approver roster, quorum or publication routing require
 fresh approval. the card and editor roster show whose approval is stale.
 the board notifies each affected reviewer once per changed version with a
 link to their diff. this notice does not reopen review. reviewers can approve
-from the navbar when the spec is **Ready for review** or **In review**.
+again when the spec is **Ready for review** or **In review**.
 
 a spec that leaves `approved` or `implemented` for an earlier status (by hand,
 or because a bot suggestion or feedback proposal landed) loses the approvals
@@ -274,15 +274,11 @@ accounts can refresh their address by signing in again through the editor
 or board; the board reports the missing name and the sign-in link in its
 publication error.
 
-an approval is a record on the board, made when an approver presses the
-navbar button. the editor signs the github identity, note, action and exact
-saved-text hash (with the secret the two services share,
-[configuration](configuration.md)). the board checks the github account id
-against `roles.yml` and records the snapshot only if the saved text still
-matches. an edit during the request asks the reviewer to retry. nothing in the
-note itself counts: `approved-by` is written by the editor after the board has
-answered, and a name put there by any other means is shown as pending and never
-earns quorum or a trailer.
+whether you approve in the browser or the cli, the editor signs your github
+identity, the note id, the action and the hash of the saved text. the board
+checks your account id against `roles.yml` and the hash against the current
+note. only a vote the board records counts toward quorum or earns a
+`Reviewed-by` trailer.
 
 just before opening the pr, the board locks the note, rechecks quorum, threads,
 relations, admission and visibility, and records an immutable submission of the

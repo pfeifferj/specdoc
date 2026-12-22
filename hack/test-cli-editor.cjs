@@ -55,6 +55,9 @@ async function main () {
   process.env.CMD_PROTOCOL_USESSL = 'false'
   process.env.CMD_URL_PATH = ''
   process.env.CMD_SESSION_SECRET = crypto.randomBytes(32).toString('hex')
+  process.env.CMD_SPEC_BOARD_URL = origin
+  process.env.CMD_SPEC_BOARD_INTERNAL_URL = origin
+  process.env.CMD_SPEC_BOARD_SECRET = crypto.randomBytes(32).toString('hex')
   const config = fromEditor('./lib/config')
   models = fromEditor('./lib/models')
   const { publicRouter, browserRouter } = fromEditor('./lib/web/cliAuthRouter')
@@ -63,9 +66,11 @@ async function main () {
   assert.equal(config.dbURL, 'sqlite::memory:')
   assert.equal(config.serverURL, origin)
   await models.sequelize.sync({ force: true })
+  await models.sequelize.query('CREATE TABLE spec_board_moderation_notes (note_id TEXT, state TEXT)')
+  await models.sequelize.query('CREATE TABLE spec_board_moderation_accounts (provider TEXT, subject TEXT, state TEXT)')
   fromEditor('./lib/realtime').maintenance = false
   fromEditor('./lib/history').updateHistory = () => {}
-  const user = await models.User.create({})
+  const user = await models.User.findOrCreateIdentity({ provider: 'github', id: '77', username: 'reviewer' })
   const session = { passport: { user: user.id } }
   let dropUpdate = true
   let droppedUpdates = 0
@@ -101,37 +106,46 @@ async function main () {
   app.use(browserRouter)
   const env = {
     ...process.env,
-    SPECDOC_TOKEN: '', SPECDOC_BOT_TOKEN: '', SPECDOC_URL: '', SPECDOC_BOARD_URL: '',
+    SPECDOC_TOKEN: '', SPECDOC_BOT_TOKEN: '', SPECDOC_URL: '', SPECDOC_BOARD_URL: origin,
     SPECDOC_CONFIG_DIR: path.join(temporary, 'config'), SPECDOC_EDITOR_URL: origin, SPECDOC_PROFILE: 'default'
   }
-  let approve
-  const approval = new Promise((resolve, reject) => { approve = { resolve, reject } })
-  let started = false
-  const login = cli(['auth', 'login', '--storage', 'file', '--format', 'json'], env, stderr => {
-    const found = stderr.match(/http:\/\/127\.0\.0\.1:\d+\/cli\/authorize\?user_code=[A-Z0-9-]+/)
-    if (!found || started) return
-    started = true
-    ;(async () => {
-      const page = await fetch(found[0], { headers: { 'x-fixture-browser': user.id } })
-      assert.equal(page.status, 200)
-      const html = await page.text()
-      const csrf = /name="_csrf" value="([a-f0-9]+)"/.exec(html)
-      assert.ok(csrf, 'Consent page must contain its session-bound CSRF nonce')
-      assert.ok(html.includes('notes:write') || html.includes('write'), 'Consent must disclose write access')
-      const code = new URL(found[0]).searchParams.get('user_code')
-      const response = await fetch(origin + '/cli/authorize', {
-        method: 'POST',
-        headers: { 'x-fixture-browser': user.id, 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({ _csrf: csrf[1], user_code: code, decision: 'approve' })
-      })
-      assert.equal(response.status, 200, await response.text())
-    })().then(approve.resolve, approve.reject)
-  })
-  const [loginResult] = await Promise.all([login, approval])
-  const signedIn = successful(loginResult)
-  assert.equal(signedIn.user.id, user.id)
-  assert.equal(await models.PersonalAccessToken.count(), 1)
-  assert.ok(!/specdoc_[a-f0-9]{64}/.test(loginResult.stdout + loginResult.stderr))
+  for (const [flags, scopes] of [
+    [[], []],
+    [['--approvals'], ['specs:approve']],
+    [['--discussions', '--approvals'], ['discussions:write', 'specs:approve']]
+  ]) {
+    let approve
+    const approval = new Promise((resolve, reject) => { approve = { resolve, reject } })
+    let started = false
+    const login = cli(['auth', 'login', ...flags, '--storage', 'file', '--format', 'json'], env, stderr => {
+      const found = stderr.match(/http:\/\/127\.0\.0\.1:\d+\/cli\/authorize\?user_code=[A-Z0-9-]+/)
+      if (!found || started) return
+      started = true
+      ;(async () => {
+        const page = await fetch(found[0], { headers: { 'x-fixture-browser': user.id } })
+        assert.equal(page.status, 200)
+        const html = await page.text()
+        const csrf = /name="_csrf" value="([a-f0-9]+)"/.exec(html)
+        assert.ok(csrf, 'Consent page must contain its session-bound CSRF nonce')
+        assert.ok(html.includes('notes:write') || html.includes('write'), 'Consent must disclose write access')
+        assert.equal(html.includes('Approval resolves inline comments and can trigger publication.'), flags.includes('--approvals'))
+        assert.equal(html.includes('Resolve and reopen threads'), flags.includes('--discussions'))
+        const code = new URL(found[0]).searchParams.get('user_code')
+        const response = await fetch(origin + '/cli/authorize', {
+          method: 'POST',
+          headers: { 'x-fixture-browser': user.id, 'content-type': 'application/x-www-form-urlencoded' },
+          body: new URLSearchParams({ _csrf: csrf[1], user_code: code, decision: 'approve' })
+        })
+        assert.equal(response.status, 200, await response.text())
+      })().then(approve.resolve, approve.reject)
+    })
+    const [loginResult] = await Promise.all([login, approval])
+    const signedIn = successful(loginResult)
+    assert.equal(signedIn.user.id, user.id)
+    assert.deepEqual(signedIn.token.scopes, ['notes:read', 'notes:write', ...scopes])
+    assert.equal(await models.PersonalAccessToken.count({ where: { revokedAt: null } }), 1)
+    assert.ok(!/specdoc_[a-f0-9]{64}/.test(loginResult.stdout + loginResult.stderr))
+  }
   const status = successful(await cli(['auth', 'status', '--format', 'json'], env))
   assert.equal(status.verified, true)
 
@@ -155,10 +169,40 @@ async function main () {
   assert.equal(stale.code, 1)
   assert.equal(JSON.parse(stale.stderr).error.code, 'PRECONDITION_FAILED')
   assert.equal(await models.PublicOperation.count(), 2)
+  // Stand in for the paired board. The CLI, consent, issuer, editor API,
+  // assertion signer and guarded note update all run against the real editor.
+  const spec = await models.Note.findOne()
+  await spec.update({ content: spec.content.replace('draft', 'in-review') })
+  const id = spec.shortid
+  const contentHash = crypto.createHash('sha256').update(spec.content).digest('hex')
+  let votes = 0
+  app.get(`/api/specs/${id}/revisions/current`, (req, res) => res.type('text/markdown').send(spec.content))
+  app.get(`/api/note/${id}/review`, (req, res) => res.json({ noteId: id, source: { id, contentHash } }))
+  app.post(`/api/note/${id}/approvals`, express.json(), (req, res) => {
+    assert.equal(req.get('authorization'), undefined)
+    const [body, signature] = req.body.token.split('.')
+    assert.equal(signature, crypto.createHmac('sha256', config.specBoardSecret).update(body).digest('base64url'))
+    const signed = JSON.parse(Buffer.from(body, 'base64url'))
+    assert.equal(signed.subject, '77')
+    assert.equal(signed.noteId, id)
+    assert.equal(signed.contentHash, contentHash)
+    assert.equal(signed.action, 'approve')
+    votes++
+    res.json({ approvedContentHash: contentHash, rolesUnknown: false, approverSubjects: ['77'], approvedSubjects: ['77'], approvals: 1, required: 1 })
+  })
+  const reviewed = successful(await cli(['spec', 'get', id, '--revision', 'current', '--format', 'json'], env))
+  assert.equal(reviewed.contentHash, contentHash)
+  const vote = ['spec', 'approve', id, '--expected-hash', reviewed.contentHash, '--format', 'json']
+  assert.equal(successful(await cli(vote, env)).approved, true)
+  const saved = (await spec.reload()).content
+  assert.match(saved, /tags: \[spec, approved\]\napproved-by: \[reviewer\]/)
+  // A stale public board read must still lose at the editor.
+  assert.equal(JSON.parse((await cli(vote, env)).stderr).error.code, 'PRECONDITION_FAILED')
+  assert.equal(votes, 1)
   const loggedOut = successful(await cli(['auth', 'logout', '--format', 'json'], env))
   assert.equal(loggedOut.revocation, 'confirmed')
-  assert.ok((await models.PersonalAccessToken.findOne()).revokedAt)
-  console.log('Real CLI/editor device login, raw checkout, guarded update, lost-response recovery and logout passed')
+  assert.equal(await models.PersonalAccessToken.count({ where: { revokedAt: null } }), 0)
+  console.log('Real CLI/editor device login, raw checkout, guarded update, approval, lost-response recovery and logout passed')
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1 }).finally(async () => {

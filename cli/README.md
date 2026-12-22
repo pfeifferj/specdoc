@@ -86,7 +86,25 @@ specdoc discussion resolve NOTE_ID --thread 17 --version 2
 
 `discussion resolve` and `discussion reopen` follow board permissions.
 see [discussion threads](../docs/cli.md#discussion-threads) for pagination,
-version conflicts and retries. approvals still require a browser.
+version conflicts and retries.
+
+project approvers can request `specs:approve` at login. add `--discussions`
+to keep discussion access.
+
+```sh
+specdoc auth login --approvals
+specdoc spec get NOTE_ID --revision current --format json
+```
+
+read `data.content` and use `data.contentHash` from the same response as
+`REVIEWED_HASH`. approval resolves inline comments and can trigger publication.
+
+```sh
+specdoc spec approve NOTE_ID --expected-hash REVIEWED_HASH
+```
+
+see [approving a spec](../docs/cli.md#approving-a-spec) for a worked example
+and how to check whether a vote counted.
 
 commands and flags use exact spellings. json results go to stdout; structured
 errors go to stderr. exit codes are 0 (success), 2 (usage), 1 (failure), and

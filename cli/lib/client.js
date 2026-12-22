@@ -56,6 +56,18 @@ async function request (origin, route, { method = 'GET', token, body, headers = 
   }
   return { data, status: response.status, etag: response.headers.get('etag') }
 }
+const validNote = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value)
+function checkEditor (data, config, capability) {
+  if (data?.protocolVersion !== 1 || data.role !== 'editor' || data.capabilities?.[capability] !== true) {
+    if (capability === 'specApprovals') {
+      throw new OperationError('APPROVAL_UNAVAILABLE', 'This editor does not support CLI approvals. Check the editor version and board configuration.')
+    }
+    throw new OperationError('DISCUSSION_UNAVAILABLE', 'This editor does not support CLI discussion actions. Update the editor and check its board configuration.')
+  }
+  if (data.editorOrigin !== config.editorOrigin || !config.boardOrigin || data.boardOrigin !== config.boardOrigin) {
+    throw new OperationError('ORIGIN_MISMATCH', 'The editor and board must match the configured service origins')
+  }
+}
 function originFor (config, identity) {
   const origin = identity === 'author' ? config.editorOrigin : config.boardOrigin
   if (!origin) throw usage(`Configure ${identity === 'author' ? '--editor-url' : '--board-url'} or a profile first`)
@@ -124,4 +136,4 @@ async function mutation (config, identity, route, method, body, headers = {}, ke
   try { privateRecord(recordFile, { ...record, state: 'failed', error: { code: lastError.code, status: lastError.status } }) } catch {}
   throw lastError
 }
-module.exports = { request, mutation, credential, originFor, digest, UUID, privateRecord, OperationError }
+module.exports = { request, mutation, credential, originFor, validNote, checkEditor, digest, UUID, privateRecord, OperationError }

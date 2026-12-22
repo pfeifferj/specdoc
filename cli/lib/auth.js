@@ -3,6 +3,7 @@
 const { spawn } = require('node:child_process')
 const { setTimeout: delay } = require('node:timers/promises')
 const { readConfig, writeConfig } = require('./config')
+const { checkEditor } = require('./client')
 const {
   loadStoredCredential, resolveCredential, saveCredential, removeCredential,
   preflightStorage, checkedSecret
@@ -172,8 +173,14 @@ function validateGrant (grant, config) {
 }
 
 async function login (options, context) {
-  if (options.discussions && options.readOnly) throw require('./errors').usage('Choose either --discussions or --read-only')
+  if ((options.discussions || options.approvals) && options.readOnly) throw require('./errors').usage('--read-only cannot be combined with --discussions or --approvals')
+  const scopes = options.readOnly ? ['notes:read'] : ['notes:read', 'notes:write']
+  if (options.discussions) scopes.push('discussions:write')
+  if (options.approvals) scopes.push('specs:approve')
   function checkScopes (identity) {
+    if (options.approvals && !identity.token.scopes.includes('specs:approve')) {
+      throw error('SCOPE_REQUIRED', 'The token does not grant permission to approve specs. Run specdoc auth login --approvals.')
+    }
     if (options.discussions && !identity.token.scopes.includes('discussions:write')) {
       throw error('SCOPE_REQUIRED', 'The token does not grant permission to resolve discussions. Run specdoc auth login --discussions.')
     }
@@ -191,7 +198,8 @@ async function login (options, context) {
     const discovery = await request(context, route)
     if (discovery?.protocolVersion !== 1 || discovery.role !== 'editor' ||
         discovery.capabilities?.deviceAuthorization !== true) throw unsupported(context, route)
-    if (options.discussions) require('./discussion').checkEditor(discovery, context.config)
+    if (options.discussions) checkEditor(discovery, context.config, 'discussionActions')
+    if (options.approvals) checkEditor(discovery, context.config, 'specApprovals')
   }
   const storage = await preflightStorage(context.config, 'author', options.storage)
   if (options.tokenStdin) {
@@ -211,7 +219,7 @@ async function login (options, context) {
     grant = await request(context, '/oauth/device/code', {
       body: {
         client_id: CLIENT,
-        scope: options.readOnly ? 'notes:read' : options.discussions ? 'notes:read notes:write discussions:write' : 'notes:read notes:write',
+        scope: scopes.join(' '),
         name: options.name || `SpecDoc CLI (${context.config.profile})`,
         expires_in_days: Number(options.expiresInDays || 30)
       },

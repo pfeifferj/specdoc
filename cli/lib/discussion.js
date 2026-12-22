@@ -1,12 +1,11 @@
 'use strict'
 
 const { randomUUID } = require('node:crypto')
-const { request, credential, originFor } = require('./client')
+const { request, credential, originFor, validNote, checkEditor } = require('./client')
 const { OperationError, usage } = require('./errors')
 const { boardId } = require('./operations')
 
 const validId = value => typeof value === 'string' && /^[1-9]\d{0,18}$/.test(value) && BigInt(value) <= 9223372036854775807n
-const validNote = value => typeof value === 'string' && /^[\w-]{1,128}$/.test(value)
 
 function threadFor (reference, options) {
   let thread = options.thread
@@ -61,18 +60,9 @@ async function readPage (board, id, thread, options) {
   return options.format === 'json' ? page : { ...page, text: pageText(page) }
 }
 
-function checkEditor (data, config) {
-  if (data?.protocolVersion !== 1 || data.role !== 'editor' || data.capabilities?.discussionActions !== true) {
-    throw new OperationError('DISCUSSION_UNAVAILABLE', 'This editor does not support CLI discussion actions. Update the editor and check its board configuration.')
-  }
-  if (data.editorOrigin !== config.editorOrigin || !config.boardOrigin || data.boardOrigin !== config.boardOrigin) {
-    throw new OperationError('ORIGIN_MISMATCH', 'The editor and board must match the configured service origins')
-  }
-}
-
 async function signAction (config, id, action, payload) {
   const editor = originFor(config, 'author')
-  checkEditor((await request(editor, '/.well-known/specdoc')).data, config)
+  checkEditor((await request(editor, '/.well-known/specdoc')).data, config, 'discussionActions')
   let result
   try {
     result = await request(editor, `/api/v1/notes/${id}/discussion-assertion`, {
@@ -128,4 +118,4 @@ async function discussion (action, reference, options, config) {
   }
 }
 
-module.exports = { discussion, checkEditor }
+module.exports = { discussion }

@@ -35,6 +35,7 @@ services:
       CMD_ALLOW_FREEURL: "true"
       CMD_SESSION_SECRET: local-dev-only
       CMD_SPEC_BOARD_URL: http://localhost:8080
+      CMD_SPEC_BOARD_INTERNAL_URL: http://board:8080
       CMD_SPEC_BOARD_SECRET: local-dev-only
       CMD_IMAGE_UPLOAD_TYPE: filesystem
     ports:
